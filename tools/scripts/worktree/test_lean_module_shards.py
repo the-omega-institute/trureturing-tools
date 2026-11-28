@@ -1,6 +1,7 @@
 """Namespace layout and transport of scoped Lake compiler artifacts."""
 
 from dataclasses import replace
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -145,6 +146,43 @@ module_facet report (mod : Module) : System.FilePath := withCurrPackage mod.pkg 
         subprocess.run(['lake', '-f', config.name, '--no-cache', 'build', '+' + name + ':report'],
                        cwd=self.root, check=True, stdout=subprocess.DEVNULL)
         self.modules[name] = replace(module, report=True, report_utility=utility)
+
+    def test_optional_candidate_skips_an_old_layout_while_restoring_eligible_siblings(self):
+        modules = dict(self.modules)
+        modules['Demo.A'] = replace(modules['Demo.A'], build=Path('relocated'))
+        dest = self.root / 'consumer' / PROJECT_BUILD
+        with self.assertRaisesRegex(ValueError, 'build path differs'):
+            restore_shard(self.archive, self.descriptor, modules, modules, dest, root=self.root, kind='compiler')
+        restored = restore_shard(self.archive, self.descriptor, modules, modules, dest, root=self.root,
+                                 kind='compiler', candidate_layouts=True)
+        self.assertEqual(restored, set(modules) - {'Demo.A'})
+        self.assertFalse((dest / 'lib/lean/Demo/A.olean').exists())
+        self.assertTrue((dest / 'lib/lean/Demo/B.olean').is_file())
+
+    def test_optional_candidate_rebuilds_a_member_missing_its_old_hash_sidecar(self):
+        omitted = 'lib/lean/Demo/A.olean.hash'
+        partial = self.root / 'partial.tar.gz'
+        with tarfile.open(self.archive) as source, tarfile.open(partial, 'w:gz') as target:
+            for info in source:
+                if info.name == omitted:
+                    continue
+                stream = source.extractfile(info)
+                if info.name == 'shard-members.json':
+                    manifest = json.load(stream)
+                    manifest['Demo.A']['paths'].remove(omitted)
+                    data = json.dumps(manifest).encode()
+                    info.size = len(data)
+                    stream = io.BytesIO(data)
+                target.addfile(info, stream)
+        descriptor = dict(self.descriptor, bytes=partial.stat().st_size,
+                          sha256=hashlib.sha256(partial.read_bytes()).hexdigest())
+        dest = self.root / 'consumer' / PROJECT_BUILD
+        with self.assertRaisesRegex(ValueError, 'missing compiler output hash'):
+            restore_shard(partial, descriptor, self.modules, self.modules, dest, root=self.root, kind='compiler')
+        restored = restore_shard(partial, descriptor, self.modules, self.modules, dest, root=self.root,
+                                 kind='compiler', candidate_layouts=True)
+        self.assertEqual(restored, {'Demo.B'})
+        self.assertFalse((dest / 'lib/lean/Demo/A.olean').exists())
 
     def test_module_reports_restore_together_with_the_requested_compiler_files(self):
         name = 'Demo.A'

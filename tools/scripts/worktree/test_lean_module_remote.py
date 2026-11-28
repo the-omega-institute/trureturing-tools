@@ -221,6 +221,104 @@ class VersionedShards(unittest.TestCase):
             with patch.dict(transport.os.environ, GITHUB_EVENT_NAME='push'), self.assertRaises(ValueError):
                 publisher('compiler-worker')
 
+    def test_shard_and_split_checkpoints_follow_selected_compiler_outputs(self):
+        original = self.plan('a' * 40)
+        old = self.save(original, b'original')
+        expected = original['shards']['Small']
+
+        def assembled(identity):
+            return dict(original, shards={'Small': transport.assembly_row(expected, identity * 64)})
+
+        first, second = assembled('a'), assembled('b')
+        self.assertEqual(self.remote.partials(first), {})
+        first_row = self.save(first, b'first')
+        self.remote.save_split(first, 'Small', {'Small': ['Small']})
+        self.assertEqual(self.remote.partials(second), {})
+        self.assertEqual(self.remote.splits(second), {})
+        second_row = self.save(second, b'second')
+        self.assertEqual(len({r['key'] for r in (old, first_row, second_row)}), 1)
+        self.assertEqual(len({r['asset'] for r in (old, first_row, second_row)}), 3)
+        self.assertEqual(self.remote.partials(first)['Small'], first_row)
+        self.assertEqual(self.remote.partials(second)['Small'], second_row)
+        self.assertEqual(self.remote.splits(first), {'Small': {'Small': ['Small']}})
+        self.ci.clear()
+        for row, contents in ((old, b'original'), (first_row, b'first'), (second_row, b'second')):
+            path = self.root / 'consumer'
+            self.remote.download(row, path)
+            self.assertEqual(gzip.decompress(path.read_bytes()), contents)
+
+    def test_persisted_import_evidence_reuses_only_the_same_archive(self):
+        source = self.plan('a' * 40)
+        row = self.save(source, b'first')
+        modules = {'Small': object()}
+        record = {'Small': None}
+        with patch('lean_module_imports.archive_imports', return_value=record) as scan:
+            known = self.remote.compiler_evidence({'a': row, 'b': row}, modules)
+            self.assertEqual(scan.call_count, 1)
+            self.assertEqual(known['a']['compiler_evidence'], {'archive': row['sha256'], 'modules': record})
+            self.assertEqual(known, self.remote.compiler_evidence(known, modules))
+            self.assertEqual(scan.call_count, 1)
+            next_row = self.save(self.plan('b' * 40), b'second')
+            inherited = dict(next_row, compiler_evidence=known['a']['compiler_evidence'])
+            result = self.remote.compiler_evidence({'new': inherited}, modules)
+            self.assertEqual(result['new']['compiler_evidence']['archive'], next_row['sha256'])
+            self.assertEqual(scan.call_count, 2)
+
+    def test_split_physical_shards_recover_evicted_unit_and_unlock_matching_child(self):
+        from lean_artifact_inventory import Module, PROJECT_BUILD
+        from lean_module_assemblies import checked_physical
+        from lean_module_dag import receipt_cache_id, unit_key, unit_row
+        plan = self.plan('a' * 40)
+        plan.update(mathlib_version='v1', inherited={}, shards={}, targets={})
+        units, logical, deps = {}, {}, []
+        for names in (['X.A', 'Y.A'], ['B']):
+            inputs = {n: n for n in names}
+            key = unit_key(plan['mathlib'], inputs, 'context')
+            unit = dict(unit_row(key, names), context='context', deps=deps)
+            units[key] = unit
+            for n in names:
+                plan['targets'][n] = {'key': n, 'shard': n}
+                plan['shards'][n] = cache.shard_row(plan['mathlib'], 'v1', plan['targets'], n, [n], kind='compiler')
+            cache_id = receipt_cache_id(key, unit, logical)
+            payload = ('unit ' + names[0]).encode()
+            sha = hashlib.sha256(payload).hexdigest()
+            logical[key] = dict(unit_row(key, names), version=transport.ACTIONS_CACHE,
+                                cache_id=cache_id, sha256=sha, bytes=len(payload))
+            self.checkpoints['unit', cache_id, sha, len(payload)] = payload
+            deps = [key]
+        a, b = units
+        plan['compiler_dag'] = dict(coherent=True, units=units, seeds={'owners': {}, 'rows': {}})
+        address = logical[a]
+        del self.checkpoints['unit', address['cache_id'], address['sha256'], address['bytes']]
+        self.assertEqual(self.remote.compiler_receipts(plan), {})
+        prepared = cache.assembly_plan(plan, logical)
+        (self.root / PROJECT_BUILD).mkdir(parents=True)
+        data = self.root / PROJECT_BUILD / 'out'
+        data.write_bytes(transport.os.urandom(1024 * 1024))
+        for i, group in enumerate(('X.A', 'Y.A')):
+            shard = prepared['shards'][group]
+            module = Module('trureturing', Path(group + '.lean'), Path('.'))
+            with patch('lean_module_shards.checked_shard_files', return_value=({group: {Path('out')}}, {})):
+                cache.measured_archives(self.root, {group: module}, group, [group], self.root,
+                                        dict(prepared, kind='compiler', capacity=10**7), receipts=logical)
+            path = self.root / (group + '.tar.gz')
+            row = dict(shard, bytes=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+            self.remote.save(prepared, group, path, row)
+            if i == 0:
+                self.assertEqual(self.remote.compiler_receipts(plan), {})  # only half its members were assembled
+        recovered = self.remote.compiler_receipts(plan)
+        self.assertEqual(recovered[b], logical[b])
+        copies = recovered[a].pop('physical')
+        self.assertEqual(recovered[a], logical[a])
+        self.assertEqual(checked_physical(plan, a, recovered[a], copies), copies)
+        self.assertEqual({s['members'][0] for s in copies}, {'X.A', 'Y.A'})
+        self.assertEqual(sum(length for _, _, length in self.service.reads), 2 * 32768)
+        self.assertEqual(self.service.uploads, 2)
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            checked_physical(plan, a, recovered[a], copies[:1])
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            checked_physical(plan, a, dict(recovered[a], cache_id='0' * 64), copies)
+
     def test_units_and_catalogs_use_only_actions_and_recover_surviving_members(self):
         from lean_module_dag import unit_key, unit_row
         plan = self.plan('a' * 40)
@@ -267,6 +365,59 @@ class VersionedShards(unittest.TestCase):
             return False if (op, kind) == ('get', 'catalog') else lookup(op, kind, *args)
         with patch.object(self.remote, 'compiler_cache', side_effect=evict_catalog):
             self.assertEqual(self.remote.compiler_seeds(later)['targets'], {})
+
+    def test_checkpoint_selection_follows_the_actual_parent_archive_on_restart(self):
+        from lean_module_dag import checked_receipts, receipt_cache_id, unit_key, unit_row
+
+        plan = self.plan('a' * 40)
+        targets = {n: dict(key=n) for n in ('A', 'B', 'C')}
+        units = {}
+        previous = []
+        for name in targets:
+            inputs = {name: targets[name]['key']}
+            key = unit_key(plan['mathlib'], inputs, name)
+            units[key] = dict(unit_row(key, inputs), context=name, deps=previous)
+            previous = [key]
+        a, b, c = units
+        plan.update(targets=targets, shards=units, compiler_dag=dict(coherent=True, units=units))
+
+        def checkpoint(key, selected, payload):
+            path = self.root / 'unit.tar.gz'
+            path.write_bytes(payload)
+            row = dict(unit_row(key, units[key]['members']), bytes=len(payload),
+                       sha256=hashlib.sha256(payload).hexdigest(), cache_id=receipt_cache_id(key, units[key], selected))
+            return self.remote.save(plan, key, path, row)
+
+        catalog = {key: dict(inputs={n: targets[n]['key'] for n in unit['members']},
+                             deps=unit['deps'], context=unit['context']) for key, unit in units.items()}
+        self.remote.save_compiler_catalog(plan['version'], dict(format='compiler-checkpoints-v3',
+                                                           mathlib=plan['mathlib'], units=catalog))
+        first = {a: checkpoint(a, {}, b'first A')}
+        first[b] = checkpoint(b, first, b'B from first A')
+        first[c] = checkpoint(c, first, b'C from first B')
+        self.assertEqual(checked_receipts(plan, self.remote.compiler_receipts(plan)), first)
+        old = first[a]
+        del self.checkpoints['unit', old['cache_id'], old['sha256'], old['bytes']]
+        self.assertEqual(self.remote.compiler_receipts(plan), {})
+
+        selected = {a: checkpoint(a, {}, b'second A')}
+        self.assertEqual(self.remote.compiler_receipts(plan), selected)
+        with self.assertRaisesRegex(ValueError, 'selected prerequisites'):
+            checked_receipts(plan, {**first, **selected})
+        selected[b] = checkpoint(b, selected, b'B from first A')
+        self.assertEqual(self.remote.compiler_receipts(plan), selected)
+        selected[c] = checkpoint(c, selected, b'C from second run')
+        self.assertEqual(checked_receipts(plan, self.remote.compiler_receipts(plan)), selected)
+        output = self.root / 'consumer'
+        self.remote.download(selected[c], output)
+        self.assertEqual(output.read_bytes(), b'C from second run')
+
+        later = dict(plan, version=transport.PREFIX + 'b'*40, targets={'B': targets['B']})
+        survivors = self.remote.compiler_seeds(later)
+        self.assertEqual(set(survivors['targets']), {'B'})
+        self.assertEqual(survivors['shards'][b], selected[b])
+        self.remote.download(survivors['shards'][b], output)
+        self.assertEqual(output.read_bytes(), b'B from first A')
 
     def test_compiler_bridge_distinguishes_eviction_from_service_failure(self):
         remote = transport.Remote(self.root)

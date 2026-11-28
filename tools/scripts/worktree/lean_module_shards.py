@@ -270,7 +270,8 @@ def checked_shard_files(root, selected, kind, verify_compilers):
     return grouped, verified_files
 
 
-def pack_shard(root, modules, members, output, fingerprint, *, kind='combined', verify_compilers=False):
+def pack_shard(root, modules, members, output, fingerprint, *, kind='combined', verify_compilers=False,
+               assembly=None):
     if kind not in ('combined', 'compiler', 'report'):
         raise ValueError('unknown module shard kind: ' + str(kind))
     if not valid_digest(fingerprint):
@@ -293,6 +294,8 @@ def pack_shard(root, modules, members, output, fingerprint, *, kind='combined', 
             row['report'] = True
         if kind != 'report' and selected[name].extra_builds:
             row['extra_builds'] = [p.as_posix() for p in selected[name].extra_builds]
+    if assembly is not None:
+        index[min(index)]['compiler_assembly'] = assembly
     manifest = json.dumps(index, separators=(',', ':')).encode()
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
@@ -331,8 +334,10 @@ def pack_shard(root, modules, members, output, fingerprint, *, kind='combined', 
 
 
 def restore_shard(archive, descriptor, members, modules, destination, *, root=Path('.'), kind='combined',
-                  compiler_only=(), compiler_hits=None):
+                  compiler_only=(), compiler_hits=None, candidate_layouts=False):
     """Install the requested material from a matching shard or a historical combined shard."""
+    if candidate_layouts and kind != 'compiler':
+        raise ValueError('optional module candidates require a compiler restore')
     archived_kind = descriptor.get('artifact_kind', 'combined')
     if kind not in ('combined', 'compiler', 'report') or archived_kind not in ('combined', kind):
         raise ValueError(f'cannot restore {kind} from a {archived_kind} module shard')
@@ -388,8 +393,11 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
                     if expected.conditional_backends and not extra_builds:
                         expected = replace(expected, extra_builds=())
                     if kind != 'report' and (module.build, extra_builds, plugin) != (expected.build, expected.extra_builds, expected.plugin_input):
-                        raise ValueError('module build path differs from the checkout: ' + name)
-                    selected[name] = replace(expected, report=False) if name in seeds else expected
+                        if not candidate_layouts or kind != 'compiler':
+                            raise ValueError('module build path differs from the checkout: ' + name)
+                        wanted.remove(name)
+                    else:
+                        selected[name] = replace(expected, report=False) if name in seeds else expected
                 allowed = lean_artifact_paths(name, module)
                 if plugin and name not in wanted:
                     # A portable sibling may be requested from a publisher on another platform.
@@ -422,7 +430,18 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
             if owners:
                 raise ValueError('shard omits indexed compiler artifacts')
 
-        if kind != 'report':
+        if candidate_layouts:
+            # The authenticated archive can describe a historical output set that
+            # Lake cannot consume in this checkout. Keep the eligible siblings.
+            for name, module in list(selected.items()):
+                try:
+                    check_outputs(stage, {name: module}, grouped)
+                except ValueError:
+                    del selected[name]
+                else:
+                    if module.plugin_input and not plugin_paths(name, module) <= grouped[name]:
+                        del selected[name]
+        elif kind != 'report':
             check_outputs(stage, selected, grouped)
         invalid_local = verify_backend_hashes(root, stage, selected, grouped, destination=destination,
                                               reports_only=kind == 'report')

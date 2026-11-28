@@ -346,6 +346,7 @@ def matching(plan, rows):
     return {name: row for name, row in rows.items() if name in plan['shards']
             and row['fingerprint'] == plan['shards'][name]['fingerprint']
             and row['members'] == plan['shards'][name]['members']
+            and ('assembly' not in plan['shards'][name] or row.get('assembly') == plan['shards'][name]['assembly'])
             and (plan.get('kind') != 'report' or row['key'] == plan['shards'][name]['key'])}
 
 
@@ -518,6 +519,10 @@ def make_plan(source, mathlib, targets, base, remote, capacity, workers, *, math
         plan = split_cold_reports(plan, existing, base, remote)
     planned = plan['shards']
     plan['inherited'] = existing
+    if compiler_dag:
+        from lean_module_dag import prepare
+        prepare(plan, base, remote, workers, prepare_release, modules, root)
+        existing = plan['inherited']
     missing = sorted(planned.keys() - existing.keys(), key=lambda s: (-sum(sizes[n] for n in planned[s]['members']), s))
     if prepare_release and checkpoint is None and not finished:
         # Workers address immutable assets by group name. Keep the first coordinates across base advances.
@@ -538,12 +543,6 @@ def make_plan(source, mathlib, targets, base, remote, capacity, workers, *, math
         lanes[lane].append(name)
         loads[lane] += sum(sizes[n] for n in planned[name]['members'])
     plan['lanes'] = lanes
-    if compiler_dag:
-        from lean_module_dag import module_snapshot, prepare
-        if missing:
-            prepare(plan, base, remote, workers, prepare_release, modules, root)
-        else:
-            plan['compiler_dag'] = module_snapshot(root, modules, targets)
     if legacy and lanes:
         plan['legacy'] = legacy
     return plan
@@ -614,12 +613,16 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
     return restored
 
 
-def measured_archives(root, modules, name, members, directory, plan):
+def measured_archives(root, modules, name, members, directory, plan, *, receipts=None):
     capacity = plan['capacity']
     path = directory / (name + '.tar.gz')
     kind = plan.get('kind')
     fingerprint = shard_fingerprint(plan['mathlib'], plan['targets'], members, kind)
-    row = pack_shard(root, modules, members, path, fingerprint, kind=kind or 'combined')
+    assembly = None
+    if plan.get('compiler_dag', {}).get('coherent'):
+        from lean_module_assemblies import manifest
+        assembly = manifest(plan, name, members, receipts)
+    row = pack_shard(root, modules, members, path, fingerprint, kind=kind or 'combined', assembly=assembly)
     if kind == 'report':
         return {name: row}
     if row['bytes'] <= capacity or len(members) == 1:
@@ -631,16 +634,55 @@ def measured_archives(root, modules, name, members, directory, plan):
     layout = plan_shards(sizes, effective, previous={name: members})
     archives = {}
     for child, selected in layout.items():
-        archives.update(measured_archives(root, modules, child, selected, directory, plan))
+        archives.update(measured_archives(root, modules, child, selected, directory, plan, receipts=receipts))
     return archives
 
 
-def compiler_shard_work(plan, remote):
+def assembly_plan(plan, receipts):
+    """Name a physical assembly by each member's exact selected compiler output."""
+    from lean_module_remote import assembly_row
+    from lean_module_assemblies import compiler_assembly
+    dag = plan['compiler_dag']
+    units = {n: k for k, u in dag['units'].items() for n in u['members']}
+    seeds = dag['seeds']
+    rows = {}
+    for name, shard in plan['shards'].items():
+        if name in plan['inherited']:
+            rows[name] = plan['inherited'][name]
+            continue
+        inputs = []
+        for n in shard['members']:
+            if n in units:
+                row = receipts.get(units[n])
+                if row is None:
+                    break
+            else:
+                row = seeds['rows'][seeds['owners'][n]]
+            inputs.append((n, row['sha256']))
+        else:
+            identity = compiler_assembly(shard, inputs)
+            rows[name] = assembly_row(shard, identity)
+    return dict(plan, shards=rows)
+
+
+def compiler_shard_work(plan, remote, receipts=None):
     # Only the current publication can contain new checkpoints. Inherited, confirmed
     # addresses were captured in the pinned plan before the workers started.
-    splits = remote.splits(dict(plan, source_only=True)) if plan['shards'] else {}
+    coherent = plan.get('compiler_dag', {}).get('coherent')
+    if coherent:
+        if receipts is None:
+            receipts = remote.compiler_receipts(plan)
+        ready = assembly_plan(plan, receipts)
+    else:
+        ready = plan
+    splits = remote.splits(dict(ready, source_only=True)) if ready['shards'] else {}
     scoped = expanded(dict(plan, source_only=True), splits)
-    complete = recover_partials(scoped, matching(scoped, plan['inherited']), remote)
+    if coherent:
+        ready = assembly_plan(scoped, receipts)
+        complete = recover_partials(ready, matching(ready, plan['inherited']), remote)
+        scoped = dict(scoped, shards={**scoped['shards'], **ready['shards']})
+    else:
+        complete = recover_partials(scoped, matching(scoped, plan['inherited']), remote)
     return scoped, splits, complete
 
 
@@ -652,7 +694,7 @@ def pending_compiler_shards(plan, remote, *, resume_plan=None):
     # A previous run can have published physical shards after the pinned plan
     # was written. Prefer these durable addresses to old cache seeds.
     recovered = matching_seeds(scoped['targets'], [partial_index(scoped, complete)])
-    warm = recovered['owners'].keys() if resume_plan is not None else set()
+    warm = recovered['owners'].keys() if resume_plan is not None and not dag.get('coherent') else set()
     retained = {k for k, row in units.items() if set(row['members']) - warm}
     dependencies = {}
     remaining = {}
@@ -668,7 +710,7 @@ def pending_compiler_shards(plan, remote, *, resume_plan=None):
             dependencies[key] = parents
     if resume_plan is not None:
         resumed = plan
-        if 'seeds' in dag:
+        if 'seeds' in dag and not dag.get('coherent'):
             seeds = {field: {**dag['seeds'][field], **recovered[field]} for field in ('rows', 'owners')}
             resumed = dict(plan, compiler_dag=dict(dag, units=remaining, seeds=seeds))
         write(resume_plan, resumed)
@@ -723,8 +765,9 @@ def work(root, plan, lane, remote, output, *, compiler_remote=None, receipts=Non
     if 'compiler_dag' in original:
         assigned_rows = {n: plan['shards'][n] for n in original['lanes'][lane]}
         assigned_plan = dict(plan, shards=assigned_rows)
-        _, splits, complete = compiler_shard_work(assigned_plan, remote)
+        scoped, splits, complete = compiler_shard_work(assigned_plan, remote, receipts)
         plan = expanded(plan, splits)
+        plan = dict(plan, shards={**plan['shards'], **scoped['shards']})
     else:
         complete = recover_partials(plan, matching(plan, plan['inherited']), remote)
     installed = set()
@@ -792,11 +835,14 @@ def work(root, plan, lane, remote, output, *, compiler_remote=None, receipts=Non
         output.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=output) as temporary:
             directory = Path(temporary)
-            archives = measured_archives(root, modules, name, sorted(members), directory, plan)
+            archives = measured_archives(root, modules, name, sorted(members), directory, plan, receipts=receipts)
             if len(archives) > 1:
                 layout = {child: archive['members'] for child, archive in archives.items()}
-                remote.save_split(original, name, layout)
+                remote.save_split(plan, name, layout)
                 plan = expanded(plan, {name: layout})
+                if original.get('compiler_dag', {}).get('coherent'):
+                    ready = assembly_plan(plan, receipts)
+                    plan = dict(plan, shards={**plan['shards'], **ready['shards']})
             for child, manifest in archives.items():
                 row = dict(plan['shards'][child], sha256=manifest['sha256'], bytes=manifest['bytes'],
                            version=plan['version'], module_sizes=manifest['module_sizes'])
@@ -846,17 +892,25 @@ def finish(plan, remote, *, stage_only=False):
                        or row['fingerprint'] != shard_fingerprint(plan['mathlib'], targets, members[group], staged.get('kind'))
                        for group, row in staged['shards'].items())):
             raise ValueError('staged module shards differ from indexed targets')
+        if plan.get('compiler_dag', {}).get('coherent') and staged.get('compiler_imports_verified') != 1:
+            raise ValueError('existing immutable compiler index has no verified import selection')
         publish(staged)
         return staged
-    if plan.get('kind') != 'report' and plan['shards'].keys() - plan['inherited'].keys():
-        plan = expanded(plan, remote.splits(plan))
-    rows = recover_partials(plan, matching(plan, plan['inherited']), remote)
+    coherent = plan.get('compiler_dag', {}).get('coherent')
+    if coherent:
+        plan, _, rows = compiler_shard_work(plan, remote)
+    else:
+        if plan.get('kind') != 'report' and plan['shards'].keys() - plan['inherited'].keys():
+            plan = expanded(plan, remote.splits(plan))
+        rows = recover_partials(plan, matching(plan, plan['inherited']), remote)
     missing = plan['shards'].keys() - rows.keys()
     if missing:
         raise ValueError(f'{len(missing)} planned shards unavailable, including {min(missing)}')
     index = {k: plan[k] for k in ('schema', 'source', 'version', 'mathlib', 'targets')}
     index.update((k, plan[k]) for k in ('kind', 'compiler_version', 'combined_report_version') if k in plan)
     index['shards'] = rows
+    if coherent:
+        index['compiler_imports_verified'] = 1
     publish(index)
     return index
 
@@ -975,6 +1029,8 @@ def restore_published(root, index, names, remote, destination, kind=None, *, exa
         if same_checkout:
             from lean_module_remote import COMPILER_PLAN
             saved = remote.publication_layout(index['version'], COMPILER_PLAN)
+            if saved is None and not index.get('compiler_imports_verified'):
+                saved = remote.publication_layout(index['version'], 'compiler-plan-v1.json')
             if saved is not None:
                 if any(saved.get(k) != index[k] for k in ('schema', 'kind', 'source', 'version', 'mathlib')):
                     raise ValueError('compiler restore plan differs from publication')
