@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import lean_module_cache as cache
-from lean_module_dag import assigned_units, worker_modules
+from lean_module_dag import assigned_units, group_units, worker_modules
 from lean_artifact_inventory import Module, PROJECT_BUILD
 from lean_module_shards import pack_shard, restore_shard
 
@@ -105,6 +105,39 @@ class MemoryRemote:
 
     def publish(self, index):
         assert self.indexes.setdefault(index['version'], index) == index
+
+
+class CompilerDispatchWidth(unittest.TestCase):
+    def test_dispatched_frontier_uses_configured_slots_and_reserves_the_basis_group(self):
+        foundation = {'OmegaInit.Base', 'OmegaInit.Step'}
+        graph = {**{f'D5.Ready{i}': set() for i in range(501)},
+                 'OmegaInit.Base': set(), 'OmegaInit.Step': {'OmegaInit.Base'}}
+        for capacity in (64, 500, 800):
+            groups = group_units(graph, graph.keys(), foundation, capacity, graph)
+            self.assertEqual(groups[0], sorted(foundation))
+            self.assertEqual(len(groups), min(capacity, 502))
+            self.assertCountEqual([n for group in groups for n in group], graph)
+            sizes = [len(g) for g in groups[1:]]
+            self.assertLessEqual(max(sizes) - min(sizes), 1)
+
+    def test_only_the_matrix_publication_has_a_256_worker_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'lean-toolchain').write_text('leanprover/lean4:v4.35.0')
+            modules = {f'M{i}': Module('test', Path(f'M{i}.lean'), Path('.')) for i in range(501)}
+            targets = {n: {'key': hashlib.sha256(n.encode()).hexdigest(), 'deps': []} for n in modules}
+            params = ('a' * 40, 'b' * 40, targets, None, MemoryRemote(), 2**20)
+            with patch.object(cache, 'compiler_environment', return_value=[]):
+                plan = cache.make_plan(*params, 500, mathlib_version='v1', kind='compiler', compiler_dag=True,
+                                       modules=modules, root=root)
+            self.assertEqual(len(plan['lanes']), 500)
+            self.assertEqual(len(plan['compiler_dag']['units']), 500)
+            self.assertCountEqual([s for lane in plan['lanes'] for s in lane], modules.keys())
+            for kind in ('report', 'compiler', None):
+                with self.assertRaisesRegex(ValueError, 'matrix limit'):
+                    cache.make_plan(*params, 257, mathlib_version='v1', kind=kind)
+            with self.assertRaisesRegex(ValueError, 'positive integer'):
+                cache.make_plan(*params, 0, mathlib_version='v1', kind='compiler', compiler_dag=True)
 
 
 class ColdReportShards(unittest.TestCase):
