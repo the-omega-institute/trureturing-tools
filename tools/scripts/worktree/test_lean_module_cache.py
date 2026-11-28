@@ -12,7 +12,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import lean_module_cache as cache
 from lean_module_dag import assigned_units, worker_modules
@@ -84,6 +84,148 @@ class MemoryRemote:
 
     def publish(self, index):
         assert self.indexes.setdefault(index['version'], index) == index
+
+
+class LakeSeedRestore(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source, self.mathlib = 'a' * 40, 'b' * 40
+        self.module = Module('trureturing', Path('D5/A.lean'), Path('.'))
+        self.name = 'D5.A'
+        self.modules = {self.name: self.module}
+        (self.root / self.module.source).parent.mkdir()
+        (self.root / self.module.source).write_text('def a := 1\n')
+        (self.root / 'lean-toolchain').write_text('leanprover/lean4:v4.35.0\n')
+        self.enterContext(patch.object(cache.inventory, 'workspace_modules', return_value=self.modules))
+        self.enterContext(patch.object(cache.compiler, 'scoped_imports', return_value={self.name: set()}))
+        self.enterContext(patch('lean_cache.binary_platform', return_value=('linux', 'arm64')))
+        self.enterContext(patch.dict(cache.os.environ, {name: '' for name in
+                                                        ('LEAN_PATH', 'LEAN_SRC_PATH', 'LEAN_SYSROOT',
+                                                         'LEAN_OPTS', 'ELAN_TOOLCHAIN')}))
+        self.remote = Mock(spec=['download', 'publication_layout', 'published', 'latest', 'staged_index'])
+
+    def write_dependency_pin(self, revision):
+        (self.root / 'lakefile.toml').write_text(
+            f'name = "trureturing"\n[[lean_lib]]\nname = "D5"\n'
+            f'[[require]]\nname = "fixture"\ngit = "https://example.com/fixture"\nrev = "{revision}"\n')
+        (self.root / 'lake-manifest.json').write_text(json.dumps({'packages': [
+            {'type': 'git', 'name': 'mathlib', 'rev': self.mathlib},
+            {'type': 'git', 'name': 'fixture', 'rev': revision}]}))
+
+    def release_before_pin_update(self):
+        self.write_dependency_pin('c' * 40)
+        _, old = cache.checkout_targets(self.root)
+        version = cache.VERSION_PREFIX + self.source
+        row = {'artifact_kind': 'compiler', 'members': [self.name]}
+        index = dict(schema=cache.SCHEMA, kind='compiler', source=self.source, version=version, mathlib=self.mathlib,
+                     targets={self.name: dict(old[self.name], shard='D5')}, shards={'D5': row})
+        self.remote.publication_layout.return_value = dict(
+            index, compiler_dag={'environment': cache.compiler_environment(self.root)})
+        self.write_dependency_pin('d' * 40)
+        return index
+
+    def test_pin_and_source_update_seed_by_name_in_matching_environment(self):
+        from lean_module_remote import COMPILER_PLAN
+        index = self.release_before_pin_update()
+        _, current = cache.checkout_targets(self.root)
+        self.assertNotEqual(index['targets'][self.name]['key'], current[self.name]['key'])
+        (self.root / self.module.source).write_text('def a := 2\n')
+        with patch.object(cache, 'restore_shard', return_value={self.name}) as shard:
+            stats = cache.restore_published(self.root, index, [self.name], self.remote, self.root / 'build')
+            self.assertEqual(stats, dict(requested=1, restored=0, source=self.source))
+            self.remote.publication_layout.assert_not_called()
+            shard.assert_not_called()
+
+            stats = cache.restore_published(self.root, index, [self.name], self.remote, self.root / 'build',
+                                            lake_seed=True)
+            self.assertEqual(stats, dict(requested=1, restored=0, source=self.source, compiler_seeded=1))
+            self.remote.publication_layout.assert_called_once_with(index['version'], COMPILER_PLAN)
+            self.remote.download.assert_called_once()
+            self.assertEqual(shard.call_args.kwargs['lake_seeds'], {self.name})
+
+    def test_seed_requires_the_published_plan_and_matching_environment(self):
+        index = self.release_before_pin_update()
+        saved = self.remote.publication_layout.return_value
+        toolchain, partitions, override = saved['compiler_dag']['environment']
+        mismatches = ([toolchain + '-different', partitions, override], [toolchain, [self.mathlib + '/linux-x64'], override],
+                      [toolchain, [p.replace(self.mathlib, 'e' * 40) for p in partitions], override],
+                      [toolchain, partitions, 'custom'])
+        plans = [None, dict(saved, source='f' * 40)]
+        plans.extend(dict(saved, compiler_dag={'environment': environment}) for environment in mismatches)
+        for plan in plans:
+            with self.subTest(plan=plan), patch.object(cache.sys, 'stderr', io.StringIO()):
+                self.remote.publication_layout.return_value = plan
+                stats = cache.restore_published(self.root, index, [self.name], self.remote, self.root / 'build',
+                                                lake_seed=True)
+                self.assertEqual(stats, dict(requested=1, restored=0, source=self.source, compiler_seeded=0))
+        self.remote.download.assert_not_called()
+
+    def test_default_kind_keeps_exact_reports_and_counts_seeds_separately(self):
+        index = self.release_before_pin_update()
+        exact = 'D5.Report'
+        modules = {name: replace(self.module, report=True) for name in (self.name, exact)}
+        excluded = {
+            'D5.Aux': replace(self.module, package='regInspector'),
+            'D5.Plugin': replace(self.module, plugin_input=True),
+            'D5.Paired': replace(self.module, extra_builds=(Path('omega-strict'),)),
+            'D5.Shared': replace(self.module, shared_builds=(Path('omega-strict'),)),
+            'D5.Conditional': replace(self.module, conditional_backends=True),
+        }
+        modules.update(excluded)
+        current = {name: dict(key='new', deps=[]) for name in modules}
+        for name in (exact, self.name):
+            current[name].update(compiler_input='exact' if name == exact else 'new', report_inputs=[])
+        index['targets'].update({name: dict(key='old', deps=[], shard='D5') for name in excluded})
+        index['targets'][exact] = dict(key='exact', deps=[], shard='D5')
+        index['shards']['D5']['members'] = list(modules)
+        reports = dict(schema=cache.SCHEMA, kind='report', targets={
+            exact: dict(key='new', shard='D5'), self.name: dict(key='old', shard='D5')},
+            shards={'D5': {'artifact_kind': 'report', 'members': [self.name, exact]}})
+
+        with patch.object(cache, 'checkout_targets', return_value=(modules, current)), \
+             patch.object(cache, 'restore_shard', side_effect=lambda archive, row, members, *args, **kw: set(members)) as shard:
+            for report_key, expected in [('old', [exact]), ('new', [self.name, exact])]:
+                shard.reset_mock()
+                reports['targets'][self.name]['key'] = report_key
+                stats = cache.restore(self.root, index, list(modules), self.remote, self.root / 'build',
+                                      report_index=reports, report_remote=self.remote, lake_seed=True)
+                self.assertEqual(stats, dict(requested=len(modules), restored=1, source=self.source, compiler_seeded=1,
+                                             compiler_restored=1, reports_requested=2, reports_restored=len(expected)))
+                self.assertEqual(shard.call_args_list[0].args[2], [self.name, exact])
+                self.assertEqual(shard.call_args_list[0].kwargs['lake_seeds'], {self.name})
+                self.assertEqual(shard.call_args_list[1].args[2], expected)
+
+    def test_cli_only_passes_the_opt_in_for_scoped_published_compiler_reads(self):
+        import lean_module_remote
+        remote = Mock()
+        version = cache.VERSION_PREFIX + 'a' * 40
+        args = ['test', 'restore', '--lake-seed']
+        with patch.object(lean_module_remote, 'Remote', return_value=remote), \
+             patch.object(cache, 'restore_published', return_value={'requested': 1, 'restored': 0,
+                                                                  'compiler_seeded': 1}) as restore, \
+             patch.object(cache.sys, 'argv', [*args, '--targets', 'D5.A', '--version', version]), \
+             patch.object(cache.sys, 'stdout', io.StringIO()):
+            self.assertEqual(cache.run(), 0)
+            remote.published.assert_called_once_with(version)
+            self.assertIs(restore.call_args.args[1], remote.published.return_value)
+            self.assertTrue(restore.call_args.kwargs['lake_seed'])
+            for options in ([], ['--targets', 'D5.A', '--kind', 'report'],
+                            ['--targets', 'D5.A', '--kind', 'compiler', '--version', version],
+                            ['--targets', 'D5.A', '--kind', 'compiler', '--version', version, '--staged']):
+                with self.subTest(options=options), patch.object(cache.sys, 'argv', [*args, *options]), \
+                     patch.object(cache.sys, 'stderr', io.StringIO()), self.assertRaises(SystemExit) as error:
+                    cache.run()
+                self.assertEqual(error.exception.code, 2)
+            targets = self.root / 'targets.txt'
+            targets.write_text('')
+            with patch.object(cache.sys, 'argv', [*args, '--targets-file', str(targets)]), \
+                 patch.object(cache.sys, 'stdout', io.StringIO()) as output:
+                self.assertEqual(cache.run(), 0)
+                self.assertEqual(json.loads(output.getvalue()), {'requested': 0, 'restored': 0, 'compiler_seeded': 0})
+            remote.staged_index.assert_not_called()
+            restore.assert_called_once()
 
 
 class ColdReportShards(unittest.TestCase):

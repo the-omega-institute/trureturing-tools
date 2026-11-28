@@ -155,8 +155,9 @@ def verify_report(root, build, name, module, hashes):
     return build / trace
 
 
-def verify_backend_hashes(root, build, modules, grouped, *, destination=None, reports_only=False, all_compilers=False):
-    """Check module reports and every compiler variant of paired modules against their Lake traces."""
+def verify_backend_hashes(root, build, modules, grouped, *, destination=None, reports_only=False, all_compilers=False,
+                          lake_seeds=()):
+    """Verify reports and selected compiler outputs against their Lake traces."""
     hashes = {}
     local_traces = []
     traces = []
@@ -184,11 +185,12 @@ def verify_backend_hashes(root, build, modules, grouped, *, destination=None, re
                     raise ValueError('native compiler output differs from its Lake trace: ' + str(output))
                 hashes[build / output] = description[:16]
                 traces.append(str((build / trace).absolute()))
-        if reports_only or not (all_compilers or module.extra_builds or module.conditional_backends):
+        verify_compiler = all_compilers or name in lake_seeds
+        if reports_only or not (verify_compiler or module.extra_builds or module.conditional_backends):
             continue
         for variant in compiler_variants(module):
             trace = compiler_path(name, variant, 'lib/lean', 'trace')
-            if all_compilers:
+            if verify_compiler:
                 traces.append(str((build / trace).absolute()))
             outputs = read_trace(build / trace)['outputs']
             descriptors = dict(zip(('olean', 'olean.server', 'olean.private'), outputs['o']))
@@ -330,14 +332,22 @@ def pack_shard(root, modules, members, output, fingerprint, *, kind='combined', 
     return descriptor
 
 
+def lake_seed_module(module):
+    return (module.package in ('trureturing', 'reg') and not module.plugin_input and not module.extra_builds
+            and not module.conditional_backends and not module.shared_builds)
+
+
 def restore_shard(archive, descriptor, members, modules, destination, *, root=Path('.'), kind='combined',
-                  compiler_only=(), compiler_hits=None):
+                  compiler_only=(), compiler_hits=None, lake_seeds=()):
     """Install the requested material from a matching shard or a historical combined shard."""
     archived_kind = descriptor.get('artifact_kind', 'combined')
     if kind not in ('combined', 'compiler', 'report') or archived_kind not in ('combined', kind):
         raise ValueError(f'cannot restore {kind} from a {archived_kind} module shard')
     wanted = set(members)
     seeds = wanted if kind == 'compiler' else set(compiler_only)
+    lake_seeds = set(lake_seeds)
+    if lake_seeds and (kind != 'compiler' or not lake_seeds <= wanted):
+        raise ValueError('Lake seeds require a compiler-only restore')
     if not seeds <= wanted:
         raise ValueError('compiler-only restore must select requested modules')
     if seeds and kind == 'report':
@@ -383,15 +393,20 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
                     raise ValueError('duplicate compiler build path: ' + name)
                 if name in wanted:
                     expected = modules[name]
-                    # Identical checkout inputs may yield just the official variant when
-                    # the producer read a Mathlib-only marker from the compiled closure.
-                    if expected.conditional_backends and not extra_builds:
-                        expected = replace(expected, extra_builds=())
-                    if kind != 'report' and (module.build, extra_builds, plugin) != (expected.build, expected.extra_builds, expected.plugin_input):
-                        raise ValueError('module build path differs from the checkout: ' + name)
-                    selected[name] = replace(expected, report=False) if name in seeds else expected
+                    if name in lake_seeds:
+                        if lake_seed_module(expected) and not plugin and row['build'] == expected.build.as_posix():
+                            selected[name] = replace(expected, report=False)
+                    else:
+                        # Identical checkout inputs may yield just the official variant when
+                        # the producer read a Mathlib-only marker from the compiled closure.
+                        if expected.conditional_backends and not extra_builds:
+                            expected = replace(expected, extra_builds=())
+                        if kind != 'report' and (module.build, extra_builds, plugin) != (
+                                expected.build, expected.extra_builds, expected.plugin_input):
+                            raise ValueError('module build path differs from the checkout: ' + name)
+                        selected[name] = replace(expected, report=False) if name in seeds else expected
                 allowed = lean_artifact_paths(name, module)
-                if plugin and name not in wanted:
+                if plugin and name not in selected:
                     # A portable sibling may be requested from a publisher on another platform.
                     for platform in ('linux', 'darwin', 'win32'):
                         allowed.update(plugin_paths(name, module, platform))
@@ -404,6 +419,11 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
                     raise ValueError('invalid compiler file inventory: ' + name)
                 if kind == 'report':
                     grouped[name] = reports
+                elif name in lake_seeds and name in selected:
+                    grouped[name] = paths & lean_artifact_paths(name, selected[name])
+                    if compiler_path(name, selected[name], 'ir', 'bc') in grouped[name]:
+                        # The ordinary trace also owns this native output. Leave the entire facet to Lake.
+                        del selected[name]
                 else:
                     grouped[name] = paths - reports if name in seeds else paths
                 owners.update(dict.fromkeys(paths, name))
@@ -412,7 +432,7 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
                 owner = owners.pop(path, None)
                 if owner is None or entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
                     raise ValueError('invalid archived compiler artifact: ' + str(path))
-                if owner in wanted and path in grouped[owner]:
+                if owner in selected and path in grouped[owner]:
                     target = stage / path
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with bundle.extractfile(entry) as source, target.open('xb') as output:
@@ -425,7 +445,7 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
         if kind != 'report':
             check_outputs(stage, selected, grouped)
         invalid_local = verify_backend_hashes(root, stage, selected, grouped, destination=destination,
-                                              reports_only=kind == 'report')
+                                              reports_only=kind == 'report', lake_seeds=lake_seeds)
         install = set()
         restored = set()
         partial = set()
