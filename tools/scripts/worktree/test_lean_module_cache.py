@@ -30,8 +30,8 @@ class MemoryRemote:
 
     def cache_entries(self, kind):
         if kind == 'unit':
-            return {r.get('cache_id', r['fingerprint']): dict(version=r['version'], bytes=r['bytes'], sha256=r['sha256'])
-                    for r in self.unit_rows if (r['version'], r['asset']) in self.assets}
+            return {cache_id: dict(version='actions-cache', bytes=len(data), sha256=sha)
+                    for (cache_id, sha), data in self.unit_artifacts.items()}
         return {}
 
     def __init__(self):
@@ -44,7 +44,7 @@ class MemoryRemote:
         self.saves = []
         self.fail = None
         self.catalogs = []
-        self.unit_rows = []
+        self.unit_artifacts = {}
 
     def confirmed(self, rows):
         return rows
@@ -63,23 +63,23 @@ class MemoryRemote:
         assets = {name: (tag, dict(digest='sha256:' + hashlib.sha256(data).hexdigest(),
                                   state='uploaded', size=len(data)))
                   for (tag, name), data in self.assets.items()}
-        for row in self.unit_rows:
-            key = row.get('cache_id')
-            data = self.assets.get((row['version'], row['asset']))
-            if key and data is not None:
-                assets['compiler-unit-' + key + '.tar.gz'] = (
-                    row['version'], dict(digest='sha256:' + row['sha256'], state='uploaded', size=len(data)))
-        return recovery_index(plan, self.catalogs, assets)
+        for key, row in self.cache_entries('unit').items():
+            assets['compiler-unit-' + key + '.tar.gz'] = (
+                row['version'], dict(digest='sha256:' + row['sha256'], state='uploaded', size=row['bytes']))
+        return recovery_index(plan, reversed(self.catalogs), assets)
 
     def save(self, plan, name, path, row):
         if self.fail == name:
             raise InterruptedError(name)
         if row['asset'].startswith('compiler-unit-'):
             row = dict(row, version='actions-cache')
-            self.unit_rows.append(row)
-        key = row['version'], row['asset']
-        assert key not in self.assets
-        self.assets[key] = path.read_bytes()
+            key = row.get('cache_id', row['fingerprint']), row['sha256']
+            data = path.read_bytes()
+            assert self.unit_artifacts.setdefault(key, data) == data
+        else:
+            key = row['version'], row['asset']
+            assert key not in self.assets
+            self.assets[key] = path.read_bytes()
         self.rows[row['fingerprint']] = row
         self.saves.append(name)
         return row
@@ -101,7 +101,14 @@ class MemoryRemote:
         assert self.layouts.setdefault((name, fingerprint), layout) == layout
 
     def download(self, row, output):
-        output.write_bytes(self.assets[row['version'], row['asset']])
+        from lean_module_remote import ACTIONS_CACHE, CompilerCacheMiss
+        if row['version'] == ACTIONS_CACHE:
+            key = row.get('cache_id', row['fingerprint']), row['sha256']
+            if key not in self.unit_artifacts:
+                raise CompilerCacheMiss(row['asset'])
+            output.write_bytes(self.unit_artifacts[key])
+        else:
+            output.write_bytes(self.assets[row['version'], row['asset']])
 
     def publish(self, index):
         assert self.indexes.setdefault(index['version'], index) == index
@@ -280,18 +287,72 @@ class CompilerDispatchWidth(unittest.TestCase):
             self.assertLessEqual(max(sizes) - min(sizes), 1)
 
     def test_only_the_matrix_publication_has_a_256_worker_limit(self):
+        import lean_module_remote as transport
+        from test_lean_module_remote import Service
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / 'lean-toolchain').write_text('leanprover/lean4:v4.35.0')
             modules = {f'M{i}': Module('test', Path(f'M{i}.lean'), Path('.')) for i in range(501)}
             targets = {n: {'key': hashlib.sha256(n.encode()).hexdigest(), 'deps': []} for n in modules}
-            params = ('a' * 40, 'b' * 40, targets, None, MemoryRemote(), 2**20)
+            checkpoints = MemoryRemote()
+            params = ('a' * 40, 'b' * 40, targets, None, checkpoints, 2**20)
             with patch.object(cache, 'compiler_environment', return_value=[]):
                 plan = cache.make_plan(*params, 500, mathlib_version='v1', kind='compiler', compiler_dag=True,
                                        modules=modules, root=root)
             self.assertEqual(len(plan['lanes']), 500)
             self.assertEqual(len(plan['compiler_dag']['units']), 500)
             self.assertCountEqual([s for lane in plan['lanes'] for s in lane], modules.keys())
+            # Exercise the deployed worker CLI through its real Release transport.
+            name, = plan['lanes'][499]
+            key = next(k for k, u in plan['compiler_dag']['units'].items() if u['members'] == [name])
+            (root / 'lakefile.toml').write_text(f'name = "test"\n[[lean_lib]]\nname = "{name}"\n')
+            (root / modules[name].source).write_text('def result := 1\n')
+            cache.write(root/'plan.json', plan)
+            cache.write(root/'assigned.json', [key])
+            cache.write(root/'empty.json', {})
+
+            def invoke(command, *args):
+                argv = ['cache', '--repository', str(root), command, '--plan', str(root/'plan.json'), *map(str, args)]
+                with patch.object(cache.sys, 'argv', argv):
+                    return cache.run()
+
+            def lake_build(_root, targets, no_build=False):
+                subprocess.run(['lake', 'build', *targets], cwd=root, check=True, capture_output=True)
+
+            self.enterContext(patch.object(cache.compiler, 'checkout', return_value=plan['source']))
+            self.enterContext(patch.object(cache, 'compiler_environment', return_value=[]))
+            self.enterContext(patch.object(cache.compiler, 'lake_build', lake_build))
+            with patch.object(transport, 'Remote', return_value=checkpoints):
+                self.assertEqual(invoke('compiler-units', '--assignment', root/'assigned.json',
+                                        '--receipts', root/'empty.json', '--output', root/'units.json'), 0)
+            shutil.rmtree(root / PROJECT_BUILD)
+            service = Service()
+            self.enterContext(patch.object(transport, 'GitHubHTTP', return_value=service))
+            self.enterContext(patch.object(transport, 'publisher'))
+            self.enterContext(patch.object(transport.Remote, 'actions', return_value=False))
+            def read_unit(operation, kind, cache_id, sha, size, path):
+                self.assertEqual((operation, kind), ('get', 'unit'))
+                path.write_bytes(checkpoints.unit_artifacts[cache_id, sha])
+                return True
+            self.enterContext(patch.object(transport.Remote, 'compiler_cache', staticmethod(read_unit)))
+            planner = transport.Remote(root)
+            planner.save_publication_layout(plan['version'], plan, transport.COMPILER_PLAN)
+            with patch.object(transport, 'CAPACITY', 1):
+                self.assertEqual(invoke('worker', '--lane', 499, '--receipts', root/'units.json',
+                                        '--output', root/'physical'), 0)
+            self.assertEqual(json.loads((root/'physical/worker.json').read_bytes()), dict(compiled_modules=0, saved_shards=1))
+            overflow = plan['version'] + '-part-501'
+            self.assertEqual(len(service.releases[overflow]['assets']), 1)
+            self.assertEqual([r['group'] for r in planner.physical_checkpoints(plan)], [name])
+            report = transport.Remote(root, kind='report')
+            self.assertFalse(report.accepts_tag(overflow))
+            worker_args = ['--lane', 499, '--receipts', root/'units.json', '--output', root/'physical']
+            for kind in ('compiler', 'report'):
+                matrix = dict(plan, kind=kind)
+                del matrix['compiler_dag']
+                cache.write(root/'plan.json', matrix)
+                with self.assertRaisesRegex(ValueError, 'invalid module Release lane'):
+                    invoke('worker', *worker_args)
             for kind in ('report', 'compiler', None):
                 with self.assertRaisesRegex(ValueError, 'matrix limit'):
                     cache.make_plan(*params, 257, mathlib_version='v1', kind=kind)
@@ -399,8 +460,9 @@ class ModuleReleases(unittest.TestCase):
         compiled = 0
         if 'compiler_dag' in plan:
             units = plan['compiler_dag']['units']
+            receipts = self.remote.compiler_receipts(plan)
             keys = sorted(units, key=lambda k: -units[k]['rank'])
-            _, _, compiled, receipts = assigned_units(self.root, plan, keys, {}, self.remote,
+            _, _, compiled, receipts = assigned_units(self.root, plan, keys, receipts, self.remote,
                                                        worker_modules(self.root, plan['compiler_dag']), self.root/'units')
         results = [cache.work(self.root, plan, i, self.remote, self.root/'receipts', receipts=receipts)
                    for i in range(len(plan['lanes']))]
@@ -437,6 +499,8 @@ class ModuleReleases(unittest.TestCase):
         self.assertEqual(decode_scope(restore, dag['names']), {'D5.A', 'D5.B'} - set(dag['units'][owner['D5.C']]['members']))
 
     def test_plan_repairs_inherited_shards_before_promoting_even_when_all_sources_match(self):
+        import lean_module_dag as dag
+        from lean_module_remote import CompilerCacheMiss
         build = self.root / PROJECT_BUILD
         (self.root / 'D5/A.lean').write_text('def valueA : Nat := 1\n')
         (self.root / 'D5/B.lean').write_text('import D5.A\ndef valueB := valueA\n')
@@ -449,6 +513,7 @@ class ModuleReleases(unittest.TestCase):
         modules, targets = cache.checkout_targets(self.root)
         for layout in ({'D5': list(targets)}, {n: [n] for n in targets}):
             with self.subTest(groups=len(layout)):
+                self.source = 'a' * 40
                 for path, data in stale.items():
                     (build / path).write_bytes(data)
                 self.remote = MemoryRemote()
@@ -463,18 +528,53 @@ class ModuleReleases(unittest.TestCase):
                     self.remote.assets[row['version'], row['asset']] = archive.read_bytes()
                     previous['shards'][name] = row
                     previous['targets'].update({n: dict(targets[n], shard=name) for n in members})
-                plan = self.dag_plan(base=previous)
+                # A previous plan finished B before C ran. Replan with B and C in one unit.
+                with patch.object(dag, 'UNIT_LIMIT', 1):
+                    first = self.dag_plan(base=previous)
+                first_dag = first['compiler_dag']
+                b_key = next(k for k, u in first_dag['units'].items() if u['members'] == ['D5.B'])
+                shutil.rmtree(build)
+                _, _, built, receipts = assigned_units(self.root, first, [b_key], {}, self.remote,
+                                                       dict(modules), self.root/'units')
+                self.assertEqual(built, 1)
+                # The published checkpoint must not change its own address on restart.
+                with patch.object(dag, 'UNIT_LIMIT', 1):
+                    restart = self.dag_plan(base=previous)
+                self.assertEqual(restart['compiler_dag']['units'], first_dag['units'])
+                self.assertEqual(self.remote.compiler_receipts(restart), receipts)
+                self.source = 'b' * 40
+                with patch.object(self.remote, 'compiler_seeds', wraps=self.remote.compiler_seeds) as lookup:
+                    plan = self.dag_plan(base=previous)
+                lookup.assert_called_once()
+                self.assertEqual(set(lookup.call_args.args[0]['targets']), {'D5.B', 'D5.C'})
+                seeds = plan['compiler_dag']['seeds']
+                self.assertEqual(seeds['rows'][seeds['owners']['D5.B']]['sha256'], receipts[b_key]['sha256'])
+                prior_b = previous['shards'][previous['targets']['D5.B']['shard']]
+                self.assertEqual(seeds['rows'][seeds['fallbacks']['D5.B']]['sha256'], prior_b['sha256'])
+                self.assertEqual(len(plan['compiler_dag']['units']), 1)
                 scheduled = {n for row in plan['compiler_dag']['units'].values() for n in row['members']}
                 self.assertEqual(scheduled, {'D5.B', 'D5.C'})
                 self.assertFalse(any('D5.B' in row['members'] for row in plan['inherited'].values()))
                 shutil.rmtree(build)
-                self.assertEqual(sum(r['compiled_modules'] for r in self.workers(plan)), 1)
+                # Evict the candidate in the split-shard case. The worker can still
+                # validate the prior release against the chosen upstream A.
+                def download(row, path):
+                    if len(layout) > 1 and row.get('cache_id') == receipts[b_key]['cache_id']:
+                        raise CompilerCacheMiss(b_key)
+                    MemoryRemote.download(self.remote, row, path)
+                with patch.object(self.remote, 'download', side_effect=download) as fetch:
+                    result = self.workers(plan)
+                fallback = seeds['rows'][seeds['fallbacks']['D5.B']]
+                if len(layout) > 1:
+                    self.assertIn(fallback['sha256'], [call.args[0]['sha256'] for call in fetch.call_args_list])
+                self.assertEqual(sum(r['compiled_modules'] for r in result), int(len(layout) > 1))
                 index = cache.finish(plan, self.remote)
                 shutil.rmtree(build)
                 self.assertEqual(cache.restore(self.root, index, ['D5.C'], self.remote, build,
                                                kind='compiler')['restored'], 3)
                 self.lake('--no-build', 'build', '+D5.C:leanArts')
-                with patch.object(self.remote, 'compiler_evidence', side_effect=AssertionError('rescanned warm release')):
+                with patch.object(self.remote, 'compiler_evidence', side_effect=AssertionError('rescanned warm release')), \
+                     patch.object(self.remote, 'compiler_seeds', side_effect=AssertionError('rescanned checkpoint cache')):
                     self.assertEqual(self.dag_plan(base=index)['lanes'], [])
 
     def test_assigned_diamond_across_jobs_uses_only_its_receipts(self):
@@ -625,7 +725,7 @@ class ModuleReleases(unittest.TestCase):
         origin = dict(provenance, members=[n])
         physical = physical_row(plan, origin, row['version'], row['asset'], row['sha256'], row['bytes'])
         self.remote.assets[row['version'], row['asset']] = archive.read_bytes()
-        del self.remote.assets[old['version'], old['asset']]
+        del self.remote.unit_artifacts[old['cache_id'], old['sha256']]
         with patch.object(self.remote, 'physical_checkpoints', return_value=[physical]):
             recovered = self.remote.compiler_receipts(plan)
             self.assertEqual(set(recovered), {key})
@@ -641,7 +741,6 @@ class ModuleReleases(unittest.TestCase):
             self.assertEqual(set(cache.finish(plan, self.remote)['targets']), set(own))
 
     def test_warm_seed_evicted_after_planning_rebuilds_before_publication(self):
-        from lean_module_remote import CompilerCacheMiss
         first = self.dag_plan()
         self.remote.fail = 'D5'
         with self.assertRaises(InterruptedError):
@@ -652,14 +751,8 @@ class ModuleReleases(unittest.TestCase):
         self.assertTrue(retry['compiler_dag']['units'])
         self.compiled.clear()
         shutil.rmtree(self.root / PROJECT_BUILD)
-        evicted = {row['cache_id'] for row in self.remote.unit_rows}
-        download = self.remote.download
-        def evict_old(row, path):
-            if row.get('cache_id') in evicted:
-                raise CompilerCacheMiss('evicted')
-            download(row, path)
-        with patch.object(self.remote, 'download', side_effect=evict_old):
-            results = self.workers(retry)
+        self.remote.unit_artifacts.clear()
+        results = self.workers(retry)
         self.assertEqual(sum(r['compiled_modules'] for r in results), 3)
         self.assertEqual(set(cache.finish(retry, self.remote)['targets']), set(retry['targets']))
 

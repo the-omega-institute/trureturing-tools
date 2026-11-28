@@ -1223,7 +1223,8 @@ def run():
     if args.command == 'worker':
         plan = read(args.plan)
         kind = plan['kind']
-        remote = Remote(root, lane=args.lane, lanes=len(plan['lanes']), kind=kind)
+        remote = Remote(root, lane=args.lane, lanes=len(plan['lanes']), kind=kind,
+                        compiler_dag='compiler_dag' in plan)
         print(json.dumps(work(root, plan, args.lane, remote, args.output,
                               compiler_remote=Remote(root) if kind == 'report' else None,
                               receipts=read(args.receipts) if args.receipts else None)))
