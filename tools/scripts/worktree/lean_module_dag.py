@@ -148,7 +148,7 @@ def catalog_receipts(catalog, assets):
 def recovery_index(plan, catalogs, assets):
     """Recover individual matching members even if a later unit has different membership."""
     targets, shards = {}, {}
-    for catalog in catalogs:
+    for catalog in sorted(catalogs, key=lambda c: c.get('format') != 'compiler-checkpoints-v3'):
         if catalog['mathlib'] != plan['mathlib']:
             continue
         for key, inputs, row in catalog_receipts(catalog, assets):
@@ -209,6 +209,24 @@ def worker_modules(root, dag):
             for n, (package, source, build, extra, conditional, shared, plugin) in dag['modules'].items()}
 
 
+def recover_cold_candidates(plan, remote, cold, seeds):
+    """Prefer interrupted work for scheduled modules and keep release candidates for eviction."""
+    pending = {n: plan['targets'][n] for n in cold}
+    recovered = matching_seeds(pending, [remote.compiler_seeds(dict(plan, targets=pending))])
+    fallbacks = {}
+    for name, key in recovered['owners'].items():
+        row = recovered['rows'][key]
+        previous = seeds['owners'].get(name)
+        if previous:
+            if not row.get('cache_id'):
+                continue
+            fallbacks[name] = previous
+        seeds['owners'][name] = key
+        seeds['rows'][key] = row
+    if fallbacks:
+        seeds['fallbacks'] = fallbacks
+
+
 def select_compiler_inputs(plan, base, remote, modules, graph):
     """Separate usable outputs from candidates which Lake must check in dependency order."""
     from lean_module_cache import partial_index
@@ -217,12 +235,6 @@ def select_compiler_inputs(plan, base, remote, modules, graph):
     targets = plan['targets']
     prior = dict(base, shards=remote.confirmed(base['shards'])) if base else None
     exact = matching_seeds(targets, [partial_index(plan, plan['inherited']), prior])
-    if len(exact['owners']) < len(targets):
-        recovered = matching_seeds(targets, [remote.compiler_seeds(plan)])
-        for name, owner in recovered['owners'].items():
-            if name not in exact['owners']:
-                exact['owners'][name] = owner
-                exact['rows'][owner] = recovered['rows'][owner]
     owners, rows = exact['owners'], exact['rows']
     unusable = set()
     if prior and prior.get('compiler_imports_verified') == 1:
@@ -338,6 +350,10 @@ def prepare(plan, base, remote, workers, prepare_release, modules, root):
     for key in reversed([owner[m[0]] for m in groups]):
         units[key]['next'] = sorted(successors[key])
         units[key]['rank'] = 1 + max((units[k]['rank'] for k in successors[key]), default=0)
+    # Use prior work as Lake input after assigning unit keys. Completing a unit
+    # must leave its own checkpoint address stable when the same plan restarts.
+    if cold:
+        recover_cold_candidates(plan, remote, cold, seeds)
     plan['compiler_dag'] = dict(coherent=True, seeds=seeds, units=units, names=names,
                                 **module_snapshot(root, modules, targets))
     if units and prepare_release:
@@ -425,6 +441,7 @@ def assigned_units(root, plan, assignment, receipts, remote, modules, output):
             raise ValueError('compiler assignment lacks prerequisite receipts: ' + key)
         available.add(key)
     seeds = dag['seeds']['owners']
+    fallbacks = dag['seeds'].get('fallbacks', {})
     owners = dict(seeds)
     rows = {**dag['seeds']['rows'], **received}
     for key, receipt in received.items():
@@ -468,14 +485,14 @@ def assigned_units(root, plan, assignment, receipts, remote, modules, output):
                     raise ValueError('unsafe local compiler artifact: ' + str(relative))
                 live.unlink(missing_ok=True)
 
-    def install(names, *, candidates=False):
+    def install(names, *, candidates=False, addresses=owners):
         nonlocal common_prepared
         rebuild = set()
         needed = defaultdict(set)
-        if absent := names - owners.keys():
+        if absent := names - addresses.keys():
             raise ValueError('missing compiler receipt for ' + min(absent))
         for n in names - installed:
-            needed[owners[n]].add(n)
+            needed[addresses[n]].add(n)
         with tempfile.TemporaryDirectory(dir=output) as stage:
             path = Path(stage) / 'compiler.tar.gz'
             for key, wanted in needed.items():
@@ -538,6 +555,8 @@ def assigned_units(root, plan, assignment, receipts, remote, modules, output):
         compiled += install(scope)
         expected_modules = {n: modules[n] for n in members}
         compiled += install(members & seeds.keys(), candidates=True)
+        if remaining := (members - installed) & fallbacks.keys():
+            compiled += install(remaining, candidates=True, addresses=fallbacks)
         if coherent:
             # Conditional backend selection must use the current compiled closure.
             modules.update(expected_modules)
