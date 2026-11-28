@@ -47,7 +47,7 @@ public static class DocumentGraphAssembler
         foreach (var document in material.OrderBy(static item => item.Header.Gid.Value, StringComparer.Ordinal))
         {
             var assembled = Extract(document)
-                .Concat(ProjectLeanImports(document, catalog, byLeanModule, repositoryRoot))
+                .Concat(ProjectLeanImports(document.Header.Gid.Value, catalog, byLeanModule, repositoryRoot))
                 .DistinctBy(CanonicalKey, StringComparer.Ordinal)
                 .OrderBy(RoleOrder)
                 .ThenBy(CanonicalKey, StringComparer.Ordinal)
@@ -138,13 +138,13 @@ public static class DocumentGraphAssembler
             .ToImmutableArray();
     }
 
-    private static IEnumerable<DocumentEdge> ProjectLeanImports(
-        ScribeDocument document,
+    internal static IEnumerable<DocumentEdge> ProjectLeanImports(
+        string gid,
         DeclarationCatalog? catalog,
         IReadOnlyDictionary<string, string> documentsByLeanModule,
         string? repositoryRoot)
     {
-        if (!RepoPath.TryCreate(document.Header.Gid.Value + ".lean", out var sourcePath))
+        if (!RepoPath.TryCreate(gid + ".lean", out var sourcePath))
         {
             yield break;
         }
@@ -162,7 +162,7 @@ public static class DocumentGraphAssembler
                 ? documentsByLeanModule.GetValueOrDefault(importedModule)
                 : SourceGidForExistingDefinition(repositoryRoot, importedModule);
             if (targetGid is not null
-                && !string.Equals(targetGid, document.Header.Gid.Value, StringComparison.Ordinal))
+                && !string.Equals(targetGid, gid, StringComparison.Ordinal))
             {
                 yield return DocumentEdge.Dependency.Create(GidRef.Create(targetGid));
             }

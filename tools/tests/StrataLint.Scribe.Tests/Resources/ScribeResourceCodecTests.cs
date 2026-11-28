@@ -233,6 +233,27 @@ public sealed class ScribeResourceCodecTests
         Assert.True(ScribeResourceStructuralComparer.Equal(definition, decoded, out var difference), difference);
     }
 
+    [Fact]
+    public void PublishedGraphInputIgnoresBodyDataRejectedByFullReader()
+    {
+        using var root = new TemporaryRoot();
+        var definition = ClaimDefinition();
+        var gid = definition.Document.Header.Gid.Value;
+        var resource = JsonNode.Parse(ScribeResourceCodec.Encode(definition))!;
+        resource["document"]!["title"] = "";
+        var path = root.Resolve("pack.zip");
+        ScribeResourcePack.WriteEntries(path, new[] { gid }, value => value,
+            _ => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(resource));
+        var pack = ScribeResourcePack.Open(path);
+        Assert.Throws<ScribeResourceException>(() => pack.Read(gid));
+        var catalog = DeclarationCatalog.Create(StrataLint.Engine.LeanAxiomReport.Create(
+            new Dictionary<string, StrataLint.Engine.LeanFileReport>()));
+        var graph = ScribeResourceCodec.ReadPublishedGraphInput(pack, gid, catalog, new Dictionary<string, string>());
+        Assert.Equal(gid, graph.Gid);
+        Assert.Single(graph.Describes);
+        Assert.Single(graph.Edges);
+    }
+
     private static DocumentDefinition Definition() => DocumentDefinition.Create(
         ScribeNode.Create(
             "resource-digest",

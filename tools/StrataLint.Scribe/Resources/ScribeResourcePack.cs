@@ -47,11 +47,20 @@ public sealed class ScribeResourcePack
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(definitions);
-        var ordered = definitions.Select(definition =>
+        return WriteEntries(path, definitions, definition =>
         {
             ArgumentNullException.ThrowIfNull(definition);
-            var gid = definition.Document.Header.Gid.Value;
-            return (Path: ResourcePath(gid), Gid: gid, Definition: definition);
+            return definition.Document.Header.Gid.Value;
+        }, definition => ScribeResourceCodec.Encode(definition));
+    }
+
+    internal static ScribeResourcePackManifest WriteEntries<T>(string path, IEnumerable<T> values,
+        Func<T, string> gidFor, Func<T, ReadOnlyMemory<byte>> encode)
+    {
+        var ordered = values.Select(value =>
+        {
+            var gid = gidFor(value);
+            return (Path: ResourcePath(gid), Gid: gid, Value: value);
         }).OrderBy(item => item.Path, StringComparer.Ordinal).ToArray();
         RequireUnique(ordered.Select(item => item.Gid), ScribeResourcePackErrorCode.DuplicateGid);
         RequireUnique(ordered.Select(item => item.Path), ScribeResourcePackErrorCode.DuplicatePath);
@@ -62,8 +71,8 @@ public sealed class ScribeResourcePack
         using var zip = new ZipArchive(file, ZipArchiveMode.Create);
         foreach (var item in ordered)
         {
-            var bytes = ScribeResourceCodec.Encode(item.Definition);
-            totalBytes = checked(totalBytes + bytes.LongLength);
+            var bytes = encode(item.Value).Span;
+            totalBytes = checked(totalBytes + bytes.Length);
             entries.Add(new ScribeResourcePackEntry(item.Path, item.Gid, Digest(bytes)));
             WriteEntry(zip, item.Path, bytes);
         }
@@ -116,7 +125,7 @@ public sealed class ScribeResourcePack
                 var bytes = ReadEntry(physical[entry.Path]);
                 if (!string.Equals(Digest(bytes), entry.Sha256, StringComparison.Ordinal))
                     throw Error(ScribeResourcePackErrorCode.EntryDigestMismatch, $"Resource digest differs: {entry.Path}.");
-                totalBytes = checked(totalBytes + bytes.LongLength);
+                totalBytes = checked(totalBytes + bytes.Length);
                 resources.Add(entry.Gid, bytes);
             }
             return new ScribeResourcePack(manifest with { TotalUncompressedBytes = totalBytes }, resources);
@@ -135,7 +144,7 @@ public sealed class ScribeResourcePack
             expectedSourcePath: "Blueprint/" + gid + ".scribe.cs");
     }
 
-    internal ReadOnlySpan<byte> EncodedBytes(string gid) => resources[gid];
+    internal ReadOnlyMemory<byte> EncodedBytes(string gid) => resources[gid];
 
     public IEnumerable<DocumentDefinition> ReadAll() => Manifest.Entries.Select(entry => Read(entry.Gid));
 
@@ -146,7 +155,7 @@ public sealed class ScribeResourcePack
         return gid + ".scribe.json";
     }
 
-    internal static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+    internal static string Digest(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     internal static void RequireUnique(IEnumerable<string> values, ScribeResourcePackErrorCode reason)
     {
@@ -155,7 +164,7 @@ public sealed class ScribeResourcePack
             if (!seen.Add(value)) throw Error(reason, $"Repeated identity: {value}.");
     }
 
-    private static void WriteEntry(ZipArchive zip, string path, byte[] bytes)
+    private static void WriteEntry(ZipArchive zip, string path, ReadOnlySpan<byte> bytes)
     {
         var entry = zip.CreateEntry(path, CompressionLevel.Optimal);
         entry.LastWriteTime = EntryTimestamp;

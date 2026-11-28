@@ -38,7 +38,7 @@ if [[ -n "${TRUTH_RELEASE_BASE:-}" && -f "$TRUTH_RELEASE_BASE/reuse.json" ]]; th
 fi
 mkdir -p "$assets"
 dotnet "$issuer" truth-release --candidate-lean-report "$report" --out "$temp/bundle" \
-  --dag-output "$assets/DAG.md" --scribe-pack "$pack" --scribe-pack-digest "$digest" \
+  --dag-output "$assets/DAG.md" --published-scribe-pack "$pack" --scribe-pack-digest "$digest" \
   --producer-package-commit "$producer" --produced-at "$(git show -s --format=%cI HEAD)" \
   --commit-on-protected-dev true "${base[@]}"
 python3 "$scripts/publish.py" prepare "$temp/bundle" "$assets"

@@ -98,6 +98,31 @@ public sealed partial class TruthReleaseCommandTests
             graph.RootElement.GetProperty("documents").GetProperty("document_nodes").EnumerateArray()).GetProperty("gid").GetString());
     }
 
+    [Fact]
+    public void ProtectedPublisherAndFullReaderProduceIdenticalBundles()
+    {
+        using var fixture = CreateFixture();
+        using var resources = new TemporaryDirectory();
+        using var full = new TemporaryDirectory();
+        using var published = new TemporaryDirectory();
+        var script = ScribeScriptHost.Execute(fixture.RepositoryRoot, $"Blueprint/{BlueprintGid}.scribe.cs");
+        Assert.True(script.IsSuccess, script.Failure?.ToString());
+        var other = SimpleDefinition("D5/S0/Carrier/Dependency");
+        var path = Path.Combine(resources.Path, "pack.zip");
+        var digest = ScribeResourcePack.Write(path, [script.Definition!, other]).TotalSha256;
+        var args = PackArguments(path, digest);
+        var (fullCode, fullConsole) = Run(fixture, full.Path, GreenTrustArguments(), args);
+        Assert.True(fullCode == 0, fullConsole.Error);
+        Assert.Contains("scribe_definitions_decoded=2", fullConsole.Output);
+        args[0] = "--published-scribe-pack";
+        var (protectedCode, protectedConsole) = Run(fixture, published.Path, GreenTrustArguments(), args);
+        Assert.True(protectedCode == 0, protectedConsole.Error);
+        Assert.Contains("scribe_definitions_decoded=0", protectedConsole.Output);
+        foreach (var file in Directory.GetFiles(full.Path))
+            Assert.Equal(File.ReadAllBytes(file), File.ReadAllBytes(Path.Combine(published.Path, Path.GetFileName(file))));
+        Assert.Equal(1, Run(fixture, published.Path, ["--commit-on-protected-dev", "false"], args).ExitCode);
+    }
+
     private const string PackUsage = "--scribe-pack FILE --scribe-pack-digest HEX64";
 
     [Fact]

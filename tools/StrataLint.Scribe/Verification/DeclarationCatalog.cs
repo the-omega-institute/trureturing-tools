@@ -87,7 +87,9 @@ public sealed class DeclarationCatalog
             handle, item.Declaration, item.FormalKind, item.Kind, true, item.AxiomBadge);
     }
 
-    internal DescribeKind ResolveKind(DocumentBlock.Describe describe) => describe.KindSource switch
+    internal DescribeKind ResolveKind(DocumentBlock.Describe describe) => ResolveKind(describe.KindSource);
+
+    internal DescribeKind ResolveKind(DescribeKindSource kind) => kind switch
     {
         DescribeKindSource.Authored authored => authored.Value,
         DescribeKindSource.ReportDerived derived => ResolveNarrativeKind(Resolve(derived.Handle).Kind, derived.Role),
