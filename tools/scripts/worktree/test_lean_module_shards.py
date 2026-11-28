@@ -1,5 +1,6 @@
 """Namespace layout and transport of scoped Lake compiler artifacts."""
 
+import copy
 from dataclasses import replace
 import hashlib
 import io
@@ -14,7 +15,8 @@ from unittest.mock import patch
 import zipfile
 
 from lean_artifact_inventory import Module, PROJECT_BUILD, compiler_path, plugin_outputs
-from lean_module_shards import (ARTIFACT_HASH_READER, DEFAULT_CAPACITY, inspector_publication, lookup_shard, pack_shard,
+from lean_module_shards import (ARTIFACT_HASH_READER, DEFAULT_CAPACITY, archive_imports, mismatched_imports,
+                                inspector_publication, lookup_shard, pack_shard,
                                 plan_shards, report_paths, restore_shard)
 
 
@@ -266,6 +268,43 @@ module_facet report (mod : Module) : System.FilePath := withCurrPackage mod.pkg 
                        cwd=self.root, check=True, stdout=subprocess.DEVNULL)
         self.modules[name] = replace(module, report=True, report_utility=utility)
 
+    def test_optional_candidate_skips_an_old_layout_while_restoring_eligible_siblings(self):
+        modules = dict(self.modules)
+        modules['Demo.A'] = replace(modules['Demo.A'], build=Path('relocated'))
+        dest = self.root / 'consumer' / PROJECT_BUILD
+        with self.assertRaisesRegex(ValueError, 'build path differs'):
+            restore_shard(self.archive, self.descriptor, modules, modules, dest, root=self.root, kind='compiler')
+        restored = restore_shard(self.archive, self.descriptor, modules, modules, dest, root=self.root,
+                                 kind='compiler', candidate_layouts=True)
+        self.assertEqual(restored, set(modules) - {'Demo.A'})
+        self.assertFalse((dest / 'lib/lean/Demo/A.olean').exists())
+        self.assertTrue((dest / 'lib/lean/Demo/B.olean').is_file())
+
+    def test_optional_candidate_rebuilds_a_member_missing_its_old_hash_sidecar(self):
+        omitted = 'lib/lean/Demo/A.olean.hash'
+        partial = self.root / 'partial.tar.gz'
+        with tarfile.open(self.archive) as source, tarfile.open(partial, 'w:gz') as target:
+            for info in source:
+                if info.name == omitted:
+                    continue
+                stream = source.extractfile(info)
+                if info.name == 'shard-members.json':
+                    manifest = json.load(stream)
+                    manifest['Demo.A']['paths'].remove(omitted)
+                    data = json.dumps(manifest).encode()
+                    info.size = len(data)
+                    stream = io.BytesIO(data)
+                target.addfile(info, stream)
+        descriptor = dict(self.descriptor, bytes=partial.stat().st_size,
+                          sha256=hashlib.sha256(partial.read_bytes()).hexdigest())
+        dest = self.root / 'consumer' / PROJECT_BUILD
+        with self.assertRaisesRegex(ValueError, 'missing compiler output hash'):
+            restore_shard(partial, descriptor, self.modules, self.modules, dest, root=self.root, kind='compiler')
+        restored = restore_shard(partial, descriptor, self.modules, self.modules, dest, root=self.root,
+                                 kind='compiler', candidate_layouts=True)
+        self.assertEqual(restored, {'Demo.B'})
+        self.assertFalse((dest / 'lib/lean/Demo/A.olean').exists())
+
     def test_module_reports_restore_together_with_the_requested_compiler_files(self):
         name = 'Demo.A'
         self.prepare_report(name)
@@ -491,6 +530,64 @@ module_facet report (mod : Module) : System.FilePath := withCurrPackage mod.pkg 
             with self.assertRaises(ValueError):
                 restore_shard(self.archive, {**self.descriptor, **patch}, ['Demo.A'], self.modules, fresh)
             self.assertFalse(fresh.exists())
+
+
+class ImportEvidence(unittest.TestCase):
+    def test_native_legacy_and_module_facets_across_archives(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pin = Path(__file__).resolve().parents[3] / 'lean-toolchain'
+            shutil.copyfile(pin, root / 'lean-toolchain')
+            (root / 'lakefile.toml').write_text('name = "test"\n[[lean_lib]]\nname = "Demo"\n')
+            (root / 'Demo').mkdir()
+            sources = {'Legacy': 'def x := 1',
+                       'A': 'module\npublic def a := 1',
+                       'Public': 'module\npublic import Demo.A',
+                       'Meta': 'module\nmeta import Demo.A',
+                       'All': 'module\nimport all Demo.A',
+                       'LegacyClient': 'import Demo.Legacy\nimport Demo.A'}
+            modules = {}
+            graph = {}
+            for suffix, code in sources.items():
+                name = 'Demo.' + suffix
+                path = Path('Demo', suffix + '.lean')
+                (root / path).write_text(code + '\n')
+                modules[name] = Module('test', path, Path('.'))
+                graph[name] = set()
+            for name in ('Demo.Public', 'Demo.Meta', 'Demo.All', 'Demo.LegacyClient'):
+                graph[name].add('Demo.A')
+            graph['Demo.LegacyClient'].add('Demo.Legacy')
+            subprocess.run(['lake', 'build', *('+' + n + ':leanArts' for n in modules)],
+                           cwd=root, check=True, stdout=subprocess.DEVNULL)
+            def evidence(members, label):
+                path = root / (label + '.tar.gz')
+                row = pack_shard(root, modules, members, path, 'a' * 64, kind='compiler')
+                return archive_imports(path, dict(row, asset=path.name), modules, members, root=root)
+            producers = {'Demo.Legacy', 'Demo.A'}
+            records = evidence(modules.keys() - producers, 'clients') | evidence(producers, 'producers')
+            self.assertEqual(mismatched_imports(records, graph), (set(), set()))
+            self.assertEqual(len(records['Demo.A']['parts']), 5)
+            edited = copy.deepcopy(records)
+            # A private facet is used by import all and by a legacy consumer of a modern module.
+            edited['Demo.A']['parts'][2] = '0' * 16
+            self.assertEqual(mismatched_imports(edited, graph), ({'Demo.All', 'Demo.LegacyClient'}, set()))
+            # Replace A's real bytes with a different compiled version, retaining all four consumers.
+            (root / 'Demo/A.lean').write_text('module\npublic def a := 2\n')
+            subprocess.run(['lake', 'build', '+Demo.A:leanArts'], cwd=root, check=True, stdout=subprocess.DEVNULL)
+            records.update(evidence({'Demo.A'}, 'changed'))
+            self.assertEqual(mismatched_imports(records, graph),
+                             ({'Demo.Meta', 'Demo.All', 'Demo.LegacyClient'}, set()))
+            # The body changed; the public-only client still sees the same interface.
+            self.assertEqual(records['Demo.A']['parts'][0], edited['Demo.A']['parts'][0])
+            # Old archives with no trace need a native check, even for consumers in another shard.
+            records['Demo.A'] = None
+            self.assertEqual(mismatched_imports(records, graph),
+                             (set(), {'Demo.A', 'Demo.Public', 'Demo.Meta', 'Demo.All', 'Demo.LegacyClient'}))
+            # Do not let a matching trace conceal changed bytes in a historical compiler archive.
+            (root / PROJECT_BUILD / 'lib/lean/Demo/A.olean').write_bytes(b'other version')
+            partial = evidence(producers, 'broken')
+            self.assertIsNone(partial['Demo.A'])
+            self.assertIsNotNone(partial['Demo.Legacy'])
 
 
 if __name__ == '__main__':
