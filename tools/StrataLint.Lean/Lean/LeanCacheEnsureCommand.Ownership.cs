@@ -73,7 +73,7 @@ internal static partial class LeanCacheEnsureCommand
         {
             var lake = Path.Combine(root, ".lake");
             if (IsSymlink(lake)) return RefusedSymlink(root, pins.Sha256);
-            var omegaError = pins.CheckOmegaWorkspace(root, runner);
+            var omegaError = pins.CheckOmegaWorkspace(root, runner, materialize: false);
             if (omegaError is not null) return new CommandResult(false, string.Empty, omegaError + "\n");
             var packageError = CheckPrebuiltPackages(lake, pins, runner);
             if (packageError is not null)
@@ -143,7 +143,7 @@ internal static partial class LeanCacheEnsureCommand
             receipt = RecordColdBuildConsent(receipt);
         }
 
-        var inputError = pins.CheckOmegaWorkspace(root, runner);
+        var inputError = pins.CheckOmegaWorkspace(root, runner, materialize: true);
         if (inputError is not null) return new CommandResult(false, receipt, inputError + "\n");
         return RunGuardedCommand(root, command, runner, localArtifacts: !fullBuild, receipt, standardOutput, standardError);
     }

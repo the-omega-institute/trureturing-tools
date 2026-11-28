@@ -61,7 +61,7 @@ internal sealed record LeanPinSet(byte[] LeanToolchain, byte[] LakeManifest, str
         }
     }
 
-    internal string? CheckOmegaWorkspace(string root, IWorktreeProcessRunner runner)
+    internal string? CheckOmegaWorkspace(string root, IWorktreeProcessRunner runner, bool materialize)
     {
         using var document = JsonDocument.Parse(LakeManifest);
         if (RegManifestAgreement.OmegaPackage(document.RootElement) is not { } omega) return null;
@@ -76,19 +76,54 @@ internal sealed record LeanPinSet(byte[] LeanToolchain, byte[] LakeManifest, str
             if (error is not null) return $"Invalid {relative}: {error}. Run make install-tools";
         }
 
-        var name = RegManifestAgreement.OmegaPackageName;
-        var revision = omega.GetProperty("rev").GetString();
-        var directory = Path.Combine(root, ".lake", "packages", name);
+        var revision = omega.GetProperty("rev").GetString()!;
+        var directory = Path.Combine(root, ".lake", "packages", RegManifestAgreement.OmegaPackageName);
+        var errorBefore = InspectOmegaCheckout(directory, revision, runner, out var matches);
+        if (errorBefore is not null || matches) return errorBefore;
+
+        if (materialize)
+        {
+            // Loading the root workspace materializes its locked revision without updating the manifest.
+            var resolve = runner.Run("lake", ["env", "lean", "--version"], root, LeanCacheProvisioner.DependencyFetchBudget);
+            if (resolve.ExitCode != 0)
+                return $"Lake could not prepare {RegManifestAgreement.OmegaPackageName} at {revision}: "
+                    + StrictUtf8.GetString(resolve.StandardError).Trim();
+            var errorAfter = InspectOmegaCheckout(directory, revision, runner, out matches);
+            if (errorAfter is not null || matches) return errorAfter;
+        }
+
+        var reason = Directory.Exists(directory)
+            ? $"Pinned Git dependency {RegManifestAgreement.OmegaPackageName} is not checked out at {revision}"
+            : $"Missing pinned Git dependency {RegManifestAgreement.OmegaPackageName} at {revision}";
+        return reason + ". Run make lean-report-prepare for the selected scope.";
+    }
+
+    internal string? CheckOmegaBeforeProvision(string root, IWorktreeProcessRunner runner)
+    {
+        using var document = JsonDocument.Parse(LakeManifest);
+        if (RegManifestAgreement.OmegaPackage(document.RootElement) is not { } omega) return null;
+        var directory = Path.Combine(root, ".lake", "packages", RegManifestAgreement.OmegaPackageName);
+        return InspectOmegaCheckout(directory, omega.GetProperty("rev").GetString()!, runner, out _);
+    }
+
+    private static string? InspectOmegaCheckout(string directory, string revision, IWorktreeProcessRunner runner,
+        out bool matches)
+    {
+        matches = false;
+        if (new DirectoryInfo(directory).LinkTarget is not null || Directory.GetParent(directory)?.LinkTarget is not null)
+            return $"Cannot verify pinned Git dependency through a symlink at {directory}";
+        if (!Path.Exists(directory)) return null;
         if (!Path.Exists(Path.Combine(directory, ".git")))
-            return $"Missing pinned Git dependency {name} at {revision}. Run make install-tools";
-        var head = runner.Run("git", ["rev-parse", "--verify", "HEAD"], directory,
-            BoundedProcessRunner.HangDetectionBudget);
-        if (head.ExitCode != 0 || StrictUtf8.GetString(head.StandardOutput).Trim() != revision)
-            return $"Pinned Git dependency {name} is not checked out at {revision}. Run make install-tools";
+            return $"Pinned dependency at {directory} is not a Git checkout";
+        var head = runner.Run("git", ["rev-parse", "--verify", "HEAD"], directory, BoundedProcessRunner.HangDetectionBudget);
+        var actual = StrictUtf8.GetString(head.StandardOutput).Trim();
+        if (head.ExitCode != 0 || !ValidRevision(actual))
+            return $"Could not read the Git revision at {directory}";
         var status = runner.Run("git", ["--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal"],
             directory, BoundedProcessRunner.HangDetectionBudget);
         if (status.ExitCode != 0 || status.StandardOutput.Length != 0)
-            return $"Pinned Git dependency {name} could not be verified clean. Check {directory}";
+            return $"Pinned Git dependency {RegManifestAgreement.OmegaPackageName} could not be verified clean. Check {directory}";
+        matches = actual == revision;
         return null;
     }
 

@@ -321,8 +321,17 @@ public sealed class RegManifestAgreementTests
     [InlineData("stale-override", "expected a single Git entry")]
     [InlineData("other-override", "expected a single Git entry")]
     [InlineData("path-override", "expected a single Git entry")]
-    [InlineData("missing-source", "Missing pinned Git dependency")]
-    [InlineData("wrong-head", "is not checked out at")]
+    [InlineData("missing-source", null)]
+    [InlineData("wrong-head", null)]
+    [InlineData("prebuilt-missing", "Missing pinned Git dependency")]
+    [InlineData("dirty-old", "could not be verified clean")]
+    [InlineData("unmanaged", "not a Git checkout")]
+    [InlineData("failed-resolver", "fixture transport failed")]
+    [InlineData("missing-after", "Missing pinned Git dependency")]
+    [InlineData("unreadable-head", "Could not read the Git revision")]
+    [InlineData("status-failed", "could not be verified clean")]
+    [InlineData("still-wrong", "is not checked out at")]
+    [InlineData("dirty-after", "could not be verified clean")]
     [InlineData("dirty", "could not be verified clean")]
     public void WriterBindsInspectorOverridesAndMaterializedSource(string mutation, string? expectedError)
     {
@@ -353,11 +362,13 @@ public sealed class RegManifestAgreementTests
         }
         Write(repository.Path, files);
         var checkout = Path.Combine(repository.Path, ".lake", "packages", "omegamath");
-        if (mutation != "missing-source") Directory.CreateDirectory(Path.Combine(checkout, ".git"));
+        if (mutation == "unmanaged") Directory.CreateDirectory(checkout);
+        else if (mutation is not ("missing-source" or "prebuilt-missing" or "failed-resolver" or "missing-after" or "dirty-after"))
+            Directory.CreateDirectory(Path.Combine(checkout, ".git"));
         var runner = new OmegaProcessRunner(repository.Path, checkout, omega["rev"]!.GetValue<string>(), mutation);
 
         string[] command = ["--", "lake", "-d", RegManifestAgreement.InspectorInterface, "build", "LeanInformationAuditInterface"];
-        if (mutation == "prebuilt")
+        if (mutation.StartsWith("prebuilt", StringComparison.Ordinal))
         {
             Directory.CreateDirectory(Path.Combine(repository.Path, ".lake", "packages", "mathlib", ".git"));
             command = ["--prebuilt", .. command];
@@ -367,14 +378,22 @@ public sealed class RegManifestAgreementTests
         if (expectedError is null)
         {
             Assert.True(result.Success, result.Error);
-            Assert.Equal(mutation == "prebuilt" ? ["head", "status", "mathlib-head", "build"]
-                : ["head", "status", "build"], runner.Calls);
+            string[] expected = mutation switch
+            {
+                "prebuilt" => ["head", "status", "mathlib-head", "build"],
+                "missing-source" => ["resolve", "head", "status", "build"],
+                "wrong-head" => ["head", "status", "resolve", "head", "status", "build"],
+                _ => ["head", "status", "build"],
+            };
+            Assert.Equal(expected, runner.Calls);
         }
         else
         {
             Assert.False(result.Success);
             Assert.Contains(expectedError, result.Error, StringComparison.Ordinal);
             Assert.DoesNotContain("build", runner.Calls);
+            if (mutation is not ("failed-resolver" or "missing-after" or "still-wrong" or "dirty-after"))
+                Assert.DoesNotContain("resolve", runner.Calls);
         }
     }
 
@@ -389,6 +408,15 @@ public sealed class RegManifestAgreementTests
             if (fileName == "lake")
             {
                 Assert.Equal(root, workingDirectory);
+                if (arguments.SequenceEqual(["env", "lean", "--version"]))
+                {
+                    Assert.DoesNotContain("resolve", Calls);
+                    Calls.Add("resolve");
+                    if (mutation == "failed-resolver")
+                        return new ProcessOutput(1, [], "fixture transport failed"u8.ToArray());
+                    if (mutation != "missing-after") Directory.CreateDirectory(Path.Combine(checkout, ".git"));
+                    return new ProcessOutput(0, [], []);
+                }
                 Assert.Equal(["-d", RegManifestAgreement.InspectorInterface, "build", "LeanInformationAuditInterface"],
                     arguments);
                 Calls.Add("build");
@@ -405,12 +433,15 @@ public sealed class RegManifestAgreementTests
             if (arguments.SequenceEqual(["rev-parse", "--verify", "HEAD"]))
             {
                 Calls.Add("head");
-                var head = mutation == "wrong-head" ? new string('c', 40) : revision;
+                if (mutation == "unreadable-head") return new ProcessOutput(1, [], []);
+                var wrong = mutation == "still-wrong" || ((mutation is "wrong-head" or "dirty-old") && !Calls.Contains("resolve"));
+                var head = wrong ? new string('c', 40) : revision;
                 return new ProcessOutput(0, System.Text.Encoding.UTF8.GetBytes(head + "\n"), []);
             }
             Assert.Equal(["--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal"], arguments);
             Calls.Add("status");
-            return new ProcessOutput(0, mutation == "dirty" ? " M lakefile.toml\n"u8.ToArray() : [], []);
+            if (mutation == "status-failed") return new ProcessOutput(1, [], []);
+            return new ProcessOutput(0, mutation is "dirty" or "dirty-old" or "dirty-after" ? " M lakefile.toml\n"u8.ToArray() : [], []);
         }
     }
 
