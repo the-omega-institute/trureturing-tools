@@ -419,6 +419,18 @@ class VersionedShards(unittest.TestCase):
         self.remote.download(survivors['shards'][b], output)
         self.assertEqual(output.read_bytes(), b'B from first A')
 
+        # A newer interrupted plan regrouped A and B while keeping their inputs.
+        inputs = {n: targets[n]['key'] for n in ('A', 'B')}
+        newer = unit_key(plan['mathlib'], inputs, 'regrouped')
+        unit = dict(unit_row(newer, inputs), context='regrouped', deps=[])
+        units[newer] = unit
+        self.remote.save_compiler_catalog(plan['version'], dict(format='compiler-checkpoints-v3',
+            mathlib=plan['mathlib'], units={newer: dict(inputs=inputs, context=unit['context'], deps=[])}))
+        fresh = checkpoint(newer, {}, b'A and B from regrouped plan')
+        survivors = self.remote.compiler_seeds(later)
+        self.assertEqual(survivors['shards'], {newer: fresh})
+
+
     def test_compiler_bridge_distinguishes_eviction_from_service_failure(self):
         remote = transport.Remote(self.root)
         args = ['unit', 'a'*64, 'b'*64, '123', self.root/'unit.gz']
@@ -430,6 +442,19 @@ class VersionedShards(unittest.TestCase):
         with patch.object(transport.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)):
             with self.assertRaises(subprocess.CalledProcessError):
                 remote.compiler_cache('get', *args)
+
+    def test_compiler_inventory_can_wait_for_rate_limit_reset_within_the_operation_deadline(self):
+        remote = transport.Remote(self.root)
+        with patch.object(transport.host, 'remaining', return_value=720), \
+                patch.object(transport.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertTrue(remote.compiler_cache('list', 'catalog', self.root/'entries.json'))
+            self.assertEqual(run.call_args.kwargs['timeout'], 720)
+            for operation in ('get', 'put'):
+                self.assertTrue(remote.compiler_cache(operation, 'unit', 'a'*64, 'b'*64, '524288', self.root/'unit.gz'))
+                self.assertEqual(run.call_args.kwargs['timeout'], 121)
+            with patch.object(transport.host, 'remaining', return_value=30):
+                remote.compiler_cache('get', 'unit', 'a'*64, 'b'*64, '524288', self.root/'unit.gz')
+                self.assertEqual(run.call_args.kwargs['timeout'], 30)
 
     def test_historical_release_catalog_and_overflow_are_readable(self):
         from lean_module_dag import unit_key, unit_row
