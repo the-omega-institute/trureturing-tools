@@ -421,7 +421,9 @@ def make_plan(source, mathlib, targets, base, remote, capacity, workers, *, math
               prepare_release=False, kind=None, compiler_index=None, compiler_dag=False, modules=None, root=None):
     if compiler_dag and kind != 'compiler':
         raise ValueError('dependency scheduling requires a compiler publication')
-    if workers < 1 or workers > 256:
+    if type(workers) is not int or workers < 1:
+        raise ValueError('worker count must be a positive integer')
+    if not compiler_dag and workers > 256:
         raise ValueError('worker count must be within the Actions matrix limit')
     version = VERSION_PREFIX + source + ('-report' if kind == 'report' else '')
     if base is not None and (kind == 'report' and base.get('kind') != 'report'
@@ -1248,7 +1250,8 @@ def run():
         write(args.output, result)
         if path := os.environ.get('GITHUB_OUTPUT'):
             with open(path, 'a') as output:
-                print('matrix=' + json.dumps({'lane': list(range(len(result['lanes'])))}), file=output)
+                matrix_lanes = [] if args.compiler_dag else list(range(len(result['lanes'])))
+                print('matrix=' + json.dumps({'lane': matrix_lanes}), file=output)
                 print('has_work=' + str(bool(result['lanes'])).lower(), file=output)
         print(json.dumps({'shards': len(result['shards']), 'lanes': len(result['lanes'])}))
     elif args.command == 'finish':

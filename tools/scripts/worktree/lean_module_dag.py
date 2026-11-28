@@ -4,7 +4,6 @@ import base64
 from collections import defaultdict
 from dataclasses import replace
 from graphlib import TopologicalSorter
-import math
 import json
 from pathlib import Path
 import subprocess
@@ -64,7 +63,8 @@ def group_units(graph, cold, basis, workers, cold_edges):
     while sorter.is_active():
         ready = sorted(sorter.get_ready())
         sorter.done(*ready)
-        if anchor in ready:
+        has_foundation = anchor in ready
+        if has_foundation:
             if narrow:
                 groups.append(narrow)
                 narrow = []
@@ -79,8 +79,17 @@ def group_units(graph, cold, basis, workers, cold_edges):
         if narrow:
             groups.append(narrow)
             narrow = []
-        width = min(UNIT_LIMIT, max(1, math.ceil(len(ready) / workers)))
-        groups.extend(ready[i:i + width] for i in range(0, len(ready), width))
+        if ready:
+            # Balance the frontier across the available workers. Keep large frontiers
+            # split into bounded units so each completion remains a reusable checkpoint.
+            capacity = max(1, workers - int(has_foundation))
+            count = max(min(len(ready), capacity), (len(ready) + UNIT_LIMIT - 1) // UNIT_LIMIT)
+            size, extra = divmod(len(ready), count)
+            start = 0
+            for index in range(count):
+                end = start + size + (index < extra)
+                groups.append(ready[start:end])
+                start = end
     if narrow:
         groups.append(narrow)
     return groups
