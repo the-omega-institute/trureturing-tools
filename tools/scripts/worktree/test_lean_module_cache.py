@@ -426,9 +426,11 @@ class ModuleReleases(unittest.TestCase):
         row = cache.shard_row(self.pin, self.version, plan['targets'], n, [n], kind='compiler')
         row = assembly_row(row, cache.digest([row['fingerprint'], [(n, old['sha256'])]]))
         archive = self.root / 'part.gz'
-        packed = pack_shard(self.root, self.modules, [n], archive, row['fingerprint'], kind='compiler')
+        provenance = manifest(plan, n, [n], receipts)
+        packed = pack_shard(self.root, self.modules, [n], archive, row['fingerprint'], kind='compiler',
+                            assembly=provenance)
         row.update(bytes=packed['bytes'], sha256=packed['sha256'], version=plan['version'])
-        origin = dict(manifest(plan, n, [n], receipts), members=[n])
+        origin = dict(provenance, members=[n])
         physical = physical_row(plan, origin, row['version'], row['asset'], row['sha256'], row['bytes'])
         self.remote.assets[row['version'], row['asset']] = archive.read_bytes()
         del self.remote.assets[old['version'], old['asset']]

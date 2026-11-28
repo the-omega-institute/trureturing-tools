@@ -367,6 +367,9 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
             manifest = json.load(bundle.extractfile(header))
             if set(manifest) != indexed:
                 raise ValueError('shard manifest differs from the version index')
+            if 'origins' in descriptor and manifest[min(indexed)].get('compiler_assembly') != {
+                    'group': descriptor['group'], 'origins': descriptor['origins']}:
+                raise ValueError('physical compiler provenance differs from its archive')
             owners = {}
             grouped = {}
             selected = {}
