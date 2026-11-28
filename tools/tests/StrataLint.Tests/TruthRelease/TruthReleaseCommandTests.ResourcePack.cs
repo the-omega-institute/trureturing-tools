@@ -114,7 +114,7 @@ public sealed partial class TruthReleaseCommandTests
         var (fullCode, fullConsole) = Run(fixture, full.Path, GreenTrustArguments(), args);
         Assert.True(fullCode == 0, fullConsole.Error);
         Assert.Contains("scribe_definitions_decoded=2", fullConsole.Output);
-        args[0] = "--published-scribe-pack";
+        args[0] = "--repository-scribe-pack";
         var (protectedCode, protectedConsole) = Run(fixture, published.Path, GreenTrustArguments(), args);
         Assert.True(protectedCode == 0, protectedConsole.Error);
         Assert.Contains("scribe_definitions_decoded=0", protectedConsole.Output);

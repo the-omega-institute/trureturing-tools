@@ -41,7 +41,7 @@ internal static class TruthReleaseCommand
             var truthExportBytes = TruthExportJsonWriter.Write(truthExport);
             var projection = TruthDagProjectionAssembler.Build(truth.Snapshot, truth.Lean, states);
             var truthGraph = AssembleTruthGraph(
-                contentHashes, truth, projection, rawLeanReportBytes, pack, options.PublishedScribe, out var unresolvedReferences);
+                contentHashes, truth, projection, rawLeanReportBytes, pack, options.PublishedScribe, out var parsedGraphInputs, out var unresolvedReferences);
             truthGraph = TruthGraphModelBuilder.WithDeclarationMarkers(truthGraph, truthExport, prior?.ReusedGraphNodes);
             var truthGraphBytes = TruthGraphJsonWriter.Write(truthGraph);
             var dagMarkdownBytes = CanonicalDagWriter.Write(projection, truthGraph.Truth);
@@ -81,7 +81,7 @@ internal static class TruthReleaseCommand
             return new ExplicitCommandResult(
                 0,
                 $"TRUTH_RELEASE release_digest={digest} source_commit={identity.Revision} "
-                    + $"scribe_graph_inputs={pack.Manifest.EntryCount} scribe_definitions_decoded={(options.PublishedScribe ? 0 : pack.Manifest.EntryCount)} reused_export_nodes={prior?.ReusedGraphNodes.Count ?? 0} unresolved_references={unresolvedReferences} out={Path.GetFullPath(options.OutDirectory)}\n",
+                    + $"scribe_graph_inputs={pack.Manifest.EntryCount} scribe_graph_inputs_parsed={parsedGraphInputs} scribe_definitions_decoded={(options.PublishedScribe ? 0 : pack.Manifest.EntryCount)} reused_export_nodes={prior?.ReusedGraphNodes.Count ?? 0} unresolved_references={unresolvedReferences} out={Path.GetFullPath(options.OutDirectory)}\n",
                 string.Empty);
         }
         catch (Exception exception) when (
@@ -130,20 +130,21 @@ internal static class TruthReleaseCommand
         TruthContext truth,
         TruthDagProjection projection,
         ImmutableArray<byte> rawLeanReportBytes,
-        ScribeResourcePack pack, bool publishedScribe, out int unresolvedReferences)
+        ScribeResourcePack pack, bool publishedScribe, out int parsedGraphInputs, out int unresolvedReferences)
     {
         var catalog = DeclarationCatalog.Create(truth.Report);
         var paths = pack.Manifest.Entries.Select(entry => DocumentHeader.BlueprintMirror(GidRef.Create(entry.Gid)).Path.Value);
         var provenance = new TruthGraphProvenance(
             SnapshotContentDigest.ComputeContentHashes(contentHashes, paths),
             RawLeanReportArtifact.ContentAddress(rawLeanReportBytes.AsSpan()));
+        parsedGraphInputs = pack.Manifest.EntryCount;
         if (!publishedScribe)
             return TruthGraphModelBuilder.Create(projection, provenance, pack.ReadAll(), catalog, out unresolvedReferences);
 
-        var byModule = pack.Manifest.Entries.ToDictionary(entry => entry.Gid.Replace('/', '.'), entry => entry.Gid, StringComparer.Ordinal);
-        var inputs = pack.Manifest.Entries.Select(entry => ScribeResourceCodec.ReadPublishedGraphInput(pack, entry.Gid, catalog, byModule));
+        var inputs = PublishedGraphInputCache.Resolve(pack, catalog,
+            Environment.GetEnvironmentVariable("TRUTH_RELEASE_SCRIBE_CACHE"), out parsedGraphInputs);
         var formalPaths = projection.Nodes.Select(node => node.RepoPath.Value).ToHashSet(StringComparer.Ordinal);
-        var documents = DocumentGraphExportProjectionExtensions.Join(inputs.ToImmutableArray(), catalog, formalPaths, out unresolvedReferences);
+        var documents = DocumentGraphExportProjectionExtensions.Join(inputs, catalog, formalPaths, out unresolvedReferences);
         return TruthGraphModelBuilder.Create(projection, provenance, documents);
     }
 
@@ -216,8 +217,8 @@ internal static class TruthReleaseCommand
                 case "--produced-at" when producedAt is null:
                     producedAt = value;
                     break;
-                case "--published-scribe-pack" or "--scribe-pack" when scribePackPath is null:
-                    publishedScribe = arguments[index] == "--published-scribe-pack";
+                case "--repository-scribe-pack" or "--scribe-pack" when scribePackPath is null:
+                    publishedScribe = arguments[index] == "--repository-scribe-pack";
                     scribePackPath = value;
                     break;
                 case "--scribe-pack-digest" when scribePackDigest is null:
@@ -295,7 +296,7 @@ internal static class TruthReleaseCommand
             + "--producer-package-commit COMMIT --produced-at TIMESTAMP "
             + "--commit-on-protected-dev true|false "
             + "[--required-check NAME=CONCLUSION] "
-            + "--scribe-pack FILE --scribe-pack-digest HEX64 (protected publication accepts --published-scribe-pack FILE)\n");
+            + "--scribe-pack FILE --scribe-pack-digest HEX64 (trusted repository input uses --repository-scribe-pack FILE)\n");
 
     private static ExplicitCommandResult MissingScribePackUsage() => new(
         2,

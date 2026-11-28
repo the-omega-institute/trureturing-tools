@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json.Nodes;
+using StrataLint.Engine;
 using StrataLint.Scribe;
 
 namespace StrataLint.Scribe.Tests;
@@ -246,12 +247,46 @@ public sealed class ScribeResourceCodecTests
             _ => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(resource));
         var pack = ScribeResourcePack.Open(path);
         Assert.Throws<ScribeResourceException>(() => pack.Read(gid));
-        var catalog = DeclarationCatalog.Create(StrataLint.Engine.LeanAxiomReport.Create(
-            new Dictionary<string, StrataLint.Engine.LeanFileReport>()));
-        var graph = ScribeResourceCodec.ReadPublishedGraphInput(pack, gid, catalog, new Dictionary<string, string>());
+        var catalog = DeclarationCatalog.Create(LeanAxiomReport.Create(
+            new Dictionary<string, LeanFileReport>()));
+        var graph = Assert.Single(PublishedGraphInputCache.Resolve(pack, catalog, root.Path, out var parsed));
+        Assert.Equal(1, parsed);
+        _ = PublishedGraphInputCache.Resolve(pack, catalog, root.Path, out parsed);
+        Assert.Equal(0, parsed);
+        File.WriteAllText(root.Resolve("published-graph-v1"), "interrupted");
+        _ = PublishedGraphInputCache.Resolve(pack, catalog, root.Path, out parsed);
+        Assert.Equal(1, parsed);
         Assert.Equal(gid, graph.Gid);
         Assert.Single(graph.Describes);
         Assert.Single(graph.Edges);
+    }
+
+    [Fact]
+    public void CachedGraphInputResolvesImportsAgainstTheCurrentReportAndResourcePopulation()
+    {
+        using var root = new TemporaryRoot();
+        var source = Definition();
+        var target = AuthoredFormulaDefinition();
+        var gid = source.Document.Header.Gid.Value;
+        var targetGid = target.Document.Header.Gid.Value;
+        var sourceOnly = DeclarationCatalog.Create(LeanAxiomReport.Create(new Dictionary<string, LeanFileReport>()));
+        var linked = DeclarationCatalog.Create(LeanAxiomReport.Create(new Dictionary<string, LeanFileReport>
+        {
+            [gid + ".lean"] = new([targetGid.Replace('/', '.')], []),
+        }));
+        var path = root.Resolve("pack.zip");
+        ScribeResourcePack.Write(path, [source, target]);
+        var pack = ScribeResourcePack.Open(path);
+        var first = PublishedGraphInputCache.Resolve(pack, sourceOnly, root.Path, out var parsed);
+        Assert.Equal(2, parsed);
+        Assert.Empty(first.Single(doc => doc.Gid == gid).Edges);
+        var next = PublishedGraphInputCache.Resolve(pack, linked, root.Path, out parsed);
+        Assert.Equal(0, parsed);
+        Assert.Equal(targetGid, Assert.Single(next.Single(doc => doc.Gid == gid).Edges.OfType<DocumentEdge.Dependency>()).Target.Value);
+        ScribeResourcePack.Write(path, [source]);
+        var remaining = PublishedGraphInputCache.Resolve(ScribeResourcePack.Open(path), linked, root.Path, out parsed);
+        Assert.Equal(0, parsed);
+        Assert.Empty(Assert.Single(remaining).Edges);
     }
 
     private static DocumentDefinition Definition() => DocumentDefinition.Create(
