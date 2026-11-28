@@ -6,6 +6,7 @@ namespace StrataLint.Scribe;
 
 internal static class PublishedGraphInputCache
 {
+    private static readonly byte[] Producer = typeof(PublishedGraphInputCache).Module.ModuleVersionId.ToByteArray();
     private sealed record Entry(string ResourceDigest, PublishedGraphInput Input);
 
     internal static ImmutableArray<GraphDocumentInput> Resolve(ScribeResourcePack pack, DeclarationCatalog catalog,
@@ -36,6 +37,7 @@ internal static class PublishedGraphInputCache
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(current);
                 using (var file = File.Create(temp))
                 {
+                    file.Write(Producer);
                     file.Write(SHA256.HashData(bytes));
                     file.Write(bytes);
                 }
@@ -52,10 +54,11 @@ internal static class PublishedGraphInputCache
         try
         {
             var bytes = File.ReadAllBytes(path);
-            if (bytes.Length > SHA256.HashSizeInBytes)
+            var headerLength = Producer.Length + SHA256.HashSizeInBytes;
+            if (bytes.Length > headerLength && bytes.AsSpan(0, Producer.Length).SequenceEqual(Producer))
             {
-                var body = bytes.AsSpan(SHA256.HashSizeInBytes);
-                if (bytes.AsSpan(0, SHA256.HashSizeInBytes).SequenceEqual(SHA256.HashData(body)))
+                var body = bytes.AsSpan(headerLength);
+                if (bytes.AsSpan(Producer.Length, SHA256.HashSizeInBytes).SequenceEqual(SHA256.HashData(body)))
                     return JsonSerializer.Deserialize<Dictionary<string, Entry>>(body) ?? [];
             }
         }

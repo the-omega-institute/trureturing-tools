@@ -253,7 +253,13 @@ public sealed class ScribeResourceCodecTests
         Assert.Equal(1, parsed);
         _ = PublishedGraphInputCache.Resolve(pack, catalog, root.Path, out parsed);
         Assert.Equal(0, parsed);
-        File.WriteAllText(root.Resolve("published-graph-v1"), "interrupted");
+        var cachePath = root.Resolve("published-graph-v1");
+        var otherProducer = File.ReadAllBytes(cachePath);
+        otherProducer[0] ^= 1;
+        File.WriteAllBytes(cachePath, otherProducer);
+        _ = PublishedGraphInputCache.Resolve(pack, catalog, root.Path, out parsed);
+        Assert.Equal(1, parsed);
+        File.WriteAllText(cachePath, "interrupted");
         _ = PublishedGraphInputCache.Resolve(pack, catalog, root.Path, out parsed);
         Assert.Equal(1, parsed);
         Assert.Equal(gid, graph.Gid);
