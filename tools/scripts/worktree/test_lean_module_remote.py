@@ -419,6 +419,18 @@ class VersionedShards(unittest.TestCase):
         self.remote.download(survivors['shards'][b], output)
         self.assertEqual(output.read_bytes(), b'B from first A')
 
+        # A newer interrupted plan regrouped A and B while keeping their inputs.
+        inputs = {n: targets[n]['key'] for n in ('A', 'B')}
+        newer = unit_key(plan['mathlib'], inputs, 'regrouped')
+        unit = dict(unit_row(newer, inputs), context='regrouped', deps=[])
+        units[newer] = unit
+        self.remote.save_compiler_catalog(plan['version'], dict(format='compiler-checkpoints-v3',
+            mathlib=plan['mathlib'], units={newer: dict(inputs=inputs, context=unit['context'], deps=[])}))
+        fresh = checkpoint(newer, {}, b'A and B from regrouped plan')
+        survivors = self.remote.compiler_seeds(later)
+        self.assertEqual(survivors['shards'], {newer: fresh})
+
+
     def test_compiler_bridge_distinguishes_eviction_from_service_failure(self):
         remote = transport.Remote(self.root)
         args = ['unit', 'a'*64, 'b'*64, '123', self.root/'unit.gz']

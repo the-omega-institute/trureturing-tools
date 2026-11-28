@@ -670,7 +670,9 @@ class Remote:
         if assets:
             with tempfile.TemporaryDirectory() as temp:
                 path = Path(temp) / 'catalog.json'
-                for key, row in self.cache_entries('catalog').items():
+                # Actions lists caches in creation order. An interrupted recent
+                # plan gets the first choice of candidates for its matching inputs.
+                for key, row in reversed(self.cache_entries('catalog').items()):
                     try:
                         self.get_compiler_cache('catalog', key, row, path)
                     except CompilerCacheMiss:
