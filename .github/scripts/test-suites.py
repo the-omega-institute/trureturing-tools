@@ -55,6 +55,8 @@ def standalone():
     check(sys.executable, ".github/scripts/test-preview-source.py")
     check(sys.executable, ".github/scripts/test-adopt-tools.py")
     check(sys.executable, "-B", ".github/scripts/truth_release/test_report.py")
+    check(sys.executable, "-m", "unittest", "discover", "-s", "tools/lean-inspector/tests",
+          "-p", "test_native_windows.py")
     check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/worktree",
           "-p", "test_lean_compile_layers.py")
     # Protocol fixtures run without a consumer checkout. The DAG test uses a
