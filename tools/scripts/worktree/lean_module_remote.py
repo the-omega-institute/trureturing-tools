@@ -1,7 +1,12 @@
 """Release shards shared by immutable version indexes and their Actions cache copies."""
 
-from collections import Counter
+from collections import Counter, defaultdict
+from contextlib import closing
+import gzip
+import tarfile
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
+from graphlib import TopologicalSorter
 import hashlib
 from itertools import chain
 import json
@@ -18,13 +23,15 @@ import lean_cache_release as host
 from lean_generation_checkpoints import publisher
 from lean_generation_index import MAX_INDEX, read
 from lean_generation_objects import GitHubHTTP
-from lean_release_index import valid_digest
+from lean_generation_plan import digest
+from lean_module_shards import MANIFEST, NAME
+from lean_release_index import BlockInput, valid_digest
 
 PREFIX = 'lean-modules-'
 MARKER = 'heads/lean-modules-published'
 INDEX = 'index.json'
 LAYOUT = 'publication-layout.json'
-COMPILER_PLAN = 'compiler-plan-v1.json'
+COMPILER_PLAN = 'compiler-plan-v2.json'
 PROMOTED = 'published.json'
 TAG = re.compile(r'lean-modules-([0-9a-f]{40})(-report)?(?:-part-([2-9]|[1-9][0-9]+))?')
 CAPACITY = 900
@@ -42,8 +49,20 @@ def json_body(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
 
 
-def split_filename(group, fingerprint):
-    identity = hashlib.sha256(json_body([group, fingerprint])).hexdigest()
+def assembly_row(row, assembly):
+    if not valid_digest(assembly):
+        raise ValueError('invalid compiler shard assembly')
+    # Keep the Actions key stable while allowing independent immutable Release
+    # uploads when a worker assembled different compiler outputs for these sources.
+    identity = hashlib.sha256(json_body([row['key'], assembly])).hexdigest()
+    return dict(row, assembly=assembly, asset='compiler-shard-' + identity + '.tar.gz')
+
+
+def split_filename(group, fingerprint, assembly=None):
+    inputs = [group, fingerprint]
+    if assembly is not None:
+        inputs.append(assembly)
+    identity = hashlib.sha256(json_body(inputs)).hexdigest()
     return 'split-' + identity + '.json'
 
 
@@ -62,7 +81,8 @@ def release_page(index, checkout_version=None):
         else:
             historical[owner] += 1
         # Historical indexes can address assets by their original mathlib commit.
-        prefix = row['asset'].removesuffix('-report').removesuffix('-' + name + '.tar.gz')
+        filename = row['key'] if 'assembly' in row else row['asset']
+        prefix = filename.removesuffix('-report').removesuffix('-' + name + '.tar.gz')
         if re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?', prefix):
             version = prefix
 
@@ -100,6 +120,134 @@ def missing(error):
         return bool(re.search(r'\bHTTP 404\b', error.stderr or ''))
 
 
+def compiler_assembly(shard, inputs):
+    return digest([shard['fingerprint'], sorted(inputs)])
+
+
+def origin_receipt(row):
+    return [row['cache_id'], row['sha256'], row['bytes']]
+
+
+def assembly_manifest(plan, name, members, receipts):
+    units = plan['compiler_dag']['units']
+    members = set(members)
+    origins = {key: origin_receipt(receipts[key]) for key, unit in units.items() if members.intersection(unit['members'])}
+    return {'group': name, 'origins': origins}
+
+
+def read_origin(http, asset, tag):
+    # Compression puts the manifest at the start of a shard. Limit both the
+    # compressed HTTP ranges and the decompressed tar member independently.
+    limit = 128 * 1024**2
+    def blocks():
+        offset, chunk_size = 0, 32 * 1024
+        while offset < min(asset['size'], limit):
+            size = min(chunk_size, asset['size'] - offset, limit - offset)
+            yield from http.asset(asset, tag, offset, size)
+            offset += size
+            chunk_size = min(chunk_size * 2, 1024 * 1024)
+
+    class Input(BlockInput):
+        def read(self, size):
+            # gzip can request a full 128 KiB even for the first tar header.
+            return super().read(min(size, len(self.pending) or 8192))
+
+    with closing(blocks()) as source, gzip.GzipFile(fileobj=Input(source), mode='rb') as stream:
+        entry = tarfile.TarInfo.frombuf(stream.read(512), 'utf-8', 'strict')
+        if entry.name != MANIFEST or not entry.isfile() or not 0 < entry.size <= limit:
+            raise ValueError('invalid physical compiler member manifest')
+        data = stream.read(entry.size)
+        if len(data) != entry.size:
+            raise ValueError('incomplete physical compiler member manifest')
+        members = json.loads(data)
+        origin = members[min(members)]['compiler_assembly']
+        return dict(origin, members=sorted(members))
+
+
+def physical_row(plan, origin, version, asset, sha, size):
+    from lean_module_cache import shard_row
+
+    group, members, origins = origin['group'], origin['members'], origin['origins']
+    tag = TAG.fullmatch(version)
+    if (not tag or tag[1] != plan['source'] or tag[2] or not NAME.fullmatch(group)
+            or not members or members != sorted(set(members)) or set(members) - plan['targets'].keys()
+            or not valid_digest(sha) or type(size) is not int or size <= 0):
+        raise ValueError('invalid physical compiler checkpoint')
+    dag = plan['compiler_dag']
+    remaining = set(members)
+    outputs = {}
+    for key, address in origins.items():
+        if (key not in dag['units'] or not isinstance(address, list) or len(address) != 3
+                or not valid_digest(address[0]) or not valid_digest(address[1])
+                or type(address[2]) is not int or address[2] <= 0):
+            raise ValueError('invalid compiler unit in physical checkpoint')
+        selected = remaining.intersection(dag['units'][key]['members'])
+        if not selected:
+            raise ValueError('compiler checkpoint lists an unrelated unit')
+        outputs.update(dict.fromkeys(selected, address[1]))
+        remaining -= selected
+    seeds = dag['seeds']
+    for n in remaining:
+        outputs[n] = seeds['rows'][seeds['owners'][n]]['sha256']
+    row = shard_row(plan['mathlib'], plan['mathlib_version'], plan['targets'], group, members, kind='compiler')
+    identity = compiler_assembly(row, outputs.items())
+    descriptor = assembly_row(row, identity)
+    if descriptor['asset'] != asset:
+        raise ValueError('physical compiler checkpoint differs from selected unit outputs')
+    return dict(descriptor, group=group, origins=origins, version=version, sha256=sha, bytes=size)
+
+
+def checked_physical(plan, key, logical, descriptors):
+    if not isinstance(descriptors, list) or not descriptors:
+        raise ValueError('invalid physical compiler receipt')
+    remaining = set(plan['compiler_dag']['units'][key]['members'])
+    checked = []
+    for row in descriptors:
+        expected = physical_row(plan, row, row['version'], row['asset'], row['sha256'], row['bytes'])
+        if row != expected or expected['origins'].get(key) != origin_receipt(logical):
+            raise ValueError('physical compiler receipt differs from logical unit')
+        selected = remaining.intersection(row['members'])
+        if not selected:
+            raise ValueError('extraneous physical compiler shard')
+        remaining -= selected
+        checked.append(expected)
+    if remaining:
+        raise ValueError('incomplete physical compiler receipt')
+    return checked
+
+
+def select_receipts(plan, entries, physical):
+    from lean_module_dag import receipt_cache_id, unit_row
+
+    units = plan['compiler_dag']['units']
+    grouped = defaultdict(lambda: defaultdict(list))
+    for row in physical:
+        for key, (cache_id, sha, size) in row['origins'].items():
+            grouped[key, cache_id][sha, size].append(row)
+    selected = {}
+    for key in TopologicalSorter({k: u['deps'] for k, u in units.items()}).static_order():
+        unit = units[key]
+        if any(dep not in selected for dep in unit['deps']):
+            continue
+        cache_id = receipt_cache_id(key, unit, selected)
+        row = unit_row(key, unit['members'])
+        for (sha, size), shards in sorted(grouped[key, cache_id].items()):
+            remaining = set(unit['members'])
+            owners = []
+            for shard in sorted(shards, key=lambda s: (s['asset'], s['version'])):
+                if remaining.intersection(shard['members']):
+                    owners.append(shard)
+                    remaining.difference_update(shard['members'])
+            if not remaining:
+                selected[key] = dict(row, cache_id=cache_id, sha256=sha, bytes=size,
+                                     version=ACTIONS_CACHE, physical=owners)
+                break
+        else:
+            if address := entries.get(cache_id):
+                selected[key] = dict(row, cache_id=cache_id, **address)
+    return selected
+
+
 class Remote:
     def __init__(self, root, deadline=None, *, lane=None, lanes=1, kind='compiler'):
         if lane is not None and not 0 <= lane < lanes <= 256:
@@ -116,6 +264,7 @@ class Remote:
         self.http = GitHubHTTP(self.deadline)
         self.inventory = {}
         self.release_pages = {}
+        self.assembly_origins = {}
 
     def accepts_tag(self, tag):
         match = TAG.fullmatch(tag)
@@ -299,7 +448,7 @@ class Remote:
         if row['version'] == ACTIONS_CACHE:
             if not UNIT_ASSET.fullmatch(row['asset']) or row['asset'] != f'compiler-unit-{row["fingerprint"]}.tar.gz':
                 raise ValueError('invalid compiler cache unit identity')
-            self.get_compiler_cache('unit', row['fingerprint'], row, path)
+            self.get_compiler_cache('unit', row.get('cache_id', row['fingerprint']), row, path)
             return
         if (self.actions('get', row['key'], digest, path) and path.is_file()
                 and path.stat().st_size == row['bytes'] and host.archive_sha(path, self.deadline) == digest):
@@ -310,6 +459,52 @@ class Remote:
                 or asset.get('state') != 'uploaded'):
             raise ValueError('versioned shard metadata differs from index: ' + row['asset'])
         self.fetch(row['version'], asset, path)
+
+    def compiler_evidence(self, rows, modules):
+        """Load import traces once per selected archive, including sources with no published evidence."""
+        from lean_module_shards import archive_imports, valid_record
+
+        complete = {}
+        pending = {}
+        for key, row in rows.items():
+            sha = row['sha256']
+            names = modules.keys() & row['members']
+            evidence = row.get('compiler_evidence')
+            if isinstance(evidence, dict) and evidence.get('archive') == sha:
+                records = evidence.get('modules')
+                if (isinstance(records, dict) and names <= records.keys()
+                        and all(records[n] is None or valid_record(records[n]) for n in names)):
+                    complete[key] = row
+                    continue
+            pending.setdefault(sha, []).append((key, row, names))
+
+        if not pending:
+            return complete
+
+        def load(entries):
+            selected = {name for _, _, names in entries for name in names}
+            row = entries[0][1]
+            with tempfile.TemporaryDirectory() as temp:
+                archive = Path(temp) / 'shard.tar.gz'
+                try:
+                    self.download(row, archive)
+                except CompilerCacheMiss:
+                    # A discovered Actions-only unit can disappear before planning finishes.
+                    return {}
+                records = archive_imports(archive, row, modules, selected, root=self.root)
+            if records.keys() != selected:
+                raise ValueError('incomplete compiler import evidence: ' + row['asset'])
+            loaded = {}
+            for key, entry, names in entries:
+                evidence = {'archive': entry['sha256'], 'modules': {n: records[n] for n in names}}
+                loaded[key] = dict(entry, compiler_evidence=evidence)
+            return loaded
+
+        # Limit the number of live archive copies. Each copy is deleted after its traces are read.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for loaded in pool.map(load, pending.values()):
+                complete.update(loaded)
+        return complete
 
     def stage(self, version, name, path, digest):
         if UNIT_ASSET.fullmatch(name) or UNIT_CATALOG.fullmatch(name):
@@ -428,7 +623,7 @@ class Remote:
         expected = {}
         for name, row in plan['shards'].items():
             expected[row['asset']] = (name, row)
-            if self.kind == 'report':
+            if self.kind == 'report' or 'assembly' in row:
                 continue
             legacy_key = plan['mathlib'] + '-' + name
             expected.setdefault(legacy_key + '.tar.gz', (name, dict(row, key=legacy_key, asset=legacy_key + '.tar.gz')))
@@ -449,13 +644,18 @@ class Remote:
     def save(self, plan, name, path, row):
         if not self.accepts_tag(plan['version']) or plan['shards'][name]['fingerprint'] != row['fingerprint']:
             raise ValueError('shard does not belong to its plan')
+        if plan['shards'][name].get('assembly') != row.get('assembly') or (
+                'assembly' in row and (row['asset'] != plan['shards'][name]['asset']
+                                       or row['asset'] != assembly_row(row, row['assembly'])['asset'])):
+            raise ValueError('compiler shard assembly differs from plan')
         if path.stat().st_size != row['bytes'] or host.archive_sha(path, self.deadline) != row['sha256']:
             raise ValueError('local shard differs from its advertised payload')
         if match := UNIT_ASSET.fullmatch(row['asset']):
             if self.kind != 'compiler' or match[1] != name or name != row['fingerprint']:
                 raise ValueError('invalid compiler unit identity')
             publisher('compiler-worker')
-            self.compiler_cache('put', 'unit', name, row['sha256'], str(row['bytes']), path.resolve())
+            cache_id = row.get('cache_id', name)
+            self.compiler_cache('put', 'unit', cache_id, row['sha256'], str(row['bytes']), path.resolve())
             return dict(row, version=ACTIONS_CACHE)
         tag, _ = self.stage(plan['version'], row['asset'], path, row['sha256'])
         self.actions('put', row['key'], row['sha256'], path)
@@ -508,6 +708,11 @@ class Remote:
         if not units:
             return {}
         entries = self.cache_entries('unit')
+        if plan['compiler_dag'].get('coherent'):
+            cached = select_receipts(plan, entries, [])
+            if cached.keys() == units.keys():
+                return cached
+            return select_receipts(plan, entries, self.physical_checkpoints(plan))
         # Early plans reserved groups of Release parts. Reconcile those addresses
         # once per coordinator startup, including interrupted-upload overflow.
         historical = {}
@@ -528,6 +733,23 @@ class Remote:
                         if asset['state'] == 'uploaded' and valid_digest(sha) and asset['size'] > 0:
                             entries.setdefault(expected[name], dict(version=tag, sha256=sha, bytes=asset['size']))
         return {key: dict(unit_row(key, units[key]['members']), **entries[key]) for key in units.keys() & entries.keys()}
+
+    def physical_checkpoints(self, plan):
+        candidates = [(tag, asset) for tag, rows in self.candidates(dict(plan, source_only=True))
+                      for asset in rows.values() if asset['name'].startswith('compiler-shard-')
+                      and asset['state'] == 'uploaded']
+
+        def checked(candidate):
+            tag, asset = candidate
+            sha = (asset.get('digest') or '').removeprefix('sha256:')
+            if not valid_digest(sha) or asset['size'] <= 0:
+                raise ValueError('invalid physical compiler checkpoint address')
+            if sha not in self.assembly_origins:
+                self.assembly_origins[sha] = read_origin(self.http, asset, tag)
+            return physical_row(plan, self.assembly_origins[sha], tag, asset['name'], sha, asset['size'])
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return list(pool.map(checked, candidates))
 
     def staged_index(self, version):
         if not self.accepts_tag(version) or TAG.fullmatch(version)[3]:
@@ -563,8 +785,9 @@ class Remote:
         result = {}
         expected = {}
         for group, row in plan['shards'].items():
-            expected[split_filename(group, row['fingerprint'])] = (group, True)
-            expected['split-' + row['fingerprint'] + '.json'] = (group, False)
+            expected[split_filename(group, row['fingerprint'], row.get('assembly'))] = (group, True)
+            if 'assembly' not in row:
+                expected['split-' + row['fingerprint'] + '.json'] = (group, False)
         for tag, assets in self.candidates(plan):
             for filename in sorted(expected.keys() & assets.keys(), key=lambda key: not expected[key][1]):
                 group, qualified = expected[filename]
@@ -579,7 +802,8 @@ class Remote:
                     self.fetch(tag, asset, path)
                     split = read(path)
                 contents = [name for members in split['layout'].values() for name in members]
-                if split['fingerprint'] != fingerprint or sorted(contents) != sorted(plan['shards'][group]['members']):
+                if (split['fingerprint'] != fingerprint or split.get('assembly') != plan['shards'][group].get('assembly')
+                        or sorted(contents) != sorted(plan['shards'][group]['members'])):
                     raise ValueError('split members differ from planned shard')
                 if split['group'] != group:
                     owner = split['group']
@@ -591,12 +815,17 @@ class Remote:
         return result
 
     def save_split(self, plan, group, layout):
-        fingerprint = plan['shards'][group]['fingerprint']
-        data = json_body({'group': group, 'fingerprint': fingerprint, 'layout': layout})
+        row = plan['shards'][group]
+        fingerprint = row['fingerprint']
+        split = {'group': group, 'fingerprint': fingerprint, 'layout': layout}
+        if 'assembly' in row:
+            split['assembly'] = row['assembly']
+        data = json_body(split)
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'split.json'
             path.write_bytes(data)
-            self.stage(plan['version'], split_filename(group, fingerprint), path, hashlib.sha256(data).hexdigest())
+            name = split_filename(group, fingerprint, row.get('assembly'))
+            self.stage(plan['version'], name, path, hashlib.sha256(data).hexdigest())
 
     def clear_label(self, asset, fingerprint, size, digest):
         if (not asset or asset.get('label') != fingerprint or asset.get('state') != 'uploaded'

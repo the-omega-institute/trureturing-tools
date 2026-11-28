@@ -21,6 +21,19 @@ from lean_module_shards import pack_shard, restore_shard
 
 
 class MemoryRemote:
+    from lean_module_remote import Remote
+    compiler_evidence = Remote.compiler_evidence
+    compiler_receipts = Remote.compiler_receipts
+
+    def physical_checkpoints(self, plan):
+        return []  # Tests model the authenticated release inventory when exercising physical recovery.
+
+    def cache_entries(self, kind):
+        if kind == 'unit':
+            return {r.get('cache_id', r['fingerprint']): dict(version=r['version'], bytes=r['bytes'], sha256=r['sha256'])
+                    for r in self.unit_rows if (r['version'], r['asset']) in self.assets}
+        return {}
+
     def __init__(self):
         self.indexes = {}
         self.rows = {}
@@ -31,6 +44,7 @@ class MemoryRemote:
         self.saves = []
         self.fail = None
         self.catalogs = []
+        self.unit_rows = []
 
     def confirmed(self, rows):
         return rows
@@ -49,6 +63,12 @@ class MemoryRemote:
         assets = {name: (tag, dict(digest='sha256:' + hashlib.sha256(data).hexdigest(),
                                   state='uploaded', size=len(data)))
                   for (tag, name), data in self.assets.items()}
+        for row in self.unit_rows:
+            key = row.get('cache_id')
+            data = self.assets.get((row['version'], row['asset']))
+            if key and data is not None:
+                assets['compiler-unit-' + key + '.tar.gz'] = (
+                    row['version'], dict(digest='sha256:' + row['sha256'], state='uploaded', size=len(data)))
         return recovery_index(plan, self.catalogs, assets)
 
     def save(self, plan, name, path, row):
@@ -56,6 +76,7 @@ class MemoryRemote:
             raise InterruptedError(name)
         if row['asset'].startswith('compiler-unit-'):
             row = dict(row, version='actions-cache')
+            self.unit_rows.append(row)
         key = row['version'], row['asset']
         assert key not in self.assets
         self.assets[key] = path.read_bytes()
@@ -149,6 +170,7 @@ class ModuleReleases(unittest.TestCase):
         self.version = 'v4.35.0'
         self.source = 'a' * 40
         self.remote = MemoryRemote()
+        self.remote.root = self.root
         self.modules = {}
         shutil.copyfile(Path(__file__).resolve().parents[3] / 'lean-toolchain', self.root / 'lean-toolchain')
         self.cfg = self.root / 'lakefile.toml'
@@ -200,23 +222,68 @@ class ModuleReleases(unittest.TestCase):
                                workers, mathlib_version=self.version, kind='compiler', compiler_dag=True,
                                prepare_release=True, modules=modules, root=self.root)
 
-    def test_static_plan_keeps_cold_ancestor_below_a_warm_intermediary(self):
+    def test_static_plan_checks_a_recovered_intermediary_after_its_ancestor(self):
         from lean_module_dag import decode_scope
         graph = {'D5.A': [], 'D5.B': ['D5.A'], 'D5.C': ['D5.B'], 'D5.D': []}
         targets = {n: dict(key=n, deps=parents) for n, parents in graph.items()}
         modules = dict(self.modules, **{'D5.D': Module('trureturing', Path('D5/D.lean'), Path('.'))})
         # A prior partial unit supplies just the intermediary.
         recovery = dict(targets={'D5.B': dict(key='D5.B', shard='warm')}, shards={
-            'warm': dict(version='old', asset='warm', members=['D5.B'])})
+            'warm': dict(version='actions-cache', asset='warm', sha256='1' * 64, members=['D5.B'])})
         with patch.object(self.remote, 'compiler_seeds', return_value=recovery):
             plan = cache.make_plan(self.source, self.pin, targets, None, self.remote, cache.DEFAULT_CAPACITY,
                                    2, mathlib_version=self.version, kind='compiler', compiler_dag=True,
                                    modules=modules, root=self.root)
         dag = plan['compiler_dag']
         owner = {n: k for k, unit in dag['units'].items() for n in unit['members']}
-        self.assertEqual(dag['units'][owner['D5.C']]['deps'], [owner['D5.A']])
+        self.assertIn('D5.B', dag['seeds']['owners'])
+        if owner['D5.C'] != owner['D5.B']:
+            self.assertEqual(dag['units'][owner['D5.C']]['deps'], [owner['D5.B']])
+        if owner['D5.A'] != owner['D5.B']:
+            self.assertEqual(dag['units'][owner['D5.B']]['deps'], [owner['D5.A']])
         restore = dag['units'][owner['D5.C']]['restore']
-        self.assertEqual(decode_scope(restore, dag['names']), {'D5.A', 'D5.B'})
+        self.assertEqual(decode_scope(restore, dag['names']), {'D5.A', 'D5.B'} - set(dag['units'][owner['D5.C']]['members']))
+
+    def test_plan_repairs_inherited_shards_before_promoting_even_when_all_sources_match(self):
+        build = self.root / PROJECT_BUILD
+        (self.root / 'D5/A.lean').write_text('def valueA : Nat := 1\n')
+        (self.root / 'D5/B.lean').write_text('import D5.A\ndef valueB := valueA\n')
+        (self.root / 'D5/C.lean').write_text('import D5.B\ndef valueC := valueB\n')
+        self.lake('build', '+D5.C:leanArts')
+        paths = cache.inventory.lean_artifact_paths('D5.B', self.modules['D5.B'])
+        stale = {p: (build / p).read_bytes() for p in paths if (build / p).is_file()}
+        (self.root / 'D5/A.lean').write_text('def valueA : String := "new"\n')
+        self.lake('build', '+D5.C:leanArts')
+        modules, targets = cache.checkout_targets(self.root)
+        for layout in ({'D5': list(targets)}, {n: [n] for n in targets}):
+            with self.subTest(groups=len(layout)):
+                for path, data in stale.items():
+                    (build / path).write_bytes(data)
+                self.remote = MemoryRemote()
+                self.remote.root = self.root
+                previous = {'source': '0' * 40, 'version': cache.VERSION_PREFIX + '0' * 40,
+                            'mathlib': self.pin, 'kind': 'compiler', 'targets': {}, 'shards': {}}
+                for name, members in layout.items():
+                    row = cache.shard_row(self.pin, self.version, targets, name, members, kind='compiler')
+                    archive = self.root / 'historical.tar.gz'
+                    packed = pack_shard(self.root, modules, members, archive, row['fingerprint'], kind='compiler')
+                    row.update(packed, version=previous['version'])
+                    self.remote.assets[row['version'], row['asset']] = archive.read_bytes()
+                    previous['shards'][name] = row
+                    previous['targets'].update({n: dict(targets[n], shard=name) for n in members})
+                plan = self.dag_plan(base=previous)
+                scheduled = {n for row in plan['compiler_dag']['units'].values() for n in row['members']}
+                self.assertEqual(scheduled, {'D5.B', 'D5.C'})
+                self.assertFalse(any('D5.B' in row['members'] for row in plan['inherited'].values()))
+                shutil.rmtree(build)
+                self.assertEqual(sum(r['compiled_modules'] for r in self.workers(plan)), 1)
+                index = cache.finish(plan, self.remote)
+                shutil.rmtree(build)
+                self.assertEqual(cache.restore(self.root, index, ['D5.C'], self.remote, build,
+                                               kind='compiler')['restored'], 3)
+                self.lake('--no-build', 'build', '+D5.C:leanArts')
+                with patch.object(self.remote, 'compiler_evidence', side_effect=AssertionError('rescanned warm release')):
+                    self.assertEqual(self.dag_plan(base=index)['lanes'], [])
 
     def test_assigned_diamond_across_jobs_uses_only_its_receipts(self):
         from lean_module_remote import CompilerCacheMiss
@@ -253,14 +320,71 @@ class ModuleReleases(unittest.TestCase):
             if row['fingerprint'] == a:
                 raise CompilerCacheMiss(a)
             download(row, path)
-        with patch.object(self.remote, 'download', side_effect=get):
-            final = job([d], received)
+        with patch.object(self.remote, 'download', side_effect=get), self.assertRaises(CompilerCacheMiss):
+            job([d], received)
+        final = job([d], received)
         self.assertEqual(set(final), {d})
         self.assertEqual(set(cache.pending_compiler_shards(plan, self.remote)['units']), set(units))
         shutil.rmtree(self.root / PROJECT_BUILD)
         cache.work(self.root, plan, 0, self.remote, self.root/'assembled', receipts={**received, **final})
         self.assertEqual(cache.pending_compiler_shards(plan, self.remote), dict(lanes=[], units=[], lane_units={}))
         self.assertEqual(set(cache.finish(plan, self.remote)['targets']), set(own))
+
+    def test_worker_repairs_a_stale_import_and_keeps_a_matching_consumer(self):
+        from lean_module_dag import encode_scope, unit_key, unit_row
+
+        a, b, c = 'D5.A', 'D5.B', 'D5.C'
+        (self.root/'D5/A.lean').write_text('module\npublic def valueA := 1\n')
+        (self.root/'D5/B.lean').write_text('module\npublic import D5.A\npublic def valueB := valueA + 3\n')
+        (self.root/'D5/C.lean').write_text('module\npublic import D5.B\npublic def valueC := valueB\n')
+        self.lake('build', '+D5.B:leanArts')
+        seed_rows = {}
+        def archive(name, version):
+            path = self.root / (name + '.tar.gz')
+            row = pack_shard(self.root, self.modules, [name], path, '1'*64, kind='compiler', verify_compilers=True)
+            row.update(asset=path.name, version=version)
+            seed_rows[name] = row
+            self.remote.assets[version, path.name] = path.read_bytes()
+
+        archive(b, 'old')
+        (self.root/'D5/A.lean').write_text('module\npublic def valueA : Int := 2\n')
+        self.lake('build', '+D5.C:leanArts')
+        archive(a, 'selected')
+        archive(c, 'selected')
+
+        _, targets = cache.checkout_targets(self.root)
+        names = [a, b, c]
+        sources = {n: targets[n]['key'] for n in names}
+        for same_unit in (False, True):
+            with self.subTest(same_unit=same_unit):
+                groups = [[b, c]] if same_unit else [[b], [c]]
+                units = {}
+                deps = []
+                scope = 1
+                for group in groups:
+                    inputs = {n: sources[n] for n in group}
+                    key = unit_key(self.pin, inputs, 'selected')
+                    units[key] = dict(unit_row(key, group), context='selected', deps=deps,
+                                      restore=encode_scope(scope), roots=[group[-1]])
+                    deps = [key]
+                    scope |= sum(1 << names.index(n) for n in group)
+                seeds = dict(owners={n: n for n in names}, rows=seed_rows)
+                dag = dict(coherent=True, units=units, names=names, seeds=seeds)
+                plan = dict(compiler_dag=dag, targets=targets, version='v', mathlib=self.pin, source=self.source)
+                receipts = {}
+                counts = []
+                for key in units:
+                    shutil.rmtree(self.root / PROJECT_BUILD)
+                    _, _, count, result = assigned_units(self.root, plan, [key], receipts, self.remote,
+                                                          dict(self.modules), self.root/'units')
+                    counts.append(count)
+                    receipts.update(result)
+                self.assertEqual(counts, [1] if same_unit else [1, 0])
+                shutil.rmtree(self.root / PROJECT_BUILD)
+                install, _, _, _ = assigned_units(self.root, plan, [], receipts, self.remote,
+                                                  dict(self.modules), self.root/'assembly')
+                install(set(names))
+                self.lake('--no-build', 'build', '+D5.C:leanArts')
 
     def test_compiler_unit_and_assembly_cli_share_exact_receipts(self):
         import lean_module_remote as transport
@@ -291,27 +415,38 @@ class ModuleReleases(unittest.TestCase):
             plan = self.dag_plan(workers=2)
         units = plan['compiler_dag']['units']
         own = {n: k for k, u in units.items() for n in u['members']}
-        # An interrupted run split its initial D5 shard and finished just A.
-        self.remote.save_split(plan, 'D5', {n:[n] for n in own})
-        scoped = cache.expanded(plan, self.remote.splits(plan))
-        n = 'D5.A'
-        self.lake('build', '+D5.A:leanArts')
-        archive = self.root/'part.gz'
-        shard = scoped['shards'][n]
-        packed = pack_shard(self.root, self.modules, {n}, archive, shard['fingerprint'], kind='compiler')
-        self.remote.save(scoped, n, archive, dict(shard, **packed, version=plan['version']))
-        runfile = self.root/'resumed.json'
-        pending = cache.pending_compiler_shards(plan, self.remote, resume_plan=runfile)
-        self.assertEqual(set(pending['units']), {own['D5.B'],own['D5.C']})
-        resumed = json.loads(runfile.read_text())
-        rdag = resumed['compiler_dag']
-        self.assertEqual(set(rdag['seeds']['owners']), {n})
-        self.assertFalse(rdag['units'][own['D5.C']]['deps'])
-        shutil.rmtree(self.root / PROJECT_BUILD)
-        self.compiled.clear()
-        self.workers(resumed)
-        self.assertNotIn(n, [name for roots in self.compiled for name in roots])
-        self.assertEqual(set(cache.finish(plan, self.remote)['targets']), set(own))
+        # The release has already published A in its physical shard. Its temporary
+        # unit went away before the jobs for B and C started.
+        n, key = 'D5.A', own['D5.A']
+        _, _, _, receipts = assigned_units(self.root, plan, [key], {}, self.remote,
+                                           worker_modules(self.root, plan['compiler_dag']), self.root/'units')
+        old = receipts[key]
+        from lean_module_remote import assembly_row
+        from lean_module_remote import assembly_manifest, physical_row
+        row = cache.shard_row(self.pin, self.version, plan['targets'], n, [n], kind='compiler')
+        row = assembly_row(row, cache.digest([row['fingerprint'], [(n, old['sha256'])]]))
+        archive = self.root / 'part.gz'
+        provenance = assembly_manifest(plan, n, [n], receipts)
+        packed = pack_shard(self.root, self.modules, [n], archive, row['fingerprint'], kind='compiler',
+                            assembly=provenance)
+        row.update(bytes=packed['bytes'], sha256=packed['sha256'], version=plan['version'])
+        origin = dict(provenance, members=[n])
+        physical = physical_row(plan, origin, row['version'], row['asset'], row['sha256'], row['bytes'])
+        self.remote.assets[row['version'], row['asset']] = archive.read_bytes()
+        del self.remote.assets[old['version'], old['asset']]
+        with patch.object(self.remote, 'physical_checkpoints', return_value=[physical]):
+            recovered = self.remote.compiler_receipts(plan)
+            self.assertEqual(set(recovered), {key})
+            self.assertEqual(recovered[key]['sha256'], old['sha256'])
+            shutil.rmtree(self.root / PROJECT_BUILD)
+            remaining = sorted(units.keys() - {key}, key=lambda k: -units[k]['rank'])
+            self.compiled.clear()
+            _, _, _, produced = assigned_units(self.root, plan, remaining, recovered, self.remote,
+                                               worker_modules(self.root, plan['compiler_dag']), self.root / 'units')
+            self.assertNotIn(n, [name for roots in self.compiled for name in roots])
+            all_rows = {**recovered, **produced}
+            cache.work(self.root, plan, 0, self.remote, self.root / 'assembled', receipts=all_rows)
+            self.assertEqual(set(cache.finish(plan, self.remote)['targets']), set(own))
 
     def test_warm_seed_evicted_after_planning_rebuilds_before_publication(self):
         from lean_module_remote import CompilerCacheMiss
@@ -321,12 +456,19 @@ class ModuleReleases(unittest.TestCase):
             self.workers(first)
         self.remote.fail = None
         retry = self.dag_plan()
-        self.assertFalse(retry['compiler_dag']['units'])
+        self.assertEqual(set(retry['compiler_dag']['seeds']['owners']), set(retry['targets']))
+        self.assertTrue(retry['compiler_dag']['units'])
         self.compiled.clear()
         shutil.rmtree(self.root / PROJECT_BUILD)
-        with patch.object(self.remote, 'download', side_effect=CompilerCacheMiss('evicted')):
-            result = cache.work(self.root, retry, 0, self.remote, self.root / 'retry', receipts={})
-        self.assertEqual(result['compiled_modules'], 3)
+        evicted = {row['cache_id'] for row in self.remote.unit_rows}
+        download = self.remote.download
+        def evict_old(row, path):
+            if row.get('cache_id') in evicted:
+                raise CompilerCacheMiss('evicted')
+            download(row, path)
+        with patch.object(self.remote, 'download', side_effect=evict_old):
+            results = self.workers(retry)
+        self.assertEqual(sum(r['compiled_modules'] for r in results), 3)
         self.assertEqual(set(cache.finish(retry, self.remote)['targets']), set(retry['targets']))
 
     def test_partial_historical_shard_rebuilds_only_conflicting_lake_outputs(self):
@@ -337,7 +479,7 @@ class ModuleReleases(unittest.TestCase):
         (self.root / 'D5/C.lean').write_text('import D5.A\ndef valueC := valueA + 1\n')
         plan = self.dag_plan(workers=1, base=previous)
         seeds = plan['compiler_dag']['seeds']['owners']
-        self.assertEqual(set(seeds), {'D5.A', 'D5.B'})
+        self.assertEqual(set(seeds), {'D5.A', 'D5.B', 'D5.C'})
         self.assertEqual(seeds['D5.A'], seeds['D5.B'])
 
         build = self.root / PROJECT_BUILD
@@ -358,8 +500,8 @@ class ModuleReleases(unittest.TestCase):
         self.assertEqual(artifact.read_bytes(), good + b'corrupt')
         self.assertEqual(self.compiled, [])
         result = self.workers(plan)
-        self.assertEqual(sum(r['compiled_modules'] for r in result), 2)
-        self.assertEqual(self.compiled, [['D5.A'], ['D5.C']])
+        self.assertEqual(sum(r['compiled_modules'] for r in result), 1)
+        self.assertEqual(self.compiled, [['D5.C']])
         self.assertEqual(artifact.read_bytes(), good)
         self.assertTrue(sibling.is_file())
         self.assertEqual(set(cache.finish(plan, self.remote)['targets']), set(plan['targets']))
@@ -417,8 +559,8 @@ class ModuleReleases(unittest.TestCase):
         (self.root / 'D5/B.lean').write_text('def valueB := 70\n')
         later = self.dag_plan()
         self.assertEqual(set(later['compiler_dag']['seeds']['owners']), {'D5.A', 'D5.C'})
-        self.workers(later)
-        self.assertEqual(self.compiled, [['D5.B']])
+        results = self.workers(later)
+        self.assertEqual(sum(r['compiled_modules'] for r in results), 1)
         index = cache.finish(later, self.remote)
         self.assertEqual(cache.restore(self.root, index, None, self.remote, self.root / 'restored',
                                        kind='compiler')['restored'], 3)
