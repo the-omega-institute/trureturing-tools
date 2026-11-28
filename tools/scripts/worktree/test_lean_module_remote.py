@@ -443,6 +443,19 @@ class VersionedShards(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 remote.compiler_cache('get', *args)
 
+    def test_compiler_inventory_can_wait_for_rate_limit_reset_within_the_operation_deadline(self):
+        remote = transport.Remote(self.root)
+        with patch.object(transport.host, 'remaining', return_value=720), \
+                patch.object(transport.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertTrue(remote.compiler_cache('list', 'catalog', self.root/'entries.json'))
+            self.assertEqual(run.call_args.kwargs['timeout'], 720)
+            for operation in ('get', 'put'):
+                self.assertTrue(remote.compiler_cache(operation, 'unit', 'a'*64, 'b'*64, '524288', self.root/'unit.gz'))
+                self.assertEqual(run.call_args.kwargs['timeout'], 121)
+            with patch.object(transport.host, 'remaining', return_value=30):
+                remote.compiler_cache('get', 'unit', 'a'*64, 'b'*64, '524288', self.root/'unit.gz')
+                self.assertEqual(run.call_args.kwargs['timeout'], 30)
+
     def test_historical_release_catalog_and_overflow_are_readable(self):
         from lean_module_dag import unit_key, unit_row
         plan = self.plan('a' * 40)

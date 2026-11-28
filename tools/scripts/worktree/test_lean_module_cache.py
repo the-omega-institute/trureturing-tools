@@ -128,18 +128,72 @@ class CompilerDispatchWidth(unittest.TestCase):
             self.assertLessEqual(max(sizes) - min(sizes), 1)
 
     def test_only_the_matrix_publication_has_a_256_worker_limit(self):
+        import lean_module_remote as transport
+        from test_lean_module_remote import Service
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / 'lean-toolchain').write_text('leanprover/lean4:v4.35.0')
             modules = {f'M{i}': Module('test', Path(f'M{i}.lean'), Path('.')) for i in range(501)}
             targets = {n: {'key': hashlib.sha256(n.encode()).hexdigest(), 'deps': []} for n in modules}
-            params = ('a' * 40, 'b' * 40, targets, None, MemoryRemote(), 2**20)
+            checkpoints = MemoryRemote()
+            params = ('a' * 40, 'b' * 40, targets, None, checkpoints, 2**20)
             with patch.object(cache, 'compiler_environment', return_value=[]):
                 plan = cache.make_plan(*params, 500, mathlib_version='v1', kind='compiler', compiler_dag=True,
                                        modules=modules, root=root)
             self.assertEqual(len(plan['lanes']), 500)
             self.assertEqual(len(plan['compiler_dag']['units']), 500)
             self.assertCountEqual([s for lane in plan['lanes'] for s in lane], modules.keys())
+            # Exercise the deployed worker CLI through its real Release transport.
+            name, = plan['lanes'][499]
+            key = next(k for k, u in plan['compiler_dag']['units'].items() if u['members'] == [name])
+            (root / 'lakefile.toml').write_text(f'name = "test"\n[[lean_lib]]\nname = "{name}"\n')
+            (root / modules[name].source).write_text('def result := 1\n')
+            cache.write(root/'plan.json', plan)
+            cache.write(root/'assigned.json', [key])
+            cache.write(root/'empty.json', {})
+
+            def invoke(command, *args):
+                argv = ['cache', '--repository', str(root), command, '--plan', str(root/'plan.json'), *map(str, args)]
+                with patch.object(cache.sys, 'argv', argv):
+                    return cache.run()
+
+            def lake_build(_root, targets, no_build=False):
+                subprocess.run(['lake', 'build', *targets], cwd=root, check=True, capture_output=True)
+
+            self.enterContext(patch.object(cache.compiler, 'checkout', return_value=plan['source']))
+            self.enterContext(patch.object(cache, 'compiler_environment', return_value=[]))
+            self.enterContext(patch.object(cache.compiler, 'lake_build', lake_build))
+            with patch.object(transport, 'Remote', return_value=checkpoints):
+                self.assertEqual(invoke('compiler-units', '--assignment', root/'assigned.json',
+                                        '--receipts', root/'empty.json', '--output', root/'units.json'), 0)
+            shutil.rmtree(root / PROJECT_BUILD)
+            service = Service()
+            self.enterContext(patch.object(transport, 'GitHubHTTP', return_value=service))
+            self.enterContext(patch.object(transport, 'publisher'))
+            self.enterContext(patch.object(transport.Remote, 'actions', return_value=False))
+            def read_unit(operation, kind, cache_id, sha, size, path):
+                self.assertEqual((operation, kind), ('get', 'unit'))
+                path.write_bytes(checkpoints.unit_artifacts[cache_id, sha])
+                return True
+            self.enterContext(patch.object(transport.Remote, 'compiler_cache', staticmethod(read_unit)))
+            planner = transport.Remote(root)
+            planner.save_publication_layout(plan['version'], plan, transport.COMPILER_PLAN)
+            with patch.object(transport, 'CAPACITY', 1):
+                self.assertEqual(invoke('worker', '--lane', 499, '--receipts', root/'units.json',
+                                        '--output', root/'physical'), 0)
+            self.assertEqual(json.loads((root/'physical/worker.json').read_bytes()), dict(compiled_modules=0, saved_shards=1))
+            overflow = plan['version'] + '-part-501'
+            self.assertEqual(len(service.releases[overflow]['assets']), 1)
+            self.assertEqual([r['group'] for r in planner.physical_checkpoints(plan)], [name])
+            report = transport.Remote(root, kind='report')
+            self.assertFalse(report.accepts_tag(overflow))
+            worker_args = ['--lane', 499, '--receipts', root/'units.json', '--output', root/'physical']
+            for kind in ('compiler', 'report'):
+                matrix = dict(plan, kind=kind)
+                del matrix['compiler_dag']
+                cache.write(root/'plan.json', matrix)
+                with self.assertRaisesRegex(ValueError, 'invalid module Release lane'):
+                    invoke('worker', *worker_args)
             for kind in ('report', 'compiler', None):
                 with self.assertRaisesRegex(ValueError, 'matrix limit'):
                     cache.make_plan(*params, 257, mathlib_version='v1', kind=kind)
