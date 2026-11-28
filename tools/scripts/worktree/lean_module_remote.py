@@ -249,8 +249,9 @@ def select_receipts(plan, entries, physical):
 
 
 class Remote:
-    def __init__(self, root, deadline=None, *, lane=None, lanes=1, kind='compiler'):
-        if lane is not None and not 0 <= lane < lanes <= 256:
+    def __init__(self, root, deadline=None, *, lane=None, lanes=1, kind='compiler', compiler_dag=False):
+        matrix = kind != 'compiler' or not compiler_dag
+        if lane is not None and (not 0 <= lane < lanes or (matrix and lanes > 256)):
             raise ValueError('invalid module Release lane')
         if kind not in ('compiler', 'report'):
             raise ValueError('invalid module Release kind')
@@ -391,9 +392,11 @@ class Remote:
     def compiler_cache(self, operation, kind, *args):
         cmd = ['node', self.root / '.github/actions/lean-cache-shards/run.mjs',
                'compiler-cache-' + operation, kind, *args]
-        # Inventory is metadata. Archives can take longer on a throttled runner.
-        budget = 120 if operation == 'list' else min(1800, 120 + int(args[2]) / 524288)
-        result = subprocess.run(cmd, cwd=self.root, timeout=min(budget, host.remaining(self.deadline)))
+        # Listing may need to wait for GitHub's rate-limit reset across pages.
+        timeout = host.remaining(self.deadline)
+        if operation != 'list':
+            timeout = min(timeout, 1800, 120 + int(args[2]) / 524288)
+        result = subprocess.run(cmd, cwd=self.root, timeout=timeout)
         if result.returncode == 4 and operation == 'get':
             return False
         result.check_returncode()
@@ -514,7 +517,8 @@ class Remote:
         publisher('compiler-worker' if worker_asset else self.kind)
         # The planner owns the shared Release. Each worker alone creates its overflow parts.
         first_overflow = 2 + (self.lane or 0)
-        parts = chain((1,), range(first_overflow, first_overflow + 9998 * self.lanes, self.lanes))
+        stop = min(first_overflow + 9998 * self.lanes, UNIT_PART_START)
+        parts = chain((1,), range(first_overflow, stop, self.lanes))
         for part in parts:
             tag = version if part == 1 else f'{version}-part-{part}'
             catalog = self.catalog(tag, create=self.lane is None or part != 1)
@@ -670,7 +674,9 @@ class Remote:
         if assets:
             with tempfile.TemporaryDirectory() as temp:
                 path = Path(temp) / 'catalog.json'
-                for key, row in self.cache_entries('catalog').items():
+                # Actions lists caches in creation order. An interrupted recent
+                # plan gets the first choice of candidates for its matching inputs.
+                for key, row in reversed(self.cache_entries('catalog').items()):
                     try:
                         self.get_compiler_cache('catalog', key, row, path)
                     except CompilerCacheMiss:
