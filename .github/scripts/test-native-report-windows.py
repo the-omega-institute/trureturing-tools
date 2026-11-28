@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 
-HERE = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve().parents[2] / 'tools/lean-inspector'
 WORKER = '''
 import json, os, signal, socket, subprocess, sys
 from pathlib import Path
