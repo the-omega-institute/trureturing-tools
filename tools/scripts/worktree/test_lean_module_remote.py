@@ -252,7 +252,7 @@ class VersionedShards(unittest.TestCase):
         row = self.save(source, b'first')
         modules = {'Small': object()}
         record = {'Small': None}
-        with patch('lean_module_imports.archive_imports', return_value=record) as scan:
+        with patch('lean_module_shards.archive_imports', return_value=record) as scan:
             known = self.remote.compiler_evidence({'a': row, 'b': row}, modules)
             self.assertEqual(scan.call_count, 1)
             self.assertEqual(known['a']['compiler_evidence'], {'archive': row['sha256'], 'modules': record})
@@ -266,7 +266,7 @@ class VersionedShards(unittest.TestCase):
 
     def test_split_physical_shards_recover_evicted_unit_and_unlock_matching_child(self):
         from lean_artifact_inventory import Module, PROJECT_BUILD
-        from lean_module_assemblies import checked_physical
+        from lean_module_remote import checked_physical
         from lean_module_dag import receipt_cache_id, unit_key, unit_row
         plan = self.plan('a' * 40)
         plan.update(mathlib_version='v1', inherited={}, shards={}, targets={})

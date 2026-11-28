@@ -422,11 +422,11 @@ class ModuleReleases(unittest.TestCase):
                                            worker_modules(self.root, plan['compiler_dag']), self.root/'units')
         old = receipts[key]
         from lean_module_remote import assembly_row
-        from lean_module_assemblies import manifest, physical_row
+        from lean_module_remote import assembly_manifest, physical_row
         row = cache.shard_row(self.pin, self.version, plan['targets'], n, [n], kind='compiler')
         row = assembly_row(row, cache.digest([row['fingerprint'], [(n, old['sha256'])]]))
         archive = self.root / 'part.gz'
-        provenance = manifest(plan, n, [n], receipts)
+        provenance = assembly_manifest(plan, n, [n], receipts)
         packed = pack_shard(self.root, self.modules, [n], archive, row['fingerprint'], kind='compiler',
                             assembly=provenance)
         row.update(bytes=packed['bytes'], sha256=packed['sha256'], version=plan['version'])

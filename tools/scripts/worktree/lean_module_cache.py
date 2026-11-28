@@ -620,8 +620,8 @@ def measured_archives(root, modules, name, members, directory, plan, *, receipts
     fingerprint = shard_fingerprint(plan['mathlib'], plan['targets'], members, kind)
     assembly = None
     if plan.get('compiler_dag', {}).get('coherent'):
-        from lean_module_assemblies import manifest
-        assembly = manifest(plan, name, members, receipts)
+        from lean_module_remote import assembly_manifest
+        assembly = assembly_manifest(plan, name, members, receipts)
     row = pack_shard(root, modules, members, path, fingerprint, kind=kind or 'combined', assembly=assembly)
     if kind == 'report':
         return {name: row}
@@ -641,7 +641,7 @@ def measured_archives(root, modules, name, members, directory, plan, *, receipts
 def assembly_plan(plan, receipts):
     """Name a physical assembly by each member's exact selected compiler output."""
     from lean_module_remote import assembly_row
-    from lean_module_assemblies import compiler_assembly
+    from lean_module_remote import compiler_assembly
     dag = plan['compiler_dag']
     units = {n: k for k, u in dag['units'].items() for n in u['members']}
     seeds = dag['seeds']

@@ -205,7 +205,7 @@ def select_compiler_inputs(plan, base, remote, modules, graph):
     """Separate usable outputs from candidates which Lake must check in dependency order."""
     from lean_module_cache import partial_index
     from lean_module_remote import ACTIONS_CACHE
-    from lean_module_imports import mismatched_imports
+    from lean_module_shards import mismatched_imports
     targets = plan['targets']
     prior = dict(base, shards=remote.confirmed(base['shards'])) if base else None
     exact = matching_seeds(targets, [partial_index(plan, plan['inherited']), prior])
@@ -366,7 +366,7 @@ def checked_receipts(plan, receipts):
                 raise ValueError('invalid compiler checkpoint cache address: ' + key)
             rows[key]['cache_id'] = row['cache_id']
             if 'physical' in row:
-                from lean_module_assemblies import checked_physical
+                from lean_module_remote import checked_physical
                 rows[key]['physical'] = checked_physical(plan, key, row, row['physical'])
     for key, row in rows.items():
         if 'cache_id' in row and row['cache_id'] != receipt_cache_id(key, units[key], rows):
