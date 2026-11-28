@@ -22,9 +22,9 @@ import sys
 
 path = Path(sys.argv[1])
 modules = json.loads(path.read_text())
-portable = Path("src/OmegaChecks/portable.py")
+paired = any(Path(path).is_file() for path in ("src/D5Checks/portable.py", "src/OmegaChecks/portable.py"))
 for module in modules:
-    if portable.is_file() and type(module.get("strictEligible")) is not bool:
+    if paired and type(module.get("strictEligible")) is not bool:
         raise ValueError("current portable source requires a paired measurement response")
     module.setdefault("strictEligible", False)
 path.write_text(json.dumps(modules, separators=(",", ":")) + "\n")
