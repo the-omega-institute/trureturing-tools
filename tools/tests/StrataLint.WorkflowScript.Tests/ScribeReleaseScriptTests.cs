@@ -86,7 +86,6 @@ public sealed partial class ScribeReleaseScriptTests
     }
 
     [Theory]
-    [InlineData("create", "DraftCreateFailed")]
     [InlineData("upload", "UploadFailed")]
     [InlineData("download", "AssetDownloadFailed")]
     [InlineData("verify", "ReleaseVerificationFailed")]
@@ -107,6 +106,28 @@ public sealed partial class ScribeReleaseScriptTests
         Assert.False(fixture.HasAsset(Pack));
         Assert.False(fixture.HasAsset(Carrier));
         Assert.DoesNotContain($"SCRIBE_RELEASE published tag=scribe-resources-{Digest}", Output(result));
+    }
+
+    [Fact]
+    public void FailedCreateDoesNotDeleteAnUnownedRelease()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture("create");
+        var result = fixture.Publish();
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("DraftCreateFailed", Error(result));
+        Assert.DoesNotContain("delete", fixture.Events);
+    }
+
+    [Fact]
+    public void LostPublishResponsePreservesThePublishedRelease()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture("lost-publish-response");
+        var result = fixture.Publish();
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Equal("false", fixture.State);
+        Assert.DoesNotContain("delete", fixture.Events);
     }
 
     [Fact]

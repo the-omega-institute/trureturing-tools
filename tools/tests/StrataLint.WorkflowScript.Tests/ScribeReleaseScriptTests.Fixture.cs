@@ -111,6 +111,52 @@ public sealed partial class ScribeReleaseScriptTests
         private const string Gh = """
             #!/usr/bin/env bash
             set -euo pipefail
+            state_file="$FIXTURE_CLOUD/state"
+            if [[ "$1" == api ]]; then
+              method=GET
+              if [[ "$2" == --method ]]; then method="$3"; shift 2; fi
+              endpoint="$2"
+              shift 2
+              release="repos/fixture/repository/releases"
+              case "$method $endpoint" in
+                "POST $release")
+                  printf 'create\n' >> "$FIXTURE_EVENTS"
+                  [[ "$FIXTURE_FAULT" != create ]] || exit 5
+                  printf true > "$state_file"
+                  printf '42\n'
+                  ;;
+                "POST https://uploads.github.com/$release/42/assets?name="*)
+                  name="${endpoint##*=}"
+                  printf 'upload %s\n' "$name" >> "$FIXTURE_EVENTS"
+                  [[ "$FIXTURE_FAULT" != upload ]] || exit 5
+                  while [[ "$1" != --input ]]; do shift; done
+                  cp "$2" "$FIXTURE_CLOUD/$name"
+                  if [[ "$name" == scribe-resources.zip ]]; then printf '43\n'; else printf '44\n'; fi
+                  ;;
+                "GET $release/assets/43"|"GET $release/assets/44")
+                  name=scribe-resources.zip
+                  [[ "$endpoint" != */44 ]] || name=StrataLint.Scribe.ResourceBundle.dll
+                  printf 'download %s\n' "$name" >> "$FIXTURE_EVENTS"
+                  [[ "$FIXTURE_FAULT" != download ]] || exit 5
+                  cat "$FIXTURE_CLOUD/$name"
+                  ;;
+                "PATCH $release/42")
+                  printf 'edit\n' >> "$FIXTURE_EVENTS"
+                  [[ "$FIXTURE_FAULT" != edit ]] || exit 5
+                  printf false > "$state_file"
+                  [[ "$FIXTURE_FAULT" != lost-publish-response ]] || exit 5
+                  printf '42\tfalse\tscribe-resources-%s\n' "$FIXTURE_DIGEST"
+                  ;;
+                "GET $release/42") cat "$state_file" ;;
+                "DELETE $release/42")
+                  printf 'delete\n' >> "$FIXTURE_EVENTS"
+                  rm -f "$FIXTURE_CLOUD/scribe-resources.zip" "$FIXTURE_CLOUD/StrataLint.Scribe.ResourceBundle.dll"
+                  printf missing > "$state_file"
+                  ;;
+                *) exit 90 ;;
+              esac
+              exit 0
+            fi
             [[ "$1" == release ]] || exit 90
             command="$2"
             shift 3
@@ -119,21 +165,9 @@ public sealed partial class ScribeReleaseScriptTests
                 state="$(cat "$FIXTURE_CLOUD/state")"
                 printf 'view %s\n' "$state" >> "$FIXTURE_EVENTS"
                 [[ "$state" != missing ]] || { printf 'release not found\n' >&2; exit 1; }
+                # A pending tag can be invisible even after upload. The owned draft is accessible by ID.
+                [[ "$state" != true ]] || { printf 'release not found\n' >&2; exit 1; }
                 printf '%s\n' "$state"
-                ;;
-              create)
-                printf 'create\n' >> "$FIXTURE_EVENTS"
-                printf true > "$FIXTURE_CLOUD/state"
-                [[ "$FIXTURE_FAULT" != create ]] || exit 5
-                ;;
-              upload)
-                while [[ "$#" -gt 0 && "$1" != --* ]]; do
-                  name="$(basename "$1")"
-                  printf 'upload %s\n' "$name" >> "$FIXTURE_EVENTS"
-                  cp "$1" "$FIXTURE_CLOUD/$name"
-                  shift
-                  [[ "$FIXTURE_FAULT" != upload ]] || exit 5
-                done
                 ;;
               download)
                 pattern= directory=
@@ -153,16 +187,6 @@ public sealed partial class ScribeReleaseScriptTests
                 if [[ "$FIXTURE_FAULT" == corrupt-carrier && "$pattern" == *.dll ]]; then
                   printf inconsistent > "$directory/$pattern"
                 fi
-                ;;
-              edit)
-                printf 'edit\n' >> "$FIXTURE_EVENTS"
-                [[ "$FIXTURE_FAULT" != edit ]] || exit 5
-                printf false > "$FIXTURE_CLOUD/state"
-                ;;
-              delete)
-                printf 'delete\n' >> "$FIXTURE_EVENTS"
-                rm -f "$FIXTURE_CLOUD/scribe-resources.zip" "$FIXTURE_CLOUD/StrataLint.Scribe.ResourceBundle.dll"
-                printf missing > "$FIXTURE_CLOUD/state"
                 ;;
               *) exit 92 ;;
             esac
