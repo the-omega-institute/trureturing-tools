@@ -15,7 +15,8 @@ import publication
 
 ROOT = Path(__file__).resolve().parents[2]
 PRODUCER = ROOT / 'tools/StrataLint.Lean/bin/Release/net10.0/StrataLint.Lean.dll'
-TOOLS = ['leanInspector/inputDiscovery', 'leanInspector/reportInspector', 'leanInspector/reportWorkspace']
+FACET_PROGRAMS = ['leanInspector/inputDiscovery', 'leanInspector/reportInspector']
+TOOLS = [*FACET_PROGRAMS, 'leanInspector/reportWorkspace']
 
 
 def selected_programs():

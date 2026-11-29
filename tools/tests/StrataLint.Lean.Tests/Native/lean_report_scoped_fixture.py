@@ -358,7 +358,7 @@ os.execv(os.environ["FIXTURE_LAKE"], [os.environ["FIXTURE_LAKE"], *sys.argv[1:]]
         self.assertEqual(discover[:5], [*workspace, 'script', 'run', 'leanInspector/reportScope'])
         self.assertEqual(build[:4], [*workspace, '--log-level=error', 'build'])
         self.assertEqual(set(build[4:]), {'+Fixture', '+External', 'leanInspector/inputDiscovery',
-                                           'leanInspector/reportInspector'})
+                                           'leanInspector/reportInspector', 'leanInspector/reportWorkspace'})
         self.scoped('Fixture')
         self.assertEqual(set(self.rows()), {'Fixture', 'D5.A', 'D5.B'})
         self.assertFalse((self.root / '.lake/build/lib/lean/D5/Alone.olean').exists())

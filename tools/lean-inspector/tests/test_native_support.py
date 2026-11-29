@@ -208,7 +208,10 @@ defaultFacets = ["static"]
                 '"LeanInformationAudit.ContractInputs", "LeanInformationAudit.Support"]\n'
                 'globs = ["LeanInformationAudit.TemplateEnrollment", "LeanInformationAudit.FixturePins", '
                 '"LeanInformationAudit.ContractInputs", "LeanInformationAudit.Support"]\n')
-        for name in ['Inspector.lean', 'lakefile.lean', 'lake-manifest.json', 'native.py', 'publication.py', 'materials.py', 'build_inputs.py', 'build_work.py']:
+        for name in ['Inspector.lean', 'ReportWorkspace.lean', 'lakefile.lean', 'lake-manifest.json',
+                     'native.py', 'publication.py', 'materials.py', 'build_inputs.py', 'build_work.py',
+                     'direct_report.py', 'compiled_scope.py', 'independent.py', 'report_trace.py',
+                     'report_workspace.py']:
             self.copy('tools/lean-inspector/' + name)
         for name in ['RawArtifacts', 'CompiledMetadata', 'CompiledAxioms', 'Sha256']:
             self.copy('tools/lean-inspector/LeanInformationAudit/' + name + '.lean')
@@ -246,6 +249,9 @@ defaultFacets = ["static"]
                      'tools/scripts/worktree/cache_material.py',
                      'tools/scripts/worktree/lean_cache_release.py', 'tools/scripts/worktree/lean_cache_release_io.py',
                      'tools/scripts/worktree/lean_cache_topology.py',
+                     'tools/scripts/worktree/lean_artifact_inventory.py',
+                     'tools/scripts/worktree/lean_module_shards.py', 'tools/scripts/worktree/lean_compile_layers.py',
+                     'tools/scripts/worktree/lean_release_index.py',
                      'lean-toolchain', 'Makefile',
                      'tools/scripts/worktree/lean-cache-ensure.sh', 'tools/scripts/worktree/lean-cache-run.sh',
                      'tools/scripts/worktree/lean-git/git',
@@ -588,7 +594,7 @@ defaultFacets = ["static"]
             modules = sorted(publication.selection.Selection(self.root).modules())
             utilities = json.loads((self.root / 'utility.json').read_text())
             modules.extend(sorted({entry['claimModule'] for entry in utilities}))
-        programs = ['leanInspector/reportInspector', 'leanInspector/inputDiscovery']
+        programs = ['leanInspector/reportInspector', 'leanInspector/inputDiscovery', 'leanInspector/reportWorkspace']
         if full and (self.root / 'LeanInformationAudit/TemplateEnrollment.lean').is_file():
             programs.append('+LeanInformationAudit.TemplateEnrollment')
         directory = ['-d', workspace] if workspace else []

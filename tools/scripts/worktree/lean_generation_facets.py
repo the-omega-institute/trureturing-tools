@@ -25,12 +25,13 @@ from lean_release_index import write_frame
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lean-inspector"))
 import publication as report_publication
-from build_inputs import TOOLS as REPORT_PROGRAMS
+from build_inputs import FACET_PROGRAMS
 
 
 # These Lake executables are required by the CI report and audit consumers.
 PROGRAMS = {
     'reportInspector': ('leanInspector', 'Inspector', 'producer'),
+    'reportWorkspace': ('leanInspector', 'ReportWorkspace', 'producer'),
     'inputDiscovery': ('leanInspector', 'LeanInformationAudit.Contract.InputDiscovery', 'producer'),
     'compiledJudgeTests': ('regInspector', 'LeanInformationAuditRegTests.CompiledDiscovery', 'reg'),
 }
@@ -163,7 +164,7 @@ def build_facets(root, names, targets):
         # Report facets open both compiler exports and native readers with
         # noBuild. Published frames omit private compiler and linker inputs.
         inputs = sorted({module for name in reports for module in targets['report/' + name]['deps']})
-        lake_build(root, [*REPORT_PROGRAMS, *['+' + name + ':olean' for name in inputs]], no_build=False)
+        lake_build(root, [*FACET_PROGRAMS, *['+' + name + ':olean' for name in inputs]], no_build=False)
         lake_build(root, ['+' + name + ':report' for name in reports], no_build=False)
 
 
