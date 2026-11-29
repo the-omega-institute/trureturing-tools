@@ -276,17 +276,19 @@ class Entry:
         inputs.validate('lean-report')
         if not set(roots) <= inputs.modules().keys():
             raise ValueError('scoped roots must be registered report modules')
-        utility_file = self.phase('utility', ['dotnet', self.producer, 'lean-utility-input',
+        utility_file = self.phase('utility', ['dotnet', self.producer, 'lean-utility-input', '--with-scope',
             '--targets', ' '.join(roots)])
-        utilities = public.read_json(utility_file.read_bytes())
+        # Each line is the original canonical JSON document, including its terminating newline.
+        utility_bytes, scope_bytes = utility_file.read_bytes().splitlines(keepends=True)
+        utility_file.write_bytes(utility_bytes)
+        utilities = public.read_json(utility_bytes)
         if not isinstance(utilities, list):
             raise ValueError('utility input must be an array')
         for entry in utilities:
             materials.require_keys(entry, native.UTILITY_FIELDS, 'authoritative utility input')
             if any(not isinstance(value, str) or not value for value in entry.values()):
                 raise ValueError('incomplete authoritative utility input')
-        input_file = self.phase('utility-scope', ['dotnet', self.producer, 'lean-utility-input', '--scope',
-            '--targets', ' '.join(roots)])
+        input_file = self.phase('utility-scope', lambda: sys.stdout.buffer.write(scope_bytes))
         utility_inputs = public.read_json(input_file.read_bytes())
         if not isinstance(utility_inputs, list):
             raise ValueError('utility scope input must be an array')

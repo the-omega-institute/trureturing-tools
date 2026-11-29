@@ -268,7 +268,9 @@ defaultFacets = ["static"]
             + '    print(Path("scope-inputs.json").read_text() if Path("scope-inputs.json").exists() else "[]"); raise SystemExit(0)\n'
             + 'if "lean-utility-input" not in sys.argv: raise SystemExit("unexpected fixture dotnet command")\n'
             + 'with Path("utility-calls").open("a") as out: out.write("call\\n")\n'
-            + 'print(Path("utility.json").read_text())\n')
+            + 'print(Path("utility.json").read_text().rstrip("\\n"))\n'
+            + 'if "--with-scope" in sys.argv:\n'
+            + '    print(Path("scope-inputs.json").read_text().rstrip("\\n") if Path("scope-inputs.json").exists() else "[]")\n')
         (self.root / 'bin/dotnet').chmod(0o755)
         self.utility()
         paths = lambda *names: dict(include=[dict(pattern=n, optional=False) for n in names], exclude=[])
