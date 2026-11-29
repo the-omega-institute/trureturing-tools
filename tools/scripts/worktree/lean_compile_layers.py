@@ -109,7 +109,7 @@ def checkout(root):
     dirty = subprocess.check_output(
         ["git", "status", "--porcelain=v1", "--untracked-files=all", "--",
          "*.lean", "lean-toolchain", "*lake-manifest.json", "*lakefile.toml",
-         "Meta/tools-release.json", "lean-report-inputs.json", "src/OmegaChecks/*.py"], cwd=root,
+         "Meta/tools-release.json", "lean-report-inputs.json", "src/D5Checks/*.py", "src/OmegaChecks/*.py"], cwd=root,
     )
     if dirty:
         raise ValueError("compile inputs differ from the checked-out commit")

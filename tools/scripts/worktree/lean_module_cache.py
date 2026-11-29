@@ -20,7 +20,7 @@ import lean_artifact_inventory as inventory
 import lean_compile_layers as compiler
 from lean_cache import binary_platform, publication_mathlib, seed_partitions
 from lean_generation_plan import digest, file_digest, module_config, write
-from lean_module_shards import DEFAULT_CAPACITY, NAME, pack_shard, plan_shards, restore_shard
+from lean_module_shards import DEFAULT_CAPACITY, NAME, lake_seed_module, pack_shard, plan_shards, restore_shard
 
 
 SCHEMA = 'lean-module-shards-v1'
@@ -549,7 +549,8 @@ def partial_index(plan, rows):
             'shards': rows}
 
 
-def restore_artifacts(root, modules, targets, index, names, remote, destination, kind, *, restored=None):
+def restore_artifacts(root, modules, targets, index, names, remote, destination, kind, *, restored=None,
+                      seeded=None):
     if restored is None:
         restored = set()
     if not index:
@@ -557,6 +558,7 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
     if index['schema'] != SCHEMA or index.get('kind') not in (None, kind):
         raise ValueError('unexpected ' + kind + ' publication schema')
     selected = defaultdict(list)
+    lake_seeds = set()
     for name in sorted(names & targets.keys() & index['targets'].keys()):
         row = index['targets'][name]
         expected = targets[name]
@@ -566,9 +568,11 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
             if not expected.get('key') or (index.get('kind') is None and 'report_inputs' not in row):
                 continue
             previous_key, current_key = row['key'], expected['key']
-        if previous_key == current_key:
-            shard = row['shard']
-            selected[shard].append(name)
+        if previous_key != current_key:
+            if kind != 'compiler' or seeded is None or not lake_seed_module(modules[name]):
+                continue
+            lake_seeds.add(name)
+        selected[row['shard']].append(name)
     if selected:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
@@ -577,8 +581,13 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
                 row = index['shards'][name]
                 if not set(members) <= set(row['members']) or row.get('artifact_kind') != index.get('kind'):
                     raise ValueError('shard content differs from publication index')
+                seed_members = lake_seeds.intersection(members)
+                options = {'lake_seeds': seed_members} if seed_members else {}
                 remote.download(row, archive)
-                added = restore_shard(archive, row, members, modules, destination, root=root, kind=kind)
+                added = restore_shard(archive, row, members, modules, destination, root=root, kind=kind, **options)
+                if seed_members:
+                    seeded.update(added & seed_members)
+                    added -= seed_members
                 if kind == 'compiler':
                     materialize_shared(destination, modules, added)
                 restored.update(added)
@@ -875,7 +884,9 @@ def finish(plan, remote, *, stage_only=False):
 
 
 def restore(root, index, requested, remote, destination, *, kind=None, report_index=None, report_remote=None,
-            load_reports=None, snapshot=None):
+            load_reports=None, snapshot=None, lake_seed=False):
+    if lake_seed and (not requested or kind is not None or snapshot is not None):
+        raise ValueError('Lake seeding requires a normal scoped restore')
     roots = set(requested or ())
     report_error = None
     try:
@@ -898,8 +909,11 @@ def restore(root, index, requested, remote, destination, *, kind=None, report_in
     prerequisites = {d for n in reports for d in targets[n]['report_inputs'] if d in graph}
     supporting = inventory.import_closure(graph, prerequisites) - wanted
     compiled = set()
+    seeded = set()
     if kind != 'report':
-        compiled = restore_artifacts(root, modules, targets, index, wanted | supporting, remote, destination, 'compiler')
+        options = {'seeded': seeded} if lake_seed and seed_environment_matches(root, index, remote) else {}
+        compiled = restore_artifacts(root, modules, targets, index, wanted | supporting, remote, destination,
+                                     'compiler', **options)
     restored = set()
     if kind != 'compiler' and reports:
         try:
@@ -921,8 +935,12 @@ def restore(root, index, requested, remote, destination, *, kind=None, report_in
     if kind is None:
         exact -= reports - restored
     result = {'requested': len(wanted), 'restored': len(exact), 'source': index['source']}
+    if lake_seed:
+        result['compiler_seeded'] = len(wanted & seeded)
     if supporting:
         result.update(supporting_compilers_requested=len(supporting), supporting_compilers_restored=len(supporting & compiled))
+        if lake_seed:
+            result['supporting_compilers_seeded'] = len(supporting & seeded)
     if reports or kind == 'compiler':
         result.update(compiler_restored=len(wanted & compiled))
     if reports:
@@ -956,8 +974,33 @@ def validate_report_pair(index, compiler_index):
             raise ValueError('report shard differs from paired compiler shard: ' + name)
 
 
+def checked_compiler_plan(index, remote):
+    from lean_module_remote import COMPILER_PLAN
+    saved = remote.publication_layout(index['version'], COMPILER_PLAN)
+    if saved is None and not index.get('compiler_imports_verified'):
+        saved = remote.publication_layout(index['version'], 'compiler-plan-v1.json')
+    if saved is not None and any(saved.get(k) != index.get(k)
+                                 for k in ('schema', 'kind', 'source', 'version', 'mathlib')):
+        raise ValueError('compiler restore plan differs from publication')
+    return saved
+
+
+def seed_environment_matches(root, index, remote):
+    try:
+        saved = checked_compiler_plan(index, remote)
+        if saved is not None and (dag := saved.get('compiler_dag')):
+            environment = compiler_environment(root)
+            partitions = environment[1]
+            return (dag.get('environment') == environment and bool(partitions)
+                    and all(partition.split('/', 1)[0] == index['mathlib'] for partition in partitions))
+    except REPORT_READ_ERRORS as error:
+        print(f'Lake seed environment unavailable: {error}', file=sys.stderr)
+    return False
+
+
 def restore_published(root, index, names, remote, destination, kind=None, *, exact=False,
-                      report_remote=None, report_index=None):
+                      report_remote=None, report_index=None, lake_seed=False):
+    """Restore from a published index. Lake seeding requires a promoted publication."""
     from lean_module_remote import Remote
     def load_reports():
         reader, reports = report_remote, report_index
@@ -986,18 +1029,13 @@ def restore_published(root, index, names, remote, destination, kind=None, *, exa
         except ValueError:
             same_checkout = False
         if same_checkout:
-            from lean_module_remote import COMPILER_PLAN
-            saved = remote.publication_layout(index['version'], COMPILER_PLAN)
-            if saved is None and not index.get('compiler_imports_verified'):
-                saved = remote.publication_layout(index['version'], 'compiler-plan-v1.json')
+            saved = checked_compiler_plan(index, remote)
             if saved is not None:
-                if any(saved.get(k) != index[k] for k in ('schema', 'kind', 'source', 'version', 'mathlib')):
-                    raise ValueError('compiler restore plan differs from publication')
                 dag = saved.get('compiler_dag')
                 if dag and dag['environment'] == compiler_environment(root):
                     snapshot = saved
     return restore(root, index, names, remote, destination, kind=kind, load_reports=load_reports,
-                   snapshot=snapshot)
+                   snapshot=snapshot, lake_seed=lake_seed)
 
 
 def fetch_published(root, names, deadline, *, refresh_stale, version=None):
@@ -1106,6 +1144,8 @@ def run():
     get = commands.add_parser('restore')
     get.add_argument('--version')
     get.add_argument('--staged', action='store_true')
+    get.add_argument('--lake-seed', action='store_true',
+                     help='seed compatible compiler artifacts from a published release for a scoped Lake build')
     get.add_argument('--kind', choices=('compiler', 'report'))
     roots = get.add_mutually_exclusive_group()
     roots.add_argument('--targets', nargs='*')
@@ -1180,8 +1220,13 @@ def run():
         if args.kind is None and args.version and args.version.endswith('-report'):
             args.kind = 'report'
         roots = args.targets_file.read_text().split() if args.targets_file else args.targets
+        if args.lake_seed and (roots is None or args.staged or args.kind is not None):
+            parser.error('--lake-seed requires a normal published restore with --targets or --targets-file')
         if roots == []:
-            print(json.dumps({'requested': 0, 'restored': 0}))
+            stats = {'requested': 0, 'restored': 0}
+            if args.lake_seed:
+                stats['compiler_seeded'] = 0
+            print(json.dumps(stats))
             return 0
         remote = Remote(root)
         report_remote, reports = None, None
@@ -1201,8 +1246,10 @@ def run():
                 index = remote.published(args.version) if args.version else remote.latest()
         if index is None:
             return 3
+        options = {'lake_seed': True} if args.lake_seed else {}
         stats = restore_published(root, index, roots, remote, args.destination or root / inventory.PROJECT_BUILD,
-                                  args.kind, exact=args.version is not None, report_remote=report_remote, report_index=reports)
+                                  args.kind, exact=args.version is not None, report_remote=report_remote, report_index=reports,
+                                  **options)
         print(json.dumps(stats))
         if args.kind and stats['restored'] != stats['requested']:
             return 1

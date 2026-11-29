@@ -11,10 +11,12 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
-from lean_artifact_inventory import Module, PROJECT_BUILD
-from lean_module_shards import (DEFAULT_CAPACITY, archive_imports, mismatched_imports, inspector_publication, lookup_shard, pack_shard,
+from lean_artifact_inventory import Module, PROJECT_BUILD, compiler_path, plugin_outputs
+from lean_module_shards import (ARTIFACT_HASH_READER, DEFAULT_CAPACITY, archive_imports, mismatched_imports,
+                                inspector_publication, lookup_shard, pack_shard,
                                 plan_shards, report_paths, restore_shard)
 
 
@@ -45,6 +47,124 @@ class NamespaceLayout(unittest.TestCase):
 
     def test_two_small_siblings_share_one_named_shard(self):
         self.assertEqual(plan_shards({'Math.A': 1, 'Math.B': 1}, 2), {'Math': ['Math.A', 'Math.B']})
+
+
+class LakeSeedTransport(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.build = self.root / PROJECT_BUILD
+        self.name = 'D5.A'
+        self.module = Module('trureturing', Path('D5/A.lean'), Path('.'))
+        self.paired = replace(self.module, extra_builds=(Path('omega-strict'), Path('omega-common')))
+        self.archive = self.root / 'seed.tar.gz'
+        self.fingerprint = 'c' * 64
+        self.hash_reader = self.enterContext(patch('lean_module_shards.subprocess.run', side_effect=self.read_hashes))
+        self.requests = []
+
+    def read_hashes(self, command, *, cwd, input, **options):
+        self.assertEqual(command, ['lean', '--run', str(ARTIFACT_HASH_READER)])
+        self.assertEqual(cwd, self.root)
+        request = json.loads(input)
+        self.requests.append(request)
+        return subprocess.CompletedProcess(command, 0, ''.join(self.artifact_hash(Path(p).read_bytes()) + '\n'
+                                                               for p in request['files']), '')
+
+    def artifact_hash(self, data):
+        return hashlib.sha256(data).hexdigest()[:16]
+
+    def write_outputs(self, module, *, native=False):
+        descriptors = {}
+        for location, suffix in [('lib/lean', 'olean'), ('lib/lean', 'ilean'), ('ir', 'c'),
+                                 *([('ir', 'bc')] if native else [])]:
+            path = self.build / compiler_path(self.name, module, location, suffix)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = f'{module.build}/{suffix}'.encode()
+            path.write_bytes(data)
+            digest = self.artifact_hash(data)
+            path.with_name(path.name + '.hash').write_text(digest)
+            descriptors[suffix] = digest + '.' + suffix
+        outputs = dict(o=[descriptors['olean']], i=descriptors['ilean'], c=descriptors['c'])
+        if native:
+            outputs['b'] = descriptors['bc']
+        trace = self.build / compiler_path(self.name, module, 'lib/lean', 'trace')
+        trace.write_text(json.dumps(dict(outputs=outputs, depHash='0' * 16)))
+
+    def restore(self, descriptor, destination, module=None):
+        return restore_shard(self.archive, descriptor, [self.name], {self.name: module or self.module}, destination,
+                             root=self.root, kind='compiler', lake_seeds={self.name})
+
+    def test_paired_shard_installs_only_verified_official_files(self):
+        for build in (self.module.build, *self.paired.extra_builds):
+            self.write_outputs(replace(self.module, build=build))
+        report = self.build / report_paths(self.name)[0]
+        report.parent.mkdir(parents=True)
+        for path in report_paths(self.name):
+            (self.build / path).write_bytes(b'old report material')
+        with patch('lean_module_shards.verify_report', return_value=self.build / report_paths(self.name)[2]):
+            descriptor = pack_shard(self.root, {self.name: replace(self.paired, report=True)}, [self.name],
+                                    self.archive, self.fingerprint)
+        self.requests.clear()
+        dest = self.root / 'consumer'
+        self.assertEqual(self.restore(descriptor, dest, replace(self.module, report=True)), {self.name})
+        official = {path.relative_to(self.build) for directory in ('lib', 'ir')
+                    for path in (self.build / directory).rglob('*') if path.is_file()}
+        self.assertEqual({path.relative_to(dest) for path in dest.rglob('*') if path.is_file()}, official)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual([Path(p).name for p in self.requests[0]['traces']], ['A.trace'])
+        self.assertCountEqual([Path(p).name for p in self.requests[0]['files']], ['A.olean', 'A.ilean', 'A.c'])
+        with self.assertRaisesRegex(ValueError, 'module build path differs'):
+            restore_shard(self.archive, descriptor, [self.name], {self.name: self.module}, self.root / 'exact',
+                          kind='compiler')
+        local = self.root / 'local'
+        conflict = local / compiler_path(self.name, self.module, 'lib/lean', 'olean')
+        conflict.parent.mkdir(parents=True)
+        conflict.write_bytes(b'local')
+        self.assertEqual(self.restore(descriptor, local), set())
+        self.assertEqual(list(local.rglob('A.*')), [conflict])
+
+    def test_bad_checksum_or_trace_and_incompatible_layout_install_nothing(self):
+        self.write_outputs(self.module)
+        (self.build / compiler_path(self.name, self.module, 'lib/lean', 'olean')).write_bytes(b'tampered')
+        descriptor = pack_shard(self.root, {self.name: self.module}, [self.name], self.archive,
+                                self.fingerprint, kind='compiler')
+        dest = self.root / 'fresh'
+        for changes, error in (({'sha256': '0' * 64}, 'length or checksum'),
+                               ({}, 'artifact differs from its Lake trace')):
+            with self.subTest(error=error):
+                with self.assertRaisesRegex(ValueError, error):
+                    self.restore(dict(descriptor, **changes), dest)
+                self.assertFalse(dest.exists())
+        self.assertEqual(self.restore(descriptor, dest, replace(self.module, build=Path('reg'))), set())
+        self.assertFalse(dest.exists())
+
+    def test_bitcode_and_archived_plugin_facets_remain_for_lake(self):
+        self.write_outputs(self.module, native=True)
+        descriptor = pack_shard(self.root, {self.name: self.module}, [self.name], self.archive,
+                                self.fingerprint, kind='compiler')
+        dest = self.root / 'fresh'
+        self.assertEqual(self.restore(descriptor, dest), set())
+        self.assertFalse(dest.exists())
+        self.hash_reader.assert_not_called()
+
+        bitcode = self.build / compiler_path(self.name, self.module, 'ir', 'bc')
+        bitcode.unlink()
+        bitcode.with_name(bitcode.name + '.hash').unlink()
+        self.write_outputs(self.module)
+        plugin = replace(self.module, plugin_input=True)
+        output, = plugin_outputs(self.name, plugin)
+        path = self.build / output
+        path.write_bytes(b'old native object')
+        digest = self.artifact_hash(path.read_bytes())
+        path.with_name(path.name + '.hash').write_text(digest)
+        path.with_name(path.name + '.trace').write_text(json.dumps({'outputs': digest + '.o'}))
+        descriptor = pack_shard(self.root, {self.name: plugin}, [self.name], self.archive,
+                                self.fingerprint, kind='compiler')
+        self.hash_reader.reset_mock()
+        self.assertEqual(self.restore(descriptor, dest), set())
+        self.assertFalse(dest.exists())
+        self.hash_reader.assert_not_called()
 
 
 class ShardCompilerTransport(unittest.TestCase):

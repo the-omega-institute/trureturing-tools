@@ -73,6 +73,8 @@ internal static partial class LeanCacheEnsureCommand
         {
             var lake = Path.Combine(root, ".lake");
             if (IsSymlink(lake)) return RefusedSymlink(root, pins.Sha256);
+            var omegaError = pins.CheckOmegaWorkspace(root, runner, materialize: false);
+            if (omegaError is not null) return new CommandResult(false, string.Empty, omegaError + "\n");
             var packageError = CheckPrebuiltPackages(lake, pins, runner);
             if (packageError is not null)
                 return new CommandResult(false, string.Empty,
@@ -141,6 +143,8 @@ internal static partial class LeanCacheEnsureCommand
             receipt = RecordColdBuildConsent(receipt);
         }
 
+        var inputError = pins.CheckOmegaWorkspace(root, runner, materialize: true);
+        if (inputError is not null) return new CommandResult(false, receipt, inputError + "\n");
         return RunGuardedCommand(root, command, runner, localArtifacts: !fullBuild, receipt, standardOutput, standardError);
     }
 
@@ -154,6 +158,8 @@ internal static partial class LeanCacheEnsureCommand
         {
             if (package.GetProperty("type").GetString() != "git") continue;
             var name = package.GetProperty("name").GetString();
+            // CheckOmegaWorkspace already checked the checkout under the writer guard.
+            if (name == RegManifestAgreement.OmegaPackageName) continue;
             var revision = package.GetProperty("rev").GetString();
             if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.IndexOfAny(['/', '\\']) >= 0
                 || !LeanPinSet.ValidRevision(revision))

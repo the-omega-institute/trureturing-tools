@@ -237,6 +237,11 @@ internal static partial class LeanCacheEnsureCommand
                         refreshWarmArchive: refreshWarmArchive);
                 }
 
+                // Reproduction can update a checkout and a stale partition can replace the whole tree.
+                var sourceError = pins.CheckOmegaBeforeProvision(root, runner);
+                if (sourceError is not null)
+                    return FailureReceipt("failed", root, null, "none", pins.Sha256, sourceError);
+
                 if (stamp.State == LeanCacheStampState.Mismatch)
                 {
                     var location = GitWorktreeInventory.Locate(root, runner);

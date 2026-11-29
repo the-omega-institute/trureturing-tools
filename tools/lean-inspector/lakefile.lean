@@ -496,7 +496,8 @@ script frozenDependencies args do
     cwd := some root, env := ws.augmentedEnvVars
   } >>= (·.wait)
   unless status == 0 do return status
-  let portable := root / "src/OmegaChecks/portable.py"
+  let host := root / "src/D5Checks/portable.py"
+  let portable := if ← host.pathExists then host else root / "src/OmegaChecks/portable.py"
   -- Older checkouts and standalone tools fixtures have only the official backend.
   unless ← portable.pathExists do return 0
   -- Remain within the canonical cache guard for compilation and the paired read.

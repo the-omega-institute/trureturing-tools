@@ -11,12 +11,16 @@ internal static partial class RepositoryRules
         context.Current.TryGetFile(RegManifestAgreement.ManifestPath, out var reg);
         var hasLakefile = context.Current.TryGetFile(RegManifestAgreement.LakefilePath, out _);
         var error = RegManifestAgreement.Validate(root?.Text, reg?.Text, hasLakefile);
-        context.Current.TryGetFile(RegManifestAgreement.HostManifestPath, out var host);
-        var hostError = RegManifestAgreement.ValidateHost(root?.Text, host?.Text,
-            context.Current.TryGetFile(RegManifestAgreement.HostLakefilePath, out _));
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
         if (error is not null) findings.Add(new(RegManifestAgreement.ManifestPath, error));
-        if (hostError is not null) findings.Add(new(RegManifestAgreement.HostManifestPath, hostError));
+        foreach (var workspace in RegManifestAgreement.InspectorWorkspaces)
+        {
+            var path = workspace + "/lake-manifest.json";
+            context.Current.TryGetFile(path, out var host);
+            var hostError = RegManifestAgreement.ValidateHost(root?.Text, host?.Text,
+                context.Current.TryGetFile(RegManifestAgreement.InspectorLakefile(workspace), out _), workspace);
+            if (hostError is not null) findings.Add(new(path, hostError));
+        }
         return findings.ToImmutable();
     }
 }
