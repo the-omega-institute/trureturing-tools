@@ -30,8 +30,12 @@ def input_hash(tree):
     return trace_hash(hashes)
 
 
-def read_metadata(path):
+def read_metadata(path, *, compiler=False):
     doc = materials.read_json(path.read_bytes())
+    if compiler and isinstance(doc, dict) and set(doc) == {'depHash', 'outputs', 'schemaVersion'}:
+        # Mathlib's release cache strips the input tree. Validate the original
+        # depHash and every consumed output, as for a Lake fetched trace.
+        doc = dict(doc, synthetic=True, inputs=[], log=[])
     if (not isinstance(doc, dict) or set(doc) != TRACE_FIELDS or doc['schemaVersion'] != '2025-09-10'
             or not is_hash(doc['depHash']) or not isinstance(doc['log'], list)
             or type(doc['synthetic']) is not bool):
@@ -123,13 +127,38 @@ class ReportTraces:
         self.hashes = {}
         self.text_hashes = {}
         self.compiler_stamps = {}
+        self.widget_extras = {}
+
+    def _widget_extra(self, widget):
+        # ProofWidgets' lean_lib needs widgetJsAll. inputDir folds its four
+        # supported extensions in path order; the job then mixes three text
+        # files. isDev affects the JS build check but is not the job's output.
+        if widget in self.widget_extras:
+            return self.widget_extras[widget]
+        directory = widget / 'src'
+        tree = sorted(directory.rglob('*'))
+        sources = [p for p in tree if p.suffix in ('.ts', '.tsx', '.js', '.jsx') and p.is_file()]
+        configs = [widget / name for name in ('rollup.config.js', 'tsconfig.json', 'package-lock.json')]
+        package = widget / 'package.json'
+        self._hash_files([], [*sources, *configs, package])
+        lock = read_metadata(widget / 'package-lock.json.trace')
+        if lock['depHash'] != trace_hash([self.text_hashes[package][1], NIL]):
+            raise ValueError('stale ProofWidgets package lock')
+        src_hash = trace_hash(self.text_hashes[p][1] for p in sources)
+        js = trace_hash([src_hash, *(self.text_hashes[p][1] for p in configs)])
+        for p in [*sources, *configs, package]:
+            self.compiler_stamps[p] = self.text_hashes[p][0]
+        for path in [directory, *(p for p in tree if p.is_dir())]:
+            self.compiler_stamps[path] = file_stamp(path)
+        self.widget_extras[widget] = trace_hash([NIL, js])
+        return self.widget_extras[widget]
 
     def _inputs(self, name):
         olean = Path(self.workspace.olean_for(name))
         source = Path(self.workspace.source_for(name))
         trace = olean.with_suffix('.trace')
         self.compiler_stamps[trace] = file_stamp(trace)
-        document = read_metadata(trace)
+        document = read_metadata(trace, compiler=True)
         modern, imports = self.workspace.header_for(name)
         # Core modules come from the pinned toolchain, outside Lake.findModules.
         imports = [imp for imp in imports if imp[0] in self.workspace.module_sources]
@@ -149,6 +178,10 @@ class ReportTraces:
             # library/package extraDep and empty native libraries; the computed
             # hash must still equal its published depHash, for this exact source.
             prefix = trace_hash([NIL]), trace_hash([NIL] * 4)
+            if name.startswith('ProofWidgets.'):
+                widget = source.parents[len(name.split('.')) - 1] / 'widget'
+                if (widget / 'js/lake.trace').is_file():
+                    prefix = self._widget_extra(widget), prefix[1]
             source_hash, edges = None, None
         else:
             record = trace_record(document, False)
