@@ -39,7 +39,7 @@ def fields(value, expected, location):
 def validate_pattern(pattern, location):
     if (not isinstance(pattern, str) or not pattern or pattern != pattern.strip()
             or pattern.startswith('/') or '\\' in pattern or '?' in pattern
-            or any(ord(c) < 32 or ord(c) > 126 for c in pattern)
+            or not pattern.isascii() or not pattern.isprintable()
             or any(p in ('', '.', '..') for p in pattern.split('/'))):
         fail(location, f'unsafe path pattern {pattern!r}')
 
@@ -142,14 +142,14 @@ class Selection:
 
     def safe_file(self, relative):
         validate_pattern(relative, 'path')
-        path = self.root
+        path = str(self.root)
         for part in relative.split('/'):
-            path = path / part
-            if path.is_symlink():
+            path = os.path.join(path, part)
+            if os.path.islink(path):
                 fail(relative, 'registered input must not traverse a symlink')
-        if not path.is_file():
+        if not os.path.isfile(path):
             fail(relative, 'required registered file is absent or not a regular file')
-        return path
+        return Path(path)
 
     def expand(self, name):
         if name in self._expanded:
@@ -178,12 +178,13 @@ class Selection:
 
                 for directory, dirs, files in os.walk(start, onerror=traversal_error,
                                                       followlinks=False):
-                    # Excluded build trees need not be traversed.
-                    dirs[:] = [d for d in dirs if not any(
-                        e.fullmatch((Path(directory) / d).relative_to(self.root).as_posix() + '/')
-                        for e in excluded)]
+                    relative = os.path.relpath(directory, self.root)
+                    parent = '' if relative == '.' else Path(relative).as_posix() + '/'
+                    if excluded:
+                        dirs[:] = [d for d in dirs if not any(
+                            e.fullmatch(parent + d + '/') for e in excluded)]
                     for filename in files:
-                        path = (Path(directory) / filename).relative_to(self.root).as_posix()
+                        path = parent + filename
                         if matcher.fullmatch(path):
                             matches.append(path)
             matches = sorted(p for p in matches if not any(e.fullmatch(p) for e in excluded))
