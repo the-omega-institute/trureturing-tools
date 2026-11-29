@@ -1,0 +1,114 @@
+"""Read the prepared report workspace through its pinned Lean runtime."""
+
+from contextlib import contextmanager
+from pathlib import Path
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+
+class _ModuleSources:
+    """Point lookups in Lake's declared module set, in package precedence order."""
+
+    def __init__(self, workspace):
+        self.workspace = workspace
+
+    def __contains__(self, name):
+        return self.workspace.lookup(name)['workspace']
+
+    def has_target(self, name):
+        return self.workspace.lookup(name)['target']
+
+    def __getitem__(self, name):
+        if not self.has_target(name):
+            raise KeyError(name)
+        return self.workspace.source_for(name)
+
+
+class PreparedWorkspace:
+    def __init__(self, process):
+        self.process = process
+        self._locations = {}
+        self._headers = {}
+        layout = self._receive()
+        self.search_path = tuple(Path(s).resolve() for s in layout['search_path'])
+        self.executable = Path(layout['executable']).resolve() if layout['executable'] else None
+        self.discovery = Path(layout['discovery']).resolve() if layout['discovery'] else None
+        self.module_sources = _ModuleSources(self)
+
+    def _receive(self):
+        line = self.process.stdout.readline()
+        if not line:
+            raise ValueError(f'prepared workspace reader exited ({self.process.wait()})')
+        return json.loads(line)
+
+    def _query(self, *request):
+        self.process.stdin.write(json.dumps(request) + '\n')
+        self.process.stdin.flush()
+        return self._receive()
+
+    def lookup(self, name):
+        if name not in self._locations:
+            self._locations[name] = self._query('lookup', name)
+        return self._locations[name]
+
+    def olean_for(self, name):
+        path = self.lookup(name)['olean']
+        if not path:
+            raise ValueError(f'missing compiled module: {name}')
+        return Path(path).resolve(strict=True)
+
+    def source_for(self, name):
+        path = self.lookup(name)['source']
+        if not path or not Path(path).is_file():
+            raise ValueError(f'missing source for module: {name}')
+        return Path(path).resolve(strict=True)
+
+    def header_for(self, name):
+        """Compiled isModule and ordered (name, isExported, isMeta, importAll)."""
+        if name not in self._headers:
+            mode, rows = self._query('header', str(self.olean_for(name)))
+            self._headers[name] = (mode, [tuple(row) for row in rows])
+        return self._headers[name]
+
+    def read_imports(self, name, source):
+        if Path(source) != self.source_for(name):
+            raise ValueError(f'source path mismatch for {name}')
+        mode, compiled = self.header_for(name)
+        source_mode, imports = self._query('source-header', str(source))
+        if source_mode != mode or compiled != [tuple(row) for row in imports]:
+            raise ValueError(f'stale compiled imports: {name}')
+        return [row[0] for row in compiled]
+
+    def compiler_config_for(self, name, modern):
+        return self._query('compiler-config', name, modern)
+
+    def file_hashes(self, binary_paths, text_paths):
+        binary, text = self._query('hashes', list(map(str, binary_paths)), list(map(str, text_paths)))
+        return binary, text
+
+
+@contextmanager
+def open_workspace(root, *, environment=None, workspace_dir=None):
+    """Open a read-only resolver for the already prepared Reg inspector package."""
+    root = Path(root).resolve()
+    directory = Path(workspace_dir or root / 'tools/lean-inspector-reg').resolve()
+    env = dict(os.environ if environment is None else environment)
+    lean = env.get('LEAN') or shutil.which('lean', path=env.get('PATH'))
+    if not lean:
+        raise ValueError('missing pinned Lean runtime')
+    sysroot = Path(subprocess.check_output([lean, '--print-prefix'], cwd=root, env=env, text=True).strip())
+    if sys.platform == 'darwin':
+        library = sysroot / 'lib/lean/libLake_shared.dylib'
+    else:
+        library = sysroot / 'lib/lean/libLake_shared.so'
+    helper = Path(__file__).with_name('ReportWorkspace.lean').resolve()
+    command = [lean, '--load-dynlib=' + str(library), '--run', str(helper), str(directory)]
+    with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True, encoding='utf-8') as process:
+        try:
+            yield PreparedWorkspace(process)
+        finally:
+            process.stdin.close()
