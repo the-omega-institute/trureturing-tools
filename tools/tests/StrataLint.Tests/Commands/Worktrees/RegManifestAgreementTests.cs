@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using StrataLint.Cli;
 using StrataLint.Engine;
 using StrataLint.EngineeringScope;
+using StrataLint.Runtime;
 
 namespace StrataLint.Tests;
 
@@ -268,6 +269,223 @@ public sealed class RegManifestAgreementTests
             files[RegManifestAgreement.ManifestPath], hasLakefile: true);
         if (accepted) Assert.Null(reason);
         else Assert.Equal("REG-MANIFEST-PATH-AGREEMENT: path requires differ from package ownership", reason);
+    }
+
+    [Fact]
+    public void RootAndRegCanAdvanceOmegaWithoutChangingShippedInspectorManifests()
+    {
+        using var repository = new TemporaryDirectory();
+        var files = FilesWithOmega(out var omega);
+        Assert.Empty(Current(files));
+        Write(repository.Path, files);
+        Assert.NotNull(LeanPinSet.TryReadWorktree(repository.Path, out _));
+
+        omega["rev"] = new string('c', 40);
+        omega["inputRev"] = "v1.2.0";
+        SetOmegaPins(files, omega);
+        Assert.Empty(Current(files));
+        Write(repository.Path, files);
+        Assert.NotNull(LeanPinSet.TryReadWorktree(repository.Path, out _));
+    }
+
+    [Fact]
+    public void RegMustStillMatchTheRootOmegaPin()
+    {
+        var files = FilesWithOmega(out _);
+        var reg = JsonNode.Parse(files[RegManifestAgreement.ManifestPath])!;
+        reg["packages"]!.AsArray().Last()!["rev"] = new string('c', 40);
+        files[RegManifestAgreement.ManifestPath] = reg.ToJsonString();
+        Assert.Contains(Current(files), finding => finding.Path == RegManifestAgreement.ManifestPath
+            && finding.Message.Contains("REG-MANIFEST-GIT-AGREEMENT", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(RegManifestAgreement.RegInspector)]
+    [InlineData(RegManifestAgreement.Inspector)]
+    [InlineData(RegManifestAgreement.InspectorInterface)]
+    public void ShippedManifestCannotLockOmega(string workspace)
+    {
+        var files = FilesWithOmega(out var omega);
+        var path = workspace + "/lake-manifest.json";
+        var manifest = JsonNode.Parse(files[path])!;
+        manifest["packages"]!.AsArray().Add(omega.DeepClone());
+        files[path] = manifest.ToJsonString();
+        Assert.Contains(Current(files), finding => finding.Path == path
+            && finding.Message.Contains("REG-MANIFEST-GIT-AGREEMENT", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("accepted", null)]
+    [InlineData("prebuilt", null)]
+    [InlineData("missing-override", "Missing")]
+    [InlineData("stale-override", "expected a single Git entry")]
+    [InlineData("other-override", "expected a single Git entry")]
+    [InlineData("path-override", "expected a single Git entry")]
+    [InlineData("missing-source", null)]
+    [InlineData("wrong-head", null)]
+    [InlineData("prebuilt-missing", "Missing pinned Git dependency")]
+    [InlineData("dirty-old", "could not be verified clean")]
+    [InlineData("unmanaged", "not a Git checkout")]
+    [InlineData("failed-resolver", "fixture transport failed")]
+    [InlineData("missing-after", "Missing pinned Git dependency")]
+    [InlineData("unreadable-head", "Could not read the Git revision")]
+    [InlineData("status-failed", "could not be verified clean")]
+    [InlineData("still-wrong", "is not checked out at")]
+    [InlineData("dirty-after", "could not be verified clean")]
+    [InlineData("dirty", "could not be verified clean")]
+    public void WriterBindsInspectorOverridesAndMaterializedSource(string mutation, string? expectedError)
+    {
+        using var repository = new TemporaryDirectory();
+        var files = FilesWithOmega(out var omega);
+        foreach (var workspace in RegManifestAgreement.InspectorWorkspaces)
+        {
+            var overridePath = workspace + "/" + RegManifestAgreement.OverridePath;
+            var packages = new JsonArray(omega.DeepClone());
+            packages[0]!["inherited"] = true;
+            if (workspace == RegManifestAgreement.InspectorInterface)
+            {
+                if (mutation == "missing-override") continue;
+                if (mutation == "stale-override")
+                    packages[0]!["inputRev"] = "v1.0.0";
+                if (mutation == "path-override")
+                {
+                    packages[0]!["type"] = "path";
+                    packages[0]!["dir"] = "../../.lake/packages/omegamath";
+                }
+                if (mutation == "other-override")
+                {
+                    var root = JsonNode.Parse(files["lake-manifest.json"])!;
+                    packages.Add(root["packages"]![0]!.DeepClone());
+                }
+            }
+            files[overridePath] = new JsonObject { ["schemaVersion"] = "1.3.0", ["packages"] = packages }.ToJsonString();
+        }
+        Write(repository.Path, files);
+        var checkout = Path.Combine(repository.Path, ".lake", "packages", "omegamath");
+        if (mutation == "unmanaged") Directory.CreateDirectory(checkout);
+        else if (mutation is not ("missing-source" or "prebuilt-missing" or "failed-resolver" or "missing-after" or "dirty-after"))
+            Directory.CreateDirectory(Path.Combine(checkout, ".git"));
+        var runner = new OmegaProcessRunner(repository.Path, checkout, omega["rev"]!.GetValue<string>(), mutation);
+
+        string[] command = ["--", "lake", "-d", RegManifestAgreement.InspectorInterface, "build", "LeanInformationAuditInterface"];
+        if (mutation.StartsWith("prebuilt", StringComparison.Ordinal))
+        {
+            Directory.CreateDirectory(Path.Combine(repository.Path, ".lake", "packages", "mathlib", ".git"));
+            command = ["--prebuilt", .. command];
+        }
+        var result = LeanCacheEnsureCommand.RunWithWriter(repository.Path, command, runner, new RecordingDirectoryCloner());
+
+        if (expectedError is null)
+        {
+            Assert.True(result.Success, result.Error);
+            string[] expected = mutation switch
+            {
+                "prebuilt" => ["head", "status", "mathlib-head", "build"],
+                "missing-source" => ["resolve", "head", "status", "build"],
+                "wrong-head" => ["head", "status", "resolve", "head", "status", "build"],
+                _ => ["head", "status", "build"],
+            };
+            Assert.Equal(expected, runner.Calls);
+        }
+        else
+        {
+            Assert.False(result.Success);
+            Assert.Contains(expectedError, result.Error, StringComparison.Ordinal);
+            Assert.DoesNotContain("build", runner.Calls);
+            if (mutation is not ("failed-resolver" or "missing-after" or "still-wrong" or "dirty-after"))
+                Assert.DoesNotContain("resolve", runner.Calls);
+        }
+    }
+
+    private sealed class OmegaProcessRunner(string root, string checkout, string revision, string mutation)
+        : IWorktreeProcessRunner
+    {
+        internal List<string> Calls { get; } = [];
+
+        public ProcessOutput Run(string fileName, IReadOnlyList<string> arguments, string workingDirectory,
+            TimeSpan timeout)
+        {
+            if (fileName == "lake")
+            {
+                Assert.Equal(root, workingDirectory);
+                if (arguments.SequenceEqual(["env", "lean", "--version"]))
+                {
+                    Assert.DoesNotContain("resolve", Calls);
+                    Calls.Add("resolve");
+                    if (mutation == "failed-resolver")
+                        return new ProcessOutput(1, [], "fixture transport failed"u8.ToArray());
+                    if (mutation != "missing-after") Directory.CreateDirectory(Path.Combine(checkout, ".git"));
+                    return new ProcessOutput(0, [], []);
+                }
+                Assert.Equal(["-d", RegManifestAgreement.InspectorInterface, "build", "LeanInformationAuditInterface"],
+                    arguments);
+                Calls.Add("build");
+                return new ProcessOutput(0, [], []);
+            }
+            Assert.Equal("git", fileName);
+            if (mutation == "prebuilt" && workingDirectory == Path.Combine(root, ".lake", "packages", "mathlib"))
+            {
+                Assert.Equal(["rev-parse", "--verify", "HEAD"], arguments);
+                Calls.Add("mathlib-head");
+                return new ProcessOutput(0, System.Text.Encoding.UTF8.GetBytes(new string('a', 40) + "\n"), []);
+            }
+            Assert.Equal(checkout, workingDirectory);
+            if (arguments.SequenceEqual(["rev-parse", "--verify", "HEAD"]))
+            {
+                Calls.Add("head");
+                if (mutation == "unreadable-head") return new ProcessOutput(1, [], []);
+                var wrong = mutation == "still-wrong" || ((mutation is "wrong-head" or "dirty-old") && !Calls.Contains("resolve"));
+                var head = wrong ? new string('c', 40) : revision;
+                return new ProcessOutput(0, System.Text.Encoding.UTF8.GetBytes(head + "\n"), []);
+            }
+            Assert.Equal(["--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal"], arguments);
+            Calls.Add("status");
+            if (mutation == "status-failed") return new ProcessOutput(1, [], []);
+            return new ProcessOutput(0, mutation is "dirty" or "dirty-old" or "dirty-after" ? " M lakefile.toml\n"u8.ToArray() : [], []);
+        }
+    }
+
+    private static Dictionary<string, string> FilesWithOmega(out JsonNode omega)
+    {
+        var files = Files();
+        var downstream = JsonNode.Parse(files[RegManifestAgreement.HostManifestPath])!;
+        foreach (var workspace in new[] { RegManifestAgreement.Inspector, RegManifestAgreement.InspectorInterface })
+        {
+            var manifest = downstream.DeepClone();
+            var packages = manifest["packages"]!.AsArray();
+            packages.RemoveAt(4); // leanInspector
+            packages.RemoveAt(0); // reg
+            packages[0]!["inherited"] = false; // trureturing
+            if (workspace == RegManifestAgreement.InspectorInterface)
+                packages.RemoveAt(1); // leanInspectorInterface
+            else
+                packages[1]!["inherited"] = false;
+            files[workspace + "/lake-manifest.json"] = manifest.ToJsonString();
+            files[RegManifestAgreement.InspectorLakefile(workspace)] = "";
+        }
+        omega = JsonNode.Parse("""
+            {"type":"git","scope":"the-omega-institute","name":"omegamath","url":"https://example.test/omegamath",
+             "rev":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","inputRev":"v1.1.0",
+             "subDir":null,"configFile":"lakefile.toml","manifestFile":"lake-manifest.json","inherited":false}
+            """)!;
+        SetOmegaPins(files, omega);
+        return files;
+    }
+
+    private static void SetOmegaPins(Dictionary<string, string> files, JsonNode omega)
+    {
+        foreach (var path in new[] { "lake-manifest.json", RegManifestAgreement.ManifestPath })
+        {
+            var manifest = JsonNode.Parse(files[path])!;
+            var packages = manifest["packages"]!.AsArray();
+            var previous = packages.FirstOrDefault(item => item!["name"]!.GetValue<string>() == "omegamath");
+            if (previous is not null) packages.Remove(previous);
+            var entry = omega.DeepClone();
+            entry["inherited"] = path != "lake-manifest.json";
+            packages.Add(entry);
+            if (path == "lake-manifest.json") manifest["packagesDir"] = ".lake/packages";
+            files[path] = manifest.ToJsonString();
+        }
     }
 
     private static Dictionary<string, string> Files()

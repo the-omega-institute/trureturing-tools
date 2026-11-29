@@ -37,14 +37,19 @@ internal sealed record LeanPinSet(byte[] LeanToolchain, byte[] LakeManifest, str
         try
         {
             var manifest = File.ReadAllBytes(manifestPath);
+            var manifestText = StrictUtf8.GetString(manifest);
             var regPath = Path.Combine(root, RegManifestAgreement.ManifestPath);
-            reason = RegManifestAgreement.Validate(StrictUtf8.GetString(manifest),
+            reason = RegManifestAgreement.Validate(manifestText,
                 File.Exists(regPath) ? File.ReadAllText(regPath, StrictUtf8) : null,
                 File.Exists(Path.Combine(root, RegManifestAgreement.LakefilePath)));
-            var hostPath = Path.Combine(root, RegManifestAgreement.HostManifestPath);
-            reason ??= RegManifestAgreement.ValidateHost(StrictUtf8.GetString(manifest),
-                File.Exists(hostPath) ? File.ReadAllText(hostPath, StrictUtf8) : null,
-                File.Exists(Path.Combine(root, RegManifestAgreement.HostLakefilePath)));
+            foreach (var workspace in RegManifestAgreement.InspectorWorkspaces)
+            {
+                if (reason is not null) break;
+                var hostPath = Path.Combine(root, workspace, "lake-manifest.json");
+                reason = RegManifestAgreement.ValidateHost(manifestText,
+                    File.Exists(hostPath) ? File.ReadAllText(hostPath, StrictUtf8) : null,
+                    File.Exists(Path.Combine(root, RegManifestAgreement.InspectorLakefile(workspace))), workspace);
+            }
             return reason is null ? Create(File.ReadAllBytes(toolchainPath), manifest) : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
@@ -54,6 +59,72 @@ internal sealed record LeanPinSet(byte[] LeanToolchain, byte[] LakeManifest, str
             reason = $"pin files are unreadable: {exception.Message}";
             return null;
         }
+    }
+
+    internal string? CheckOmegaWorkspace(string root, IWorktreeProcessRunner runner, bool materialize)
+    {
+        using var document = JsonDocument.Parse(LakeManifest);
+        if (RegManifestAgreement.OmegaPackage(document.RootElement) is not { } omega) return null;
+
+        foreach (var workspace in RegManifestAgreement.InspectorWorkspaces)
+        {
+            var relative = Path.Combine(workspace, RegManifestAgreement.OverridePath);
+            var path = Path.Combine(root, relative);
+            if (!File.Exists(path))
+                return $"Missing {relative}. Run make install-tools";
+            var error = RegManifestAgreement.ValidateOmegaOverride(omega, File.ReadAllText(path, StrictUtf8));
+            if (error is not null) return $"Invalid {relative}: {error}. Run make install-tools";
+        }
+
+        var revision = omega.GetProperty("rev").GetString()!;
+        var directory = Path.Combine(root, ".lake", "packages", RegManifestAgreement.OmegaPackageName);
+        var errorBefore = InspectOmegaCheckout(directory, revision, runner, out var matches);
+        if (errorBefore is not null || matches) return errorBefore;
+
+        if (materialize)
+        {
+            // Loading the root workspace materializes its locked revision without updating the manifest.
+            var resolve = runner.Run("lake", ["env", "lean", "--version"], root, LeanCacheProvisioner.DependencyFetchBudget);
+            if (resolve.ExitCode != 0)
+                return $"Lake could not prepare {RegManifestAgreement.OmegaPackageName} at {revision}: "
+                    + StrictUtf8.GetString(resolve.StandardError).Trim();
+            var errorAfter = InspectOmegaCheckout(directory, revision, runner, out matches);
+            if (errorAfter is not null || matches) return errorAfter;
+        }
+
+        var reason = Directory.Exists(directory)
+            ? $"Pinned Git dependency {RegManifestAgreement.OmegaPackageName} is not checked out at {revision}"
+            : $"Missing pinned Git dependency {RegManifestAgreement.OmegaPackageName} at {revision}";
+        return reason + ". Run make lean-report-prepare for the selected scope.";
+    }
+
+    internal string? CheckOmegaBeforeProvision(string root, IWorktreeProcessRunner runner)
+    {
+        using var document = JsonDocument.Parse(LakeManifest);
+        if (RegManifestAgreement.OmegaPackage(document.RootElement) is not { } omega) return null;
+        var directory = Path.Combine(root, ".lake", "packages", RegManifestAgreement.OmegaPackageName);
+        return InspectOmegaCheckout(directory, omega.GetProperty("rev").GetString()!, runner, out _);
+    }
+
+    private static string? InspectOmegaCheckout(string directory, string revision, IWorktreeProcessRunner runner,
+        out bool matches)
+    {
+        matches = false;
+        if (new DirectoryInfo(directory).LinkTarget is not null || Directory.GetParent(directory)?.LinkTarget is not null)
+            return $"Cannot verify pinned Git dependency through a symlink at {directory}";
+        if (!Path.Exists(directory)) return null;
+        if (!Path.Exists(Path.Combine(directory, ".git")))
+            return $"Pinned dependency at {directory} is not a Git checkout";
+        var head = runner.Run("git", ["rev-parse", "--verify", "HEAD"], directory, BoundedProcessRunner.HangDetectionBudget);
+        var actual = StrictUtf8.GetString(head.StandardOutput).Trim();
+        if (head.ExitCode != 0 || !ValidRevision(actual))
+            return $"Could not read the Git revision at {directory}";
+        var status = runner.Run("git", ["--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal"],
+            directory, BoundedProcessRunner.HangDetectionBudget);
+        if (status.ExitCode != 0 || status.StandardOutput.Length != 0)
+            return $"Pinned Git dependency {RegManifestAgreement.OmegaPackageName} could not be verified clean. Check {directory}";
+        matches = actual == revision;
+        return null;
     }
 
     // Exact bytes guard an in-flight warming operation; they never select a seed.
