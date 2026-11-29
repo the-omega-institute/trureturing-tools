@@ -210,7 +210,7 @@ defaultFacets = ["static"]
                 '"LeanInformationAudit.ContractInputs", "LeanInformationAudit.Support"]\n')
         for name in ['Inspector.lean', 'ReportWorkspace.lean', 'lakefile.lean', 'lake-manifest.json',
                      'native.py', 'publication.py', 'materials.py', 'build_inputs.py', 'build_work.py',
-                     'direct_report.py', 'compiled_scope.py', 'independent.py', 'report_trace.py',
+                     'direct_report.py', 'compiled_scope.py', 'independent.py', 'report_trace.py', 'projection_cache.py',
                      'report_workspace.py']:
             self.copy('tools/lean-inspector/' + name)
         for name in ['RawArtifacts', 'CompiledMetadata', 'CompiledAxioms', 'Sha256']:

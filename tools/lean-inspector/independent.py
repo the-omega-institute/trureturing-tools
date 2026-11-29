@@ -13,6 +13,7 @@ import materials
 import native
 import publication as public
 from report_trace import ReportTraces
+from projection_cache import prepare_projections
 
 
 REGISTRY = 'LeanInformationAudit.TemplateEnrollment'
@@ -104,17 +105,6 @@ def dependency_sources(module, graph, selected):
     return sorted(paths)
 
 
-def classify(root, workspace, missing, directory, environment):
-    base = native.state(root) / 'judge-inputs'
-    base.mkdir(parents=True, exist_ok=True)
-    request = directory / 'discover.json'
-    request.write_bytes(materials.canonical_json([
-        [m.name, str(workspace.olean_for(m.name)), str(base / (m.name + '.json'))] for m in missing]))
-    subprocess.run([str(workspace.discovery), '--batch', str(request)], cwd=root, env=environment, check=True)
-    for m in missing:
-        m.judged = bool(native.input_projection(root, m.name)['inputs'])
-
-
 def extract(root, workspace, modules, scope, scratch, environment):
     graph = {row['module']: row for row in scope['dependencies']}
     selected = {row['module'] for row in scope['modules']}
@@ -168,7 +158,7 @@ def produce_modules(root, scope, utilities, workspace, snapshot, *, environment)
             prefix='.direct-', dir=base) as directory:
         fcntl.flock(lock, fcntl.LOCK_SH)
         scratch = Path(directory)
-        classify(root, workspace, modules, scratch, environment)
+        prepare_projections(root, workspace, modules, traces, scratch, environment)
         if any(m.judged for m in modules):
             traces.prepare([REGISTRY])
         hits = compatible_hits(modules, traces, fmt, root)
