@@ -163,10 +163,16 @@ for name, _, destination in json.loads(pathlib.Path(sys.argv[2]).read_bytes()):
 
     def test_synthetic_compiler_source_and_output_verification(self):
         with self.workspace() as ws:
-            for name in self.names:
+            for i, name in enumerate(self.names):
                 path = ws.olean_for(name).with_suffix('.trace')
                 doc = report_trace.read_metadata(path)
-                path.write_text(json.dumps(dict(doc, inputs=[], log=[], synthetic=True)))
+                if i < 2:
+                    doc = {field: doc[field] for field in ('depHash', 'outputs', 'schemaVersion')}
+                    if i == 1:
+                        doc['log'] = [dict(level='warning', message='unused variable')]
+                else:
+                    doc = dict(doc, inputs=[], synthetic=True)
+                path.write_text(json.dumps(doc))
             report_trace.ReportTraces(self.root, ws).prepare(self.names)
             old = self.source().read_bytes()
             self.source().write_bytes(old + b'-- stale\n')

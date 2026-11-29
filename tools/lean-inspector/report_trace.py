@@ -32,10 +32,10 @@ def input_hash(tree):
 
 def read_metadata(path, *, compiler=False):
     doc = materials.read_json(path.read_bytes())
-    if compiler and isinstance(doc, dict) and set(doc) == {'depHash', 'outputs', 'schemaVersion'}:
-        # Mathlib's release cache strips the input tree. Validate the original
-        # depHash and every consumed output, as for a Lake fetched trace.
-        doc = dict(doc, synthetic=True, inputs=[], log=[])
+    if compiler and isinstance(doc, dict) and doc.keys() - {'log'} == {'depHash', 'outputs', 'schemaVersion'}:
+        # Lake's ltar stores output descriptors and retains nonempty build logs.
+        # Reconstruct its omitted inputs from the workspace and check depHash.
+        doc = dict(doc, synthetic=True, inputs=[], log=doc.get('log', []))
     if (not isinstance(doc, dict) or set(doc) != TRACE_FIELDS or doc['schemaVersion'] != '2025-09-10'
             or not is_hash(doc['depHash']) or not isinstance(doc['log'], list)
             or type(doc['synthetic']) is not bool):
