@@ -1,7 +1,7 @@
 """Discover the scope of a report in an already compiled workspace."""
 
 
-def discover_scope(root, request, *, read_imports, module_sources):
+def discover_scope(root, request, *, module_sources):
     """Follow workspace imports and selected utility obligations like reportScope."""
     roots = set(request['roots'])
     registered = set(request['modules'])
@@ -19,8 +19,8 @@ def discover_scope(root, request, *, read_imports, module_sources):
         visited.add(name)
         if not module_sources.has_target(name):
             raise ValueError('scoped report module is not in the prepared workspace: ' + name)
-        source = (root / module_sources[name]).resolve()
-        imports = sorted(set(read_imports(name, source)))
+        source, header_imports = module_sources.source_and_imports(name)
+        imports = sorted(set(header_imports))
         pending.extend(dep for dep in imports if dep in module_sources and dep not in visited)
         if not source.is_relative_to(root):
             continue

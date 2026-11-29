@@ -126,6 +126,16 @@ private def wireHeader (isModule : Bool) (imports : Array Import) : Json :=
   -- Serialize while the backing compacted region is live.
   return ((wireHeader data.isModule data.imports).compress, region)
 
+/-- Read source and compiled imports together and serialize while the region is live. -/
+@[noinline] private unsafe def scopeHeader (mod : Lake.Module) (env : Lake.Env)
+    (source olean : FilePath) : IO (String × CompactedRegion) := do
+  let h ← Lean.parseImports' (← IO.FS.readFile source) source.toString
+  let (data, region) ← readModuleData olean
+  if h.isModule != data.isModule || h.imports != data.imports then
+    return ("null", region)
+  let header := wireHeader data.isModule data.imports
+  return ((Json.arr #[header, compilerConfig mod env data.isModule]).compress, region)
+
 private def emit (text : String) : IO Unit := do
   let out ← IO.getStdout
   out.putStrLn text
@@ -191,9 +201,14 @@ public unsafe def main (args : List String) : IO Unit := do
       let (json, region) ← compiledHeader arg
       emit json
       region.free
-    else if cmd == "source-header" then
-      let h ← Lean.parseImports' (← IO.FS.readFile arg) arg
-      emit (wireHeader h.isModule h.imports).compress
+    else if cmd == "scope-header" then
+      let source ← IO.ofExcept query[2]!.getStr?
+      let olean ← IO.ofExcept query[3]!.getStr?
+      let some mod := pkgs.findSome? (·.findTargetModule? arg.toName)
+        | throw <| IO.userError s!"no compiler configuration for {arg}"
+      let (json, region) ← scopeHeader mod lakeEnv source olean
+      emit json
+      region.free
     else if cmd == "lookup" then
       let name := arg.toName
       let target := pkgs.findSome? (·.findTargetModule? name)

@@ -26,12 +26,17 @@ class _ModuleSources:
             raise KeyError(name)
         return self.workspace.source_for(name)
 
+    def source_and_imports(self, name):
+        source = self[name]
+        return source, self.workspace._scope_imports(name, source)
+
 
 class PreparedWorkspace:
     def __init__(self, process):
         self.process = process
         self._locations = {}
         self._headers = {}
+        self._compiler_configs = {}
         layout = self._receive()
         self.search_path = tuple(Path(s).resolve() for s in layout['search_path'])
         self.executable = Path(layout['executable']).resolve() if layout['executable'] else None
@@ -77,13 +82,20 @@ class PreparedWorkspace:
     def read_imports(self, name, source):
         if Path(source) != self.source_for(name):
             raise ValueError(f'source path mismatch for {name}')
-        mode, compiled = self.header_for(name)
-        source_mode, imports = self._query('source-header', str(source))
-        if source_mode != mode or compiled != [tuple(row) for row in imports]:
+        return self._scope_imports(name, source)
+
+    def _scope_imports(self, name, source):
+        result = self._query('scope-header', name, str(source), str(self.olean_for(name)))
+        if result is None:
             raise ValueError(f'stale compiled imports: {name}')
-        return [row[0] for row in compiled]
+        (modern, rows), config = result
+        self._headers[name] = modern, [tuple(row) for row in rows]
+        self._compiler_configs[name, modern] = config
+        return [row[0] for row in rows]
 
     def compiler_config_for(self, name, modern):
+        if (name, modern) in self._compiler_configs:
+            return self._compiler_configs[name, modern]
         return self._query('compiler-config', name, modern)
 
     def file_hashes(self, binary_paths, text_paths):

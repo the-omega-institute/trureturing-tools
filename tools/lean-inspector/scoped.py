@@ -304,8 +304,7 @@ class Entry:
         if self.workspace is not None:
             from compiled_scope import discover_scope
             def read_scope():
-                rows = discover_scope(self.root, data, read_imports=self.workspace.read_imports,
-                                      module_sources=self.workspace.module_sources)
+                rows = discover_scope(self.root, data, module_sources=self.workspace.module_sources)
                 output.write_bytes(materials.canonical_json(rows))
             self.phase('scope', read_scope)
         else:
