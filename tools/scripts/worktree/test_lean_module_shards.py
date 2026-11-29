@@ -5,6 +5,7 @@ from dataclasses import replace
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -340,6 +341,54 @@ module_facet report (mod : Module) : System.FilePath := withCurrPackage mod.pkg 
         self.assertEqual(restore_shard(self.archive, self.descriptor, [name], self.modules, conflict, root=self.root), set())
         self.assertEqual((conflict / archive).read_bytes(), b'local report')
         self.assertFalse((conflict / 'lib/lean/Demo/A.olean').exists())
+
+    def test_cross_key_reports_are_scoped_authenticated_candidates(self):
+        import lean_module_cache as cache
+
+        names = set(self.modules)
+        for name in names:
+            self.prepare_report(name)
+        descriptor = pack_shard(self.root, self.modules, names, self.archive, 'a' * 64, kind='report')
+        index = dict(kind='report', schema=cache.SCHEMA, source='revision', shards={'Demo': descriptor},
+                     targets={n: dict(key='old', shard='Demo') for n in names})
+        targets = {name: dict(key='old' if name == 'Demo.A' else 'new', deps=[], report_inputs=[name])
+                   for name in names}
+        dest = self.root / 'consumer'
+        downloads = []
+
+        class Reader:
+            def download(_, row, archive):
+                downloads.append(row['sha256'])
+                shutil.copyfile(self.archive, archive)
+
+        def restore(driver, roots):
+            with patch.dict(os.environ, STRATALINT_SCOPED_REPORT_DRIVER=driver), \
+                    patch.object(cache, 'checkout_targets', return_value=(self.modules, targets)):
+                return cache.restore(self.root, index, roots, None, dest, kind='report',
+                                     report_index=index, report_remote=Reader())
+
+        canonical = dest / report_paths('Demo.B')[0]
+        canonical.parent.mkdir(parents=True)
+        canonical.write_bytes(b'previous hot report')
+        candidate = dest / 'lean-inspector/report-candidates/Demo.B.zip'
+        self.assertEqual(restore('lake', ['Demo.B'])['restored'], 0)
+        self.assertFalse(downloads)
+        self.assertFalse(candidate.exists())
+        result = restore('direct', sorted(names))
+        self.assertEqual(result, dict(requested=2, restored=1, reports_requested=2,
+                                      reports_restored=1, source='revision'))
+        self.assertEqual(downloads, [descriptor['sha256']])
+        self.assertEqual(candidate.read_bytes(), (self.build / report_paths('Demo.B')[0]).read_bytes())
+        for suffix in ('.hash', '.trace'):
+            self.assertTrue(Path(str(candidate) + suffix).is_file())
+        self.assertEqual(canonical.read_bytes(), b'previous hot report')
+        self.assertFalse(candidate.with_name('Demo.A.zip').exists())
+        snapshot = candidate.read_bytes()
+        descriptor['sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            restore('direct', ['Demo.B'])
+        self.assertEqual(candidate.read_bytes(), snapshot)
+        self.assertEqual(canonical.read_bytes(), b'previous hot report')
 
     def test_compiler_only_restore_leaves_stale_reports_out_of_the_requested_outputs(self):
         names = ['Demo.A', 'Demo.B']

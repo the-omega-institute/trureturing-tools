@@ -652,7 +652,7 @@ def observe_restore(kind, name, reason):
 
 
 def restore_artifacts(root, modules, targets, index, names, remote, destination, kind, *, restored=None,
-                      seeded=None):
+                      seeded=None, report_candidates=False):
     if restored is None:
         restored = set()
     if not index:
@@ -662,6 +662,7 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
     if index['schema'] != SCHEMA or index.get('kind') not in (None, kind):
         raise ValueError('unexpected ' + kind + ' publication schema')
     selected = defaultdict(list)
+    candidates = set()
     for name in sorted(names - index["targets"].keys()):
         observe_restore(kind, name, "published-target-unavailable")
     lake_seeds = set()
@@ -676,10 +677,14 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
                 continue
             previous_key, current_key = row['key'], expected['key']
         if previous_key != current_key:
-            if kind != 'compiler' or seeded is None or not lake_seed_module(modules[name]):
+            if kind == 'compiler' and seeded is not None and lake_seed_module(modules[name]):
+                lake_seeds.add(name)
+            else:
                 observe_restore(kind, name, kind + '-key-mismatch')
-                continue
-            lake_seeds.add(name)
+                if kind == 'report' and report_candidates and index.get('kind') == 'report':
+                    candidates.add(name)
+                else:
+                    continue
         selected[row['shard']].append(name)
     if selected:
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -691,11 +696,16 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
                     raise ValueError('shard content differs from publication index')
                 seed_members = lake_seeds.intersection(members)
                 options = {'lake_seeds': seed_members} if seed_members else {}
+                staged = candidates.intersection(members)
+                if staged:
+                    options['report_candidates'] = staged
                 remote.download(row, archive)
                 for member in members:
                     observe_restore(kind, member, 'fetched')
                 added = restore_shard(archive, row, members, modules, destination, root=root, kind=kind, **options)
-                for member in members:
+                for member in staged:
+                    observe_restore(kind, member, 'candidate-staged')
+                for member in set(members) - staged:
                     observe_restore(kind, member, ('seeded' if member in seed_members else 'installed')
                                     if member in added else 'conflict')
                 if seed_members:
@@ -1045,8 +1055,10 @@ def restore(root, index, requested, remote, destination, *, kind=None, report_in
         try:
             if load_reports is not None:
                 report_index, report_remote = load_reports()
+            stage_candidates = (requested is not None and snapshot is None and
+                                os.environ.get('STRATALINT_SCOPED_REPORT_DRIVER') == 'direct')
             restore_artifacts(root, modules, targets, report_index, reports, report_remote, destination, 'report',
-                              restored=restored)
+                              restored=restored, report_candidates=stage_candidates)
             if index.get('kind') is None:
                 restore_artifacts(root, modules, targets, index, reports - restored, remote, destination, 'report',
                                   restored=restored)
