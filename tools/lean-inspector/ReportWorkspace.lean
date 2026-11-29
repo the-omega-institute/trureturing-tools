@@ -83,6 +83,8 @@ public unsafe def main (args : List String) : IO Unit := do
   let lean := {sysroot, githash := Lean.githash : LeanInstall}
   let lakeEnv ← (Lake.Env.compute (LakeInstall.ofLean lean) lean none).toIO IO.userError
   Lean.searchPathRef.set lakeEnv.leanSearchPath
+  -- Initialize Lake TOML elaborators even when the first package has no Lean configuration.
+  discard <| importModulesUsingCache #[{module := `Lake}] {} 1024
   let some pkgs ← (preparedPackages dir lakeEnv).toBaseIO
     | throw <| IO.userError "could not read prepared package configuration"
   let sp : Lean.SearchPath := pkgs.toList.reverse.map (·.leanLibDir) ++ lakeEnv.leanPath

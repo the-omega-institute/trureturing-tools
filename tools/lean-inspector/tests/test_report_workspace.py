@@ -94,6 +94,13 @@ lean_exe inputDiscovery where
                 ws.read_imports('D5', ws.source_for('D5'))
         self.assertFalse((self.root / 'lake-called').exists())
 
+    def test_toml_root_with_options(self):
+        self.write('toml/lakefile.toml', 'name = "configured"\n[leanOptions]\npp.unicode.fun = true\n')
+        self.write('toml/lake-manifest.json', '{"version":"1.3.0","packages":[]}\n')
+        with report_workspace.open_workspace(self.root, environment=self.env,
+                                            workspace_dir=self.root / 'toml') as ws:
+            self.assertTrue(ws.olean_for('Init').is_file())
+
     def test_changed_or_absent_configuration_cannot_rebuild(self):
         config = self.root / '.lake/config/0/lakefile.olean'
         old = config.read_bytes()
