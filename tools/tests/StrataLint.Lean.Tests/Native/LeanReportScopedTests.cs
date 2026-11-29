@@ -25,6 +25,7 @@ public sealed class LeanReportScopedTests(InspectorCompilerFixture compiler) : I
     [InlineData("test_native_explicit_module_preparation")]
     [InlineData("test_native_scope_reuses_unchanged_staged_readers")]
     [InlineData("test_native_default_make_reuses_and_repairs_only_missing_or_corrupt_reports")]
+    [InlineData("test_native_scoped_retry_after_contention_and_interrupted_publication")]
     [InlineData("test_native_real_batch_classifies_private_registration")]
     [InlineData("test_native_scope_tracks_changed_imports_and_external_utility_claims")]
     [InlineData("test_native_aged_warm_scope_reuses_cache_without_archive_refresh")]

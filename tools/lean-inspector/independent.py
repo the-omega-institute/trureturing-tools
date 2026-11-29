@@ -83,14 +83,15 @@ def compatible_hits(modules, traces, fmt, root):
         for path in candidates[m.name]:
             source = 'live' if path == m.archive else 'staged'
             try:
+                document = m.document(traces, fmt, traces.file_hash(path))
+                if not traces.matches(path, document):
+                    rejected[source] = 'trace-or-digest-mismatch'
+                    continue
                 if archived_projection(path, m) != projection:
                     rejected[source] = 'input-projection-changed'
                     continue
-                document = m.document(traces, fmt, traces.file_hash(path))
-                if traces.matches(path, document):
-                    hits[m.name] = path
-                    break
-                rejected[source] = 'trace-or-digest-mismatch'
+                hits[m.name] = path
+                break
             except (KeyError, ValueError, OSError, TypeError, zipfile.BadZipFile):
                 rejected[source] = 'unreadable-report'
                 continue
@@ -200,9 +201,11 @@ def produce_modules(root, scope, utilities, workspace, snapshot, *, environment)
                     copy = scratch / m.archive.name
                     shutil.copyfile(path, copy)
                     path = copy
+                trace_path = Path(str(m.archive) + '.trace')
+                trace_path.unlink(missing_ok=True)
                 os.replace(path, m.archive)
                 native.write_if_changed(Path(str(m.archive) + '.hash'), digest.encode('ascii'))
-                native.write_if_changed(Path(str(m.archive) + '.trace'), materials.canonical_json(document))
+                native.write_if_changed(trace_path, materials.canonical_json(document))
             # The aggregator reads immutable files after the cache guard is released.
             private = snapshot / m.archive.name
             try:

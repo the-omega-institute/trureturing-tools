@@ -1,4 +1,5 @@
 """Scoped report producer contracts in the existing Lean test project."""
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
 import importlib.util
@@ -8,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -254,10 +256,10 @@ class NativeScopedContracts(InputDiscoveryBatchContract, NativeDependencyTestSup
     def prepare(self, *modules):
         return self.prepare_report_modules(*modules, workspace='tools/lean-inspector-reg')
 
-    def scoped(self, targets, success=True):
+    def scoped(self, targets, success=True, **environment):
         result = self.guarded_command(['make', 'lean-report-scoped', 'LEAN_TARGETS=' + targets],
             cwd=self.root, env=dict(self.env, LEAN_REPORT=str(self.output),
-                                    STRATALINT_LEAN_REPORT_LOG_DIR=str(self.logs)))
+                                    STRATALINT_LEAN_REPORT_LOG_DIR=str(self.logs), **environment))
         if success:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
@@ -520,6 +522,87 @@ os.execv(os.environ["FIXTURE_LAKE"], [os.environ["FIXTURE_LAKE"], *sys.argv[1:]]
         self.assertIn('ClaimSupport', failed.stdout + failed.stderr)
         self.assertFalse(publication.member(self.output, '.input.attestation').exists())
         self.assertFalse((self.root / 'lake-called').exists())
+
+    def test_native_scoped_retry_after_contention_and_interrupted_publication(self):
+        self.prepare('Fixture', 'External')
+        self.env.pop('STRATALINT_SCOPED_REPORT_DRIVER', None)
+        child = self.root / 'tools/lean-inspector/direct_report.py'
+        setup = """
+import os, signal, time
+fault = os.environ.get('FIXTURE_REPLACE_PATH')
+if fault:
+    replace = os.replace
+    def replace_at_barrier(source, target):
+        replace(source, target)
+        if str(target) != fault:
+            return
+        Path('at-replace').touch()
+        if os.environ['FIXTURE_REPLACE_ACTION'] == 'kill':
+            os.kill(os.getpid(), signal.SIGKILL)
+        deadline = time.monotonic() + 30
+        while not Path('release-replace').exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError('fixture did not release writer')
+            time.sleep(0.01)
+    os.replace = replace_at_barrier
+"""
+        entrypoint = "if __name__ == '__main__':"
+        self.assertIn(entrypoint, child.read_text())
+        child.write_text(child.read_text().replace(entrypoint, setup + '\n' + entrypoint))
+        ready = self.root / 'at-replace'
+        seal = publication.member(self.output, '.input.attestation')
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(self.scoped, 'Fixture', FIXTURE_REPLACE_PATH=str(seal),
+                                FIXTURE_REPLACE_ACTION='wait')
+            try:
+                deadline = time.monotonic() + 30
+                while not ready.exists() and not first.done() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                if first.done():
+                    first.result()
+                self.assertTrue(ready.exists(), 'writer did not reach the commit barrier')
+                busy = self.scoped('D5.A', success=False)
+                self.assertNotEqual(busy.returncode, 0)
+                self.assertIn('canonical cache writer guard is busy', busy.stdout + busy.stderr)
+                self.assertTrue(seal.is_file(), 'competing request revoked the admitted writer seal')
+            finally:
+                (self.root / 'release-replace').touch()
+            first.result()
+        self.verify('Fixture')
+        self.scoped('D5.A')
+        self.verify('D5.A')
+        self.assertEqual(json.loads((self.logs / 'work.json').read_bytes())['extracted_module_names'], [])
+
+        archives = self.root / '.lake/build/lean-inspector/modules'
+        broken = archives / 'D5.A.zip'
+        trace = Path(str(broken) + '.trace')
+        for suffix in ('.trace', '.hash'):
+            shutil.copyfile(archives / ('Fixture.zip' + suffix), Path(str(broken) + suffix))
+            self.scoped('Fixture')
+            self.verify('Fixture')
+            self.assertEqual(json.loads((self.logs / 'work.json').read_bytes())['extracted_module_names'],
+                             ['D5.A'])
+
+        def kill_after(target, targets):
+            ready.unlink(missing_ok=True)
+            stopped = self.scoped(targets, success=False, FIXTURE_REPLACE_PATH=str(target),
+                                  FIXTURE_REPLACE_ACTION='kill')
+            self.assertTrue(ready.exists(), stopped.stdout + stopped.stderr)
+            self.assertNotEqual(stopped.returncode, 0)
+            self.assertFalse(seal.exists())
+            self.verify(targets, success=False)
+
+        broken.write_bytes(b'interrupted cache download')
+        kill_after(broken, 'Fixture')
+        self.assertFalse(trace.exists(), 'new archive was visible under a previous Lake trace')
+        self.scoped('Fixture')
+        self.verify('Fixture')
+        self.assertEqual(json.loads((self.logs / 'work.json').read_bytes())['extracted_module_names'],
+                         ['D5.A'])
+        kill_after(publication.member(self.output, '.materials.zip'), 'D5.A')
+        self.scoped('D5.A')
+        self.verify('D5.A')
+        self.assertEqual(json.loads((self.logs / 'work.json').read_bytes())['extracted_module_names'], [])
 
     def test_native_scope_tracks_changed_imports_and_external_utility_claims(self):
         self.prepare('D5.A')

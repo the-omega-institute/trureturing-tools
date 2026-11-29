@@ -12,9 +12,12 @@ def run(root, request_file):
     request = public.read_json(request_file.read_bytes())
     temporary = request_file.parent
     entry = scoped.Entry(root, temporary, temporary / 'logs', driver='direct')
+    output = Path(request['output']) if request['output'] else None
+    if request['command'] == 'produce':
+        # Only the admitted owner may withdraw a previous success seal.
+        public.member(output, '.input.attestation').unlink(missing_ok=True)
     with checked_workspace(root, environment=entry.environment) as entry.workspace:
-        scoped.run_entry(entry, request['command'], request['roots'],
-                         Path(request['output']) if request['output'] else None,
+        scoped.run_entry(entry, request['command'], request['roots'], output,
                          Path(request['log_dir']) if request['log_dir'] else None)
 
 

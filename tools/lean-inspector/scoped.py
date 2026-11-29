@@ -419,13 +419,13 @@ def main():
         raise ValueError('scoped roots must be registered report modules')
     if args.command == 'verify':
         public._require_bundle_files(output)
-    elif args.command == 'produce':
-        public.member(output, '.input.attestation').unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='stratalint-scoped-report.') as directory:
         temporary = Path(directory)
         startup_logs = temporary / 'logs'
         startup_logs.mkdir()
         entry = Entry(root, temporary, startup_logs, driver='lake' if args.command == 'targets' else None)
+        if args.command == 'produce' and entry.driver == 'lake':
+            public.member(output, '.input.attestation').unlink(missing_ok=True)
         entry.provision()
         if entry.driver == 'direct':
             request = temporary / 'request.json'
