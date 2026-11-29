@@ -126,7 +126,7 @@ def contract(shard):
     elif shard in LEAN_CLASSES or shard == "remaining":
         install_lean()
         if shard == "scoped":
-            for suite in ("test_report_trace.py", "test_report_workspace.py"):
+            for suite in ("test_report_trace.py", "test_report_workspace.py", "test_program_inputs.py"):
                 check(sys.executable, "-B", "tools/lean-inspector/tests/" + suite)
             check(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tools/scripts/worktree",
                   "-p", "test_restore_observations.py")
