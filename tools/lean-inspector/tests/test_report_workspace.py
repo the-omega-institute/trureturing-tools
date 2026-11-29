@@ -90,6 +90,11 @@ lean_exe inputDiscovery where
             self.assertEqual(ws.read_imports('D5', ws.source_for('D5')),
                              [row[0] for row in ordered])
             binary, text = ws.file_hashes([ws.olean_for('D5')], [ws.source_for('D5')])
+            binary_paths = [ws.olean_for('D5'), ws.olean_for('Dep'), ws.olean_for('D5')]
+            text_paths = [ws.source_for('Dep'), ws.source_for('D5'), ws.source_for('D5')]
+            expected = ws.file_hashes(binary_paths, text_paths)
+            parallel = ws.file_hashes(binary_paths * 23, text_paths * 23)
+            self.assertEqual(parallel, (expected[0] * 23, expected[1] * 23))
             trace = json.loads(ws.olean_for('D5').with_suffix('.trace').read_text())
             platform, config = ws.compiler_config_for('D5', modern)
             self.assertIsNone(platform)

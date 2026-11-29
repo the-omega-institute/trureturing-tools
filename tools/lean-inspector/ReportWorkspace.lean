@@ -131,6 +131,19 @@ private def emit (text : String) : IO Unit := do
   out.putStrLn text
   out.flush
 
+private def hashFiles (files : Array FilePath) (readHash : FilePath → IO Hash) : IO (Array Hash) := do
+  if files.size < 64 then return ← files.mapM readHash
+  let width := (files.size + 3) / 4
+  let mut tasks := #[]
+  for index in [:4] do
+    let start := index * width
+    let group := files.extract start (start + width)
+    tasks := tasks.push (← IO.asTask (group.mapM readHash) .dedicated)
+  let mut hashes := #[]
+  for task in tasks do
+    hashes := hashes ++ (← IO.ofExcept task.get)
+  return hashes
+
 public unsafe def main (args : List String) : IO Unit := do
   let [dir, sysroot] := args | throw <| IO.userError "expected prepared workspace and toolchain directories"
   let sysroot := FilePath.mk sysroot
@@ -159,8 +172,8 @@ public unsafe def main (args : List String) : IO Unit := do
     if cmd == "hashes" then
       let binary : Array FilePath ← IO.ofExcept (fromJson? query[1]!)
       let text : Array FilePath ← IO.ofExcept (fromJson? query[2]!)
-      let bh ← binary.mapM computeBinFileHash
-      let th ← text.mapM computeTextFileHash
+      let bh ← hashFiles binary computeBinFileHash
+      let th ← hashFiles text computeTextFileHash
       emit (Json.arr #[toJson bh, toJson th]).compress
       continue
     let arg ← IO.ofExcept query[1]!.getStr?
