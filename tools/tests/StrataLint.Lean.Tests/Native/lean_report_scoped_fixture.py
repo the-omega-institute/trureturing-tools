@@ -133,7 +133,8 @@ class ScopedContracts(unittest.TestCase):
         report = self.root / '.lake/build/stratalint/scoped.json'
         report.parent.mkdir(parents=True)
         phase = producer.Entry.phase
-        def discover(entry, roots):
+        def discover(entry, roots, *, inputs):
+            self.assertIsNotNone(inputs)
             entry.phase('scope', [sys.executable, '-c',
                 'import shutil; shutil.rmtree(".lake"); print("scope discovered")'])
             (entry.temporary / 'selected-modules.json').write_bytes(materials.canonical_json(self.scope))
@@ -142,7 +143,8 @@ class ScopedContracts(unittest.TestCase):
             if name == 'report':
                 command = [sys.executable, '-c', 'raise SystemExit(23)']
             return phase(entry, name, command)
-        with patch.object(producer.Entry, 'provision'), \
+        with patch.dict(os.environ, STRATALINT_SCOPED_REPORT_DRIVER='lake'), \
+                patch.object(producer.Entry, 'provision'), \
                 patch.object(producer.Entry, 'discover', discover), \
                 patch.object(producer.Entry, 'phase', fail_report), \
                 patch.object(sys, 'argv', ['scoped.py', 'produce', '--repository', str(self.root),
