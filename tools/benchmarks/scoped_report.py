@@ -130,6 +130,10 @@ def seed(area, scope):
     work = read(output / 'logs/work.json')
     require(sorted(work['extracted_module_names']) == names and not work['compiled_modules'], 'Lake reference was not cold')
     origins = read(public.member(report, '.provenance.json'))['module_origins']
+    expected_origin = public.production_origin(ROOT, STATE / 'producer/bin/reportInspector')
+    for name in names:
+        require(all(origins[name][key] == value for key, value in expected_origin.items()),
+                'reference provenance differs from compiled producer for ' + name)
     typed = sorted(n for n in names if origins[n]['input_projection']['inputs'])
     plain = sorted(set(names) - set(typed))
     require(typed and plain, 'fixed omissions require typed and ordinary modules')
@@ -239,6 +243,15 @@ def tree_rss(pid):
     return count * os.sysconf('SC_PAGE_SIZE')
 
 
+def memory_limit():
+    line = next(line for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemTotal:'))
+    limit = int(line.split()[1]) * 1024
+    group = Path('/sys/fs/cgroup/memory.max')
+    if group.is_file() and (bound := group.read_text().strip()).isdecimal():
+        limit = min(limit, int(bound))
+    return limit
+
+
 def swap_pages():
     return {k:int(v) for k,v in (line.split() for line in Path('/proc/vmstat').read_text().splitlines())
             if k in ('pswpin', 'pswpout')}
@@ -310,7 +323,7 @@ def trial(area, scope, repeat, scenario, driver, workers, evidence):
                       workers=workers, seconds=elapsed, through_consumers_seconds=consumer_seconds,
                       compiler_preparation_seconds=preparation_seconds,
                       preparation_and_request_through_consumers_seconds=preparation_seconds + consumer_seconds,
-                      peak_tree_rss_bytes=peak, rss_sampling_seconds=0.2, swap_pages={k:v-before_swap[k] for k,v in after_swap.items()},
+                      peak_tree_rss_bytes=peak, memory_limit_bytes=memory_limit(), rss_sampling_seconds=0.2, swap_pages={k:v-before_swap[k] for k,v in after_swap.items()},
                       restored=len(hits), download_bytes=restored['bytes'], artifact_id=env['BENCH_ARTIFACT'],
                       extracted=expected, classified=discoveries, compiled_modules=work['compiled_modules'], outputs=checks,
                       consumers=codes, input_scope_hash=CASES[scope][1], pin=read(ROOT/'Meta/tools-release.json'),
@@ -354,8 +367,9 @@ def summarize(evidence, output):
                 median = statistics.median(r['seconds'] for r in sample)
                 candidates.append(dict(driver=driver, workers=workers, median_seconds=median,
                                        peak_tree_rss_bytes=max(r['peak_tree_rss_bytes'] for r in sample),
+                                       memory_within_limit=all(r['peak_tree_rss_bytes'] <= r['memory_limit_bytes'] for r in sample),
                                        swap_free=all(not any(r['swap_pages'].values()) for r in sample)))
-            eligible = [c for c in candidates if c['driver']=='direct' and c['swap_free']]
+            eligible = [c for c in candidates if c['driver']=='direct' and c['memory_within_limit'] and c['swap_free']]
             best = min((c['median_seconds'] for c in eligible), default=float('inf'))
             qualified = [c for c in eligible if c['median_seconds'] <= min(budget, best * 1.05)]
             choice = min(qualified, key=lambda c:c['workers']) if qualified else None
