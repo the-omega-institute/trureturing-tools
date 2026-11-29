@@ -78,7 +78,7 @@ def plan(area, scope):
 
 def clear_report_state():
     # Producer/, Reg/, and the package build directories contain compiled products.
-    for name in ('modules', 'judge-inputs', 'inputs'):
+    for name in ('modules', 'judge-inputs', 'inputs', 'report-candidates'):
         path = STATE / name
         if path.exists():
             shutil.rmtree(path)
@@ -148,6 +148,9 @@ def seed(area, scope):
     for name in names:
         for path in report_paths(name):
             shutil.copy2(BUILD / path, local / path.name)
+    for dirname in ('judge-inputs', 'report-candidates'):
+        if (STATE / dirname).is_dir():
+            shutil.copytree(STATE / dirname, local / dirname)
     for scenario, members in (('remote', names), ('partial', sorted(set(names)-set(omitted)))):
         directory = area / scenario
         directory.mkdir()
@@ -180,7 +183,8 @@ def restore_remote(area, scenario, names, artifact):
                 require(row == index['shards']['scope'], 'unregistered shard request')
                 os.link(stage / 'report.tar.gz', path)
 
-        hits = cache.restore_artifacts(ROOT, modules, targets, index, set(names), DownloadedShard(), BUILD, 'report')
+        hits = cache.restore_artifacts(ROOT, modules, targets, index, set(names), DownloadedShard(), BUILD, 'report',
+                                       report_candidates=os.environ['STRATALINT_SCOPED_REPORT_DRIVER'] == 'direct')
         return sorted(hits), outer.stat().st_size
 
 
@@ -279,6 +283,9 @@ def trial(area, scope, repeat, scenario, driver, workers, evidence):
             for path in report_paths(name):
                 (BUILD / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(area / 'local' / path.name, BUILD / path)
+        for dirname in ('judge-inputs', 'report-candidates'):
+            if (area / 'local' / dirname).is_dir():
+                shutil.copytree(area / 'local' / dirname, STATE / dirname)
     with tempfile.TemporaryDirectory(dir=area) as temporary:
         output = Path(temporary)
         env = dict(os.environ, STRATALINT_SCOPED_REPORT_DRIVER=driver, STRATALINT_NATIVE_REPORT_WORKERS=str(workers),
