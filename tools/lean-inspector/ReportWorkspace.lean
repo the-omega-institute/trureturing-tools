@@ -78,8 +78,8 @@ private def emit (text : String) : IO Unit := do
   out.flush
 
 public unsafe def main (args : List String) : IO Unit := do
-  let [dir] := args | throw <| IO.userError "expected prepared workspace directory"
-  let sysroot ← Lean.getBuildDir
+  let [dir, sysroot] := args | throw <| IO.userError "expected prepared workspace and toolchain directories"
+  let sysroot := FilePath.mk sysroot
   let lean := {sysroot, githash := Lean.githash : LeanInstall}
   let lakeEnv ← (Lake.Env.compute (LakeInstall.ofLean lean) lean none).toIO IO.userError
   Lean.searchPathRef.set lakeEnv.leanSearchPath
@@ -88,7 +88,7 @@ public unsafe def main (args : List String) : IO Unit := do
   let some pkgs ← (preparedPackages dir lakeEnv).toBaseIO
     | throw <| IO.userError "could not read prepared package configuration"
   let sp : Lean.SearchPath := pkgs.toList.reverse.map (·.leanLibDir) ++ lakeEnv.leanPath
-  let src ← Lean.getSrcSearchPath
+  let src : Lean.SearchPath := lakeEnv.leanSrcPath ++ [sysroot / "src/lean/lake", sysroot / "src/lean"]
   let exe := fun name => pkgs.findSome? (fun pkg => (pkg.findLeanExe? name).map (·.file))
   emit (Json.mkObj [("search_path", toJson sp), ("executable", toJson (exe `reportInspector)),
     ("discovery", toJson (exe `inputDiscovery))]).compress

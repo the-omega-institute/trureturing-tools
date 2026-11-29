@@ -22,6 +22,11 @@ lean_exe reportInspector where
   root := `Inspector
   supportInterpreter := true
 
+lean_exe reportWorkspace where
+  root := `ReportWorkspace
+  supportInterpreter := true
+  moreLinkArgs := #["-lLake_shared", "-lleanshared"]
+
 lean_exe inputDiscovery where
   root := `LeanInformationAudit.Contract.InputDiscovery
 

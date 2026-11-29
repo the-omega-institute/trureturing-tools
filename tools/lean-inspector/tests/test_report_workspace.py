@@ -41,10 +41,17 @@ lean_exe reportInspector where
 lean_exe inputDiscovery where
   root := `Discover
 """)
+        inspector = Path(__file__).resolve().parents[1]
+        shutil.copyfile(inspector / 'ReportWorkspace.lean', self.root / 'ReportWorkspace.lean')
+        production = (inspector / 'lakefile.lean').read_text()
+        with (self.root / 'lakefile.lean').open('a') as config:
+            config.write(production[production.index('lean_exe reportWorkspace where'):
+                                    production.index('lean_exe inputDiscovery where')])
+        self.reader = self.root / 'compiled/bin/reportWorkspace'
         self.write('D5.lean', 'module\npublic import Dep\npublic def x := dep\n')
         self.write('Main.lean', 'def main := IO.println "report"\n')
         self.write('Discover.lean', 'def main := IO.println "discover"\n')
-        subprocess.run([self.lake, 'build', 'D5'], cwd=self.root, check=True,
+        subprocess.run([self.lake, 'build', 'D5', 'reportWorkspace'], cwd=self.root, check=True,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         # Point the report runtime's PATH at a trap to catch accidental Lake invocations.
         tripwire = self.write('trap/lake', '#!/bin/sh\ntouch "$REPORT_LAKE_TRAP"\nexit 93\n')
@@ -59,7 +66,7 @@ lean_exe inputDiscovery where
         return path
 
     def open(self):
-        return report_workspace.open_workspace(self.root, environment=self.env, workspace_dir=self.root)
+        return report_workspace.open_workspace(self.root, environment=self.env, workspace_dir=self.root, reader=self.reader)
 
     def test_prepared_layout_and_compiled_headers(self):
         reference = subprocess.check_output([self.lake, 'env', 'printenv', 'LEAN_PATH'],
@@ -98,7 +105,7 @@ lean_exe inputDiscovery where
         self.write('toml/lakefile.toml', 'name = "configured"\n[leanOptions]\npp.unicode.fun = true\n')
         self.write('toml/lake-manifest.json', '{"version":"1.3.0","packages":[]}\n')
         with report_workspace.open_workspace(self.root, environment=self.env,
-                                            workspace_dir=self.root / 'toml') as ws:
+                                            workspace_dir=self.root / 'toml', reader=self.reader) as ws:
             self.assertTrue(ws.olean_for('Init').is_file())
 
     def test_changed_or_absent_configuration_cannot_rebuild(self):

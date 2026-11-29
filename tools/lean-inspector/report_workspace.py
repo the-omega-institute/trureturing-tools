@@ -91,7 +91,7 @@ class PreparedWorkspace:
 
 
 @contextmanager
-def open_workspace(root, *, environment=None, workspace_dir=None):
+def open_workspace(root, *, environment=None, workspace_dir=None, reader=None):
     """Open a read-only resolver for the already prepared Reg inspector package."""
     root = Path(root).resolve()
     directory = Path(workspace_dir or root / 'tools/lean-inspector-reg').resolve()
@@ -100,12 +100,13 @@ def open_workspace(root, *, environment=None, workspace_dir=None):
     if not lean:
         raise ValueError('missing pinned Lean runtime')
     sysroot = Path(subprocess.check_output([lean, '--print-prefix'], cwd=root, env=env, text=True).strip())
-    if sys.platform == 'darwin':
-        library = sysroot / 'lib/lean/libLake_shared.dylib'
-    else:
-        library = sysroot / 'lib/lean/libLake_shared.so'
-    helper = Path(__file__).with_name('ReportWorkspace.lean').resolve()
-    command = [lean, '--load-dynlib=' + str(library), '--run', str(helper), str(directory)]
+    libdir = str(sysroot / 'lib/lean')
+    loader_path = 'DYLD_LIBRARY_PATH' if sys.platform == 'darwin' else 'LD_LIBRARY_PATH'
+    env[loader_path] = os.pathsep.join(filter(None, [libdir, env.get(loader_path)]))
+    helper = Path(reader or root / '.lake/build/lean-inspector/producer/bin/reportWorkspace')
+    if not helper.is_file():
+        raise ValueError(f'missing prebuilt report workspace reader: {helper}; run make lean-report-prepare')
+    command = [str(helper), str(directory), str(sysroot)]
     with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True, encoding='utf-8') as process:
         try:
