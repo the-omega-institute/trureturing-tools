@@ -232,6 +232,13 @@ class ReportTraces:
         self._hash_files([path], [])
         return self.hashes[path][1]
 
+    def export_input(self, name):
+        """The allArtsTrace.mix legacyTransTrace shared by report and judgeInputs facets."""
+        rows = [[name.replace('.', '/') + '.' + suffix, digest]
+                for suffix, digest in zip(PARTS, self.inputs[name].parts.values())]
+        rows.append([name + ' transitive imports (legacy)', self.exports[name].trans['legacy']])
+        return [name + ':importAllArts', rows]
+
     def document(self, name, source, utility_file, format_file, claims, judged, output_hash):
         """Produce a portable Lake .trace. Paths provided for hashing may be private staging paths."""
         if not is_hash(output_hash):
@@ -247,15 +254,7 @@ class ReportTraces:
         inputs = [['<nil>', NIL], ['<nil>', [
             [source.relative_to(self.root).as_posix(), self.file_hash(source)],
             [base + 'inputs/' + name + '.json', self.file_hash(utility_file)]]]]
-        for dependency in roots:
-            part_rows = []
-            for path, digest in self.inputs[dependency].parts.items():
-                # Lake uses an absolute path for its caption; only the hash affects its depHash.
-                # All supported build layouts retain the logical module name as a suffix.
-                suffix = path.name.split('.', 1)[1]
-                part_rows.append([dependency.replace('.', '/') + '.' + suffix, digest])
-            part_rows.append([dependency + ' transitive imports (legacy)', self.exports[dependency].trans['legacy']])
-            inputs.append([dependency + ':importAllArts', part_rows])
+        inputs.extend(self.export_input(dependency) for dependency in roots)
         inputs.append([base + 'report-format', self.file_hash(format_file)])
         return dict(synthetic=False, schemaVersion='2025-09-10', outputs=output_hash + '.zip',
                     log=[], inputs=inputs, depHash=input_hash(inputs))

@@ -7,10 +7,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import report_trace
-from report_workspace import open_workspace
+from projection_cache import prepare_projections
+import report_workspace
 
 
 class ReportTracesTest(unittest.TestCase):
@@ -50,6 +52,13 @@ script exports args do
             source = self.root / (name.replace('.', '/') + '.lean')
             source.parent.mkdir(exist_ok=True)
             source.write_text(text)
+        inspector = Path(report_workspace.__file__).parent
+        shutil.copyfile(inspector / 'ReportWorkspace.lean', self.root / 'ReportWorkspace.lean')
+        production = (inspector / 'lakefile.lean').read_text()
+        with (self.root / 'lakefile.lean').open('a') as config:
+            config.write(production[production.index('lean_exe reportWorkspace where'):
+                                    production.index('lean_exe inputDiscovery where')])
+        subprocess.run([self.lake, 'build', 'reportWorkspace'], cwd=self.root, check=True, stdout=subprocess.PIPE)
         self.names = list(paths)
         self.utility = self.root / 'utility.json'
         self.utility.write_text('{"claims":[]}\n')
@@ -65,7 +74,8 @@ script exports args do
         return dict(json.loads(result))
 
     def workspace(self):
-        return open_workspace(self.root, workspace_dir=self.root)
+        return report_workspace.open_workspace(self.root, workspace_dir=self.root,
+                                               reader=self.root / '.lake/build/bin/reportWorkspace')
 
     def test_legacy_and_modern_exports_and_report_inputs(self):
         with self.workspace() as ws:
@@ -102,6 +112,39 @@ script exports args do
 
     def source(self):
         return self.root / 'P/Leaf.lean'
+
+    def test_projection_receipts_bind_classifier_compiler_and_output(self):
+        runner = self.root / 'classify'
+        runner.write_text("""#!/usr/bin/env python3
+import json, pathlib, sys
+assert sys.argv[1] == '--batch'
+for name, _, destination in json.loads(pathlib.Path(sys.argv[2]).read_bytes()):
+    record = dict(type='LeanInformationAudit.Contract.Registration', owner=name, name='field')
+    pathlib.Path(destination).write_text(json.dumps(dict(module=name,
+        schema='stratalint-judge-input-projection-v1', inputs=[record] if name == 'P.Consumer' else [])))
+""")
+        runner.chmod(0o755)
+        with self.workspace() as ws:
+            ws.discovery = runner
+            traces = report_trace.ReportTraces(self.root, ws)
+            names = ['P.Leaf', 'P.Consumer']
+            modules = [SimpleNamespace(name=n, judged=False) for n in names]
+            traces.prepare(names)
+            def run():
+                with tempfile.TemporaryDirectory(dir=self.root) as scratch:
+                    return prepare_projections(self.root, ws, modules, traces, Path(scratch), os.environ)
+            self.assertEqual(run(), names)
+            self.assertEqual([m.judged for m in modules], [False, True])
+            self.assertEqual(run(), [])
+            live = self.root / '.lake/build/lean-inspector/judge-inputs/P.Consumer.json'
+            projection = json.loads(live.read_bytes())
+            live.write_text(json.dumps(dict(projection, inputs=[])))
+            self.assertEqual(run(), ['P.Consumer'])
+            self.assertTrue(modules[1].judged)
+            with runner.open('a') as source:
+                source.write('\n# rebuilt\n')
+            self.assertEqual(run(), names)
+            self.assertEqual(run(), [])
 
     def test_synthetic_compiler_source_and_output_verification(self):
         with self.workspace() as ws:
