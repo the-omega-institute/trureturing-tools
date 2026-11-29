@@ -127,7 +127,6 @@ class LakeSeedRestore(unittest.TestCase):
         (self.root / self.module.source).write_text('def a := 1\n')
         (self.root / 'lean-toolchain').write_text('leanprover/lean4:v4.35.0\n')
         self.enterContext(patch.object(cache.inventory, 'workspace_modules', return_value=self.modules))
-        self.enterContext(patch.object(cache.compiler, 'scoped_imports', return_value={self.name: set()}))
         self.enterContext(patch('lean_cache.binary_platform', return_value=('linux', 'arm64')))
         self.enterContext(patch.dict(cache.os.environ, {name: '' for name in
                                                         ('LEAN_PATH', 'LEAN_SRC_PATH', 'LEAN_SYSROOT',
@@ -158,7 +157,7 @@ class LakeSeedRestore(unittest.TestCase):
         from lean_module_remote import COMPILER_PLAN
         index = self.release_before_pin_update()
         _, current = cache.checkout_targets(self.root)
-        self.assertNotEqual(index['targets'][self.name]['key'], current[self.name]['key'])
+        self.assertEqual(index['targets'][self.name]['key'], current[self.name]['key'])
         (self.root / self.module.source).write_text('def a := 2\n')
         with patch.object(cache, 'restore_shard', return_value={self.name}) as shard:
             stats = cache.restore_published(self.root, index, [self.name], self.remote, self.root / 'build')
@@ -175,6 +174,7 @@ class LakeSeedRestore(unittest.TestCase):
 
     def test_seed_requires_the_published_plan_and_matching_environment(self):
         index = self.release_before_pin_update()
+        (self.root / self.module.source).write_text('def changed := 2\n')
         saved = self.remote.publication_layout.return_value
         toolchain, partitions, override = saved['compiler_dag']['environment']
         mismatches = ([toolchain + '-different', partitions, override], [toolchain, [self.mathlib + '/linux-x64'], override],
@@ -450,6 +450,52 @@ class ModuleReleases(unittest.TestCase):
     def compile(self, _, modules, names):
         self.compiled.append(names)
         self.lake('build', *['+' + n + ':leanArts' for n in names])
+
+    def test_keys_follow_reachable_package_inputs(self):
+        manifest = self.root / 'lake-manifest.json'
+        config = self.cfg.read_text()
+        self.modules['D5.D'] = Module('trureturing', Path('D5/D.lean'), Path('.'))
+        (self.root / 'D5/D.lean').write_text('import D5.B\n')
+        (self.root / 'D5/B.lean').write_text('module\npublic import Fixture.External\n')
+        before = json.loads(manifest.read_text())
+        def keys(rev, *, pretty=False, extra=''):
+            packages = [{'name': 'fixture', 'type': 'git', 'url': 'https://example.com/fixture',
+                         'rev': rev}, {'name': 'other', 'type': 'git', 'rev': 'e' * 40}]
+            manifest.write_text(json.dumps(dict(before, packages=packages[::-1] if pretty else packages),
+                                           indent=2 if pretty else None))
+            self.cfg.write_text(config + f'\n[[require]]\nname="fixture"\ngit="https://example.com/fixture"\nrev="{rev}"\n' + extra)
+            return {n: target['key'] for n, target in cache.checkout_targets(self.root)[1].items()}
+        old = keys('c' * 40)
+        self.assertEqual(old, keys('c' * 40, pretty=True))
+        new = keys('d' * 40)
+        self.assertEqual({n for n in old if old[n] != new[n]}, {'D5.B', 'D5.D'})
+        changed_config = keys('d' * 40, extra='\n[leanOptions]\nautoImplicit=false\n')
+        self.assertNotEqual(new['D5.A'], changed_config['D5.A'])
+
+    def test_mathlib_and_omega_imports_use_the_resolved_release(self):
+        url = 'https://github.com/the-omega-institute/omegamath'
+        (self.root / 'Meta').mkdir()
+        (self.root / 'src/D5Checks').mkdir(parents=True)
+        (self.root / 'src/D5Checks/host_lake.py').touch()
+        (self.root / 'D5/A.lean').write_text('import Batteries.Tactic.OpenPrivate\n')
+        (self.root / 'D5/B.lean').write_text('import OmegaMath.Algebra\n')
+        config = self.cfg.read_text()
+        manifest = self.root / 'lake-manifest.json'
+        def keys(omega, upstream, *, plugin=False):
+            (self.root / 'Meta/omegamath-release.json').write_text(json.dumps(
+                {'repository': 'the-omega-institute/omegamath', 'source': omega}))
+            manifest.write_text(json.dumps({'packages': [
+                {'name': 'omegamath', 'type': 'git', 'url': url, 'rev': omega},
+                {'name': 'batteries', 'type': 'git', 'rev': upstream}]}))
+            library = config.replace('name = "D5"', 'name = "D5"\nplugins = ["@native/reader"]') if plugin else config
+            self.cfg.write_text(library + f'\n[[require]]\nname="omegamath"\ngit="{url}"\nrev="{omega}"\n')
+            return {n: t['key'] for n, t in cache.checkout_targets(self.root)[1].items()}
+        initial = keys('a' * 40, 'b' * 40)
+        changed = keys('c' * 40, 'b' * 40)
+        self.assertEqual({n for n in changed if initial[n] != changed[n]}, {'D5.B'})
+        self.assertNotEqual(changed['D5.C'], keys('c' * 40, 'd' * 40)['D5.C'])
+        self.assertNotEqual(keys('a' * 40, 'b' * 40, plugin=True)['D5.A'],
+                            keys('c' * 40, 'b' * 40, plugin=True)['D5.A'])
 
     def plan(self, base=None, capacity=cache.DEFAULT_CAPACITY):
         _, targets = cache.checkout_targets(self.root)
