@@ -152,13 +152,13 @@ def extract(root, workspace, modules, scope, scratch, environment):
                 proc.stdin.close()
 
 
-def produce_modules(root, scope, utilities, workspace, snapshot):
+def produce_modules(root, scope, utilities, workspace, snapshot, *, environment):
     root = Path(root)
     modules = module_inputs(root, scope, utilities)
     base = native.state(root)
     fmt = base / 'report-format'
     native.write_if_changed(fmt, (public.selection.REPORT_FORMAT + '\n').encode('ascii'))
-    environment = dict(os.environ, LEAN_PATH=os.pathsep.join(map(str, workspace.search_path)))
+    environment = dict(environment, LEAN_PATH=os.pathsep.join(map(str, workspace.search_path)))
     traces = ReportTraces(root, workspace, environment=environment)
     traces.prepare([name for m in modules for name in [m.name, *m.claims]],
                    files=[fmt, *(m.source for m in modules), *(m.utility for m in modules)])

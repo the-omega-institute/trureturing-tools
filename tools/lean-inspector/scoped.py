@@ -8,6 +8,7 @@ they are never a whole-report cache or an alternative compilation authority.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -193,10 +194,30 @@ def validate_bundle(report, repository, scope, *, utilities=(), expected=None):
         raise ValueError('incomplete scoped report membership')
 
 
+@contextmanager
+def local_phase_output(stdout, stderr):
+    # Native children inherit these descriptors as well as Python's own prints.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    out, err = os.dup(1), os.dup(2)
+    try:
+        os.dup2(stdout.fileno(), 1)
+        os.dup2(stderr.fileno(), 2)
+        yield
+    finally:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.dup2(out, 1)
+        os.dup2(err, 2)
+        os.close(out)
+        os.close(err)
+
+
 class Entry:
     def __init__(self, repository, temporary, logs, *, driver=None):
         self.root = Path(repository).resolve()
         self.temporary, self.logs = Path(temporary), Path(logs)
+        self.workspace = None
         self.environment = dict(os.environ, FULL_BUILD='0')
         self.driver = driver or self.environment.get('STRATALINT_SCOPED_REPORT_DRIVER', 'lake')
         if self.driver not in ('lake', 'direct'):
@@ -208,8 +229,17 @@ class Entry:
         out, err = self.logs / (name + '.stdout.log'), self.logs / (name + '.stderr.log')
         print('LEAN_INSPECTOR_PHASE phase=' + name + ' status=started', file=sys.stderr, flush=True)
         with out.open('wb') as stdout, err.open('wb') as stderr:
-            result = subprocess.run(command, cwd=self.root,
-                env=environment or self.environment, stdout=stdout, stderr=stderr)
+            if callable(command):
+                with local_phase_output(stdout, stderr):
+                    try:
+                        command()
+                    except BaseException:
+                        (self.logs / (name + '.exit.log')).write_text('1\n')
+                        raise
+                result = subprocess.CompletedProcess(name, 0)
+            else:
+                result = subprocess.run(command, cwd=self.root,
+                    env=environment or self.environment, stdout=stdout, stderr=stderr)
         (self.logs / (name + '.exit.log')).write_text(str(result.returncode) + '\n')
         if result.returncode:
             sys.stderr.write(out.read_text(errors='replace') + err.read_text(errors='replace'))
@@ -241,13 +271,8 @@ class Entry:
         return ['/bin/bash', str(self.root / 'tools/scripts/worktree/lean-cache-run.sh'), '--prebuilt',
                 *self.lake_workspace(*arguments)]
 
-    def direct(self, action, request, output):
-        return ['dotnet', self.producer, 'with-cache-reader', '--prebuilt', '--',
-                sys.executable, '-B', str(Path(__file__).with_name('direct_report.py')),
-                action, str(self.root), str(request), str(output)]
-
-    def discover(self, roots, *, writer_owned=False):
-        inputs = public.selection.Selection(self.root)
+    def discover(self, roots, *, writer_owned=False, inputs=None):
+        inputs = inputs or public.selection.Selection(self.root)
         inputs.validate('lean-report')
         if not set(roots) <= inputs.modules().keys():
             raise ValueError('scoped roots must be registered report modules')
@@ -273,12 +298,17 @@ class Entry:
             if any(not MODULE.fullmatch(name) for name in entry['inputModules']):
                 raise ValueError('invalid utility input module')
         request, output = self.temporary / 'scope-request.json', self.temporary / 'selected-modules.json'
-        request.write_bytes(materials.canonical_json(dict(roots=roots, modules=sorted(inputs.modules()),
-            utilities=utilities, utility_inputs=utility_inputs)))
-        workspace = self.lake_workspace if writer_owned else self.guarded
-        if self.driver == 'direct':
-            self.phase('scope', self.direct('scope', request, output))
+        data = dict(roots=roots, modules=sorted(inputs.modules()), utilities=utilities, utility_inputs=utility_inputs)
+        if self.workspace is not None:
+            from compiled_scope import discover_scope
+            def read_scope():
+                rows = discover_scope(self.root, data, read_imports=self.workspace.read_imports,
+                                      module_sources=self.workspace.module_sources)
+                output.write_bytes(materials.canonical_json(rows))
+            self.phase('scope', read_scope)
         else:
+            request.write_bytes(materials.canonical_json(data))
+            workspace = self.lake_workspace if writer_owned else self.guarded
             self.phase('scope', workspace('script', 'run', 'leanInspector/reportScope', str(request), str(output)))
         scope = public.read_json(output.read_bytes())
         check_scope(self.root, scope, roots)
@@ -311,12 +341,13 @@ def produce(entry, output, scope, utilities):
     entry.environment.update(STRATALINT_INSPECTOR_MODULE_WORK=str(entry.logs / 'module-work.jsonl'),
         STRATALINT_INSPECTOR_ACTIVITY=str(entry.logs / 'native-work.jsonl'),
         STRATALINT_INSPECTOR_PHASES=str(entry.logs / 'native-phases.jsonl'))
-    if entry.driver == 'direct':
-        request = entry.temporary / 'module-request.json'
-        result = entry.temporary / 'module-paths.json'
-        request.write_bytes(materials.canonical_json(dict(scope=scope, utilities=utilities)))
-        entry.phase('report', entry.direct('modules', request, result))
-        artifacts = public.read_json(result.read_bytes())
+    if entry.workspace is not None:
+        from independent import produce_modules
+        def read_modules():
+            return produce_modules(entry.root, scope, utilities, entry.workspace, entry.temporary / 'archives',
+                                   environment=entry.environment)
+        artifacts = []
+        entry.phase('report', lambda: artifacts.extend(read_modules()))
     else:
         entry.phase('report', entry.guarded('build', ':moduleReports'))
         artifacts = [str(native.state(entry.root) / 'modules' / (row['module'] + '.zip'))
@@ -372,22 +403,34 @@ def main():
         startup_logs.mkdir()
         entry = Entry(root, temporary, startup_logs)
         entry.provision()
-        # Keep scope discovery logs separate from publication and verification.
-        scope, utilities = entry.discover(roots)
-        if args.command == 'targets':
-            print(' '.join(preparation_targets(scope)))
-        elif args.command == 'verify':
-            validate_bundle(output, root, scope, utilities=utilities)
-            print('SCOPED_LEAN_REPORT_VERIFIED path=' + str(output))
+        if entry.driver == 'direct':
+            request = temporary / 'request.json'
+            request.write_bytes(materials.canonical_json(dict(command=args.command, roots=roots,
+                output=str(output) if output else None, log_dir=str(args.log_dir) if args.log_dir else None)))
+            subprocess.run(['dotnet', entry.producer, 'with-cache-reader', '--prebuilt', '--',
+                            sys.executable, '-B', str(Path(__file__).with_name('direct_report.py')),
+                            str(root), str(request)], cwd=root, env=entry.environment, check=True)
         else:
-            logs = args.log_dir or Path(str(output) + '.logs')
-            if not logs.is_absolute():
-                logs = root / logs
-            logs.mkdir(parents=True, exist_ok=True)
-            for path in startup_logs.iterdir():
-                shutil.copyfile(path, logs / path.name)
-            entry.logs = logs
-            produce(entry, output, scope, utilities)
+            run_entry(entry, args.command, roots, output, args.log_dir, inputs)
+
+
+def run_entry(entry, command, roots, output, log_dir, inputs=None):
+    # Keep scope discovery logs separate from publication and verification.
+    scope, utilities = entry.discover(roots, inputs=inputs)
+    if command == 'targets':
+        print(' '.join(preparation_targets(scope)))
+    elif command == 'verify':
+        validate_bundle(output, entry.root, scope, utilities=utilities)
+        print('SCOPED_LEAN_REPORT_VERIFIED path=' + str(output))
+    else:
+        logs = log_dir or Path(str(output) + '.logs')
+        if not logs.is_absolute():
+            logs = entry.root / logs
+        logs.mkdir(parents=True, exist_ok=True)
+        for path in entry.logs.iterdir():
+            shutil.copyfile(path, logs / path.name)
+        entry.logs = logs
+        produce(entry, output, scope, utilities)
 
 
 if __name__ == '__main__':
