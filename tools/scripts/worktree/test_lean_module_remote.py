@@ -443,6 +443,74 @@ class VersionedShards(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 remote.compiler_cache('get', *args)
 
+    def test_stalled_compiler_get_retries_with_clean_files_and_remaining_deadline(self):
+        remote = transport.Remote(self.root)
+        target = self.root / 'compiler.tar.gz'
+        target.write_bytes(b'previous')
+        content = b'verified unit'
+        row = dict(bytes=len(content), sha256=hashlib.sha256(content).hexdigest())
+        previous = []
+
+        def download(cmd, *, cwd, timeout, env):
+            output, scratch = Path(cmd[-1]), Path(env['RUNNER_TEMP'])
+            self.assertEqual((scratch/'lean-actions-sdk').resolve(), (self.root/'lean-actions-sdk').resolve())
+            if not previous:
+                output.write_bytes(b'partial')
+                (scratch/'partial.tar').write_bytes(b'partial')
+                previous.extend([output, scratch])
+                self.assertEqual(timeout, 100)
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            self.assertTrue(all(not path.exists() for path in previous))
+            self.assertEqual(target.read_bytes(), b'previous')
+            self.assertEqual(timeout, 20)
+            output.write_bytes(content)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with patch.dict(transport.os.environ, RUNNER_TEMP=str(self.root)), \
+                patch.object(transport.subprocess, 'run', side_effect=download) as run, \
+                patch.object(transport.host, 'remaining', side_effect=[100, 20, 20, 10, 10, 10]):
+            remote.get_compiler_cache('unit', 'a'*64, row, target)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(target.read_bytes(), content)
+        self.assertEqual(set(p.name for p in self.root.iterdir() if p.name.startswith('tmp')), set())
+
+    def test_compiler_get_timeout_miss_and_corruption_have_distinct_outcomes(self):
+        target = self.root / 'compiler.tar.gz'
+        target.write_bytes(b'previous')
+        row = dict(bytes=4, sha256=hashlib.sha256(b'good').hexdigest())
+        def bad_bytes(_op, _kind, _key, _sha, _size, output):
+            output.write_bytes(b'evil')
+            return True
+        cases = [(False, transport.CompilerCacheMiss, 1),
+                 (bad_bytes, ValueError, 1),
+                 (subprocess.CalledProcessError(1, 'node'), subprocess.CalledProcessError, 1),
+                 (subprocess.TimeoutExpired('node', 2), subprocess.TimeoutExpired, 2)]
+        remote = transport.Remote(self.root)
+        for answer, error, calls in cases:
+            with self.subTest(error=error), patch.object(remote, 'compiler_cache') as request:
+                if answer is False:
+                    request.return_value = False
+                else:
+                    request.side_effect = answer
+                with self.assertRaises(error):
+                    remote.get_compiler_cache('unit', 'a'*64, row, target)
+                self.assertEqual(request.call_count, calls)
+                self.assertEqual(target.read_bytes(), b'previous')
+        with patch.object(remote, 'compiler_cache', side_effect=subprocess.TimeoutExpired('node', 2)) as request, \
+                patch.object(transport.host, 'remaining', side_effect=TimeoutError('deadline exhausted')), \
+                self.assertRaisesRegex(TimeoutError, 'deadline exhausted'):
+            remote.get_compiler_cache('unit', 'a'*64, row, target)
+        request.assert_called_once()
+
+    def test_compiler_write_and_inventory_timeouts_are_not_replayed(self):
+        remote = transport.Remote(self.root)
+        for operation, args in [('put', ('unit', 'a'*64, 'b'*64, '747387', self.root/'unit.gz')),
+                                ('list', ('catalog', self.root/'entries.json'))]:
+            with self.subTest(operation=operation), patch.object(transport.subprocess, 'run',
+                    side_effect=subprocess.TimeoutExpired('node', 2)) as run, self.assertRaises(subprocess.TimeoutExpired):
+                remote.compiler_cache(operation, *args)
+            run.assert_called_once()
+
     def test_compiler_inventory_can_wait_for_rate_limit_reset_within_the_operation_deadline(self):
         remote = transport.Remote(self.root)
         with patch.object(transport.host, 'remaining', return_value=720), \
