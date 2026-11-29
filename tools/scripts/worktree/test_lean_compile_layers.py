@@ -30,7 +30,7 @@ class CompilePartitions(unittest.TestCase):
         graph = {f"A{i}": {"Shared"} for i in range(1025)}
         graph.update({"Shared": {"Base"}, "Base": set(), "Unused": set()})
         observed = []
-        def read(root, modules, *, sources):
+        def read(root, modules, *, sources, external=None):
             observed.extend(sources)
             self.assertLessEqual(len(sources), 512)
             return {name: graph[name] for name in sources}

@@ -57,7 +57,7 @@ def package_inputs(root):
     return environment, configs
 
 
-def module_config(config, name):
+def module_settings(config, name):
     # A different project's library root or executable test driver does not change
     # Lake's compiler arguments for this library. Keep unknown package/target options.
     settings = {key: value for key, value in config.items()
@@ -73,7 +73,11 @@ def module_config(config, name):
     settings["lean_lib"] = [{key: value for key, value in lib.items() if key not in {"roots", "globs"}}
                             for lib in config.get("lean_lib", []) if owns(lib)]
     settings["lean_exe"] = [exe for exe in config.get("lean_exe", []) if exe.get("root", exe["name"]) == name]
-    return digest(settings)
+    return settings
+
+
+def module_config(config, name):
+    return digest(module_settings(config, name))
 
 
 def module_targets(root, modules=None, graph=None):

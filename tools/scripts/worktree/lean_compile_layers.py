@@ -38,7 +38,7 @@ def terminal(nodes, graph):
     return nodes.difference(dep for name in nodes for dep in graph[name])
 
 
-def scoped_imports(root, modules, targets):
+def scoped_imports(root, modules, targets, *, external=None):
     pending = set(targets)
     unknown = pending - modules.keys()
     if unknown:
@@ -47,7 +47,7 @@ def scoped_imports(root, modules, targets):
     while pending:
         discovered = set()
         for batch in batched(sorted(pending), 512):
-            imported = project_imports(root, modules, sources=batch)
+            imported = project_imports(root, modules, sources=batch, external=external)
             graph.update(imported)
             for deps in imported.values():
                 discovered.update(deps)
