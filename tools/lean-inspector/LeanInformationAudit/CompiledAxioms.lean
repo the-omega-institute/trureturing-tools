@@ -35,7 +35,8 @@ and every finalized external successor's closure. -/
 private partial def strongConnect (find : Name → Option ConstantInfo)
     (dependencies : ConstantInfo → IO (Array Name))
     (seed : ConstantInfo → IO (Option Name))
-    (state : IO.Ref AxiomClosureState) (constant : Name) : IO Unit := do
+    (state : IO.Ref AxiomClosureState) (constant : Name)
+    (shared : Option (Name → IO (Option (Array Name)))) : IO Unit := do
   let some info := find constant
     | throw <| IO.userError s!"raw.incomplete_closure:{constant}"
   let edges ← dependencies info
@@ -49,7 +50,11 @@ private partial def strongConnect (find : Name → Option ConstantInfo)
     let s ← state.get
     if s.closure.contains dependency then continue
     if !(s.index.contains dependency) then
-      strongConnect find dependencies seed state dependency
+      if let some lookup := shared then
+        if let some result ← lookup dependency then
+          state.modify fun s => { s with closure := s.closure.insert dependency result }
+          continue
+      strongConnect find dependencies seed state dependency shared
       let s ← state.get
       let lowDependency := (s.low.find? dependency).getD 0
       if lowDependency < (s.low.find? constant).getD 0 then
@@ -84,22 +89,37 @@ private partial def strongConnect (find : Name → Option ConstantInfo)
       onStack := members.foldl (init := s.onStack) (fun set member => set.erase member.1)
       stack := remaining }
 
+private def collectClosureUsing (find : Name → Option ConstantInfo)
+    (dependencies : ConstantInfo → IO (Array Name)) (seed : ConstantInfo → IO (Option Name))
+    (state : IO.Ref AxiomClosureState) (constant : Name)
+    (shared : Option (Name → IO (Option (Array Name)))) : IO (Array Name) := do
+  if let some cached := (← state.get).closure.find? constant then
+    return cached
+  if let some lookup := shared then
+    if let some result ← lookup constant then return result
+  strongConnect find dependencies seed state constant shared
+  return ((← state.get).closure.find? constant).getD #[]
+
 /-- Combine per-constant facts across the dependency graph, including cycles. Each
 interpretation of the graph uses its own cache. -/
 def collectClosure (find : Name → Option ConstantInfo)
     (dependencies : ConstantInfo → IO (Array Name)) (seed : ConstantInfo → IO (Option Name))
-    (state : IO.Ref AxiomClosureState) (constant : Name) : IO (Array Name) := do
-  if let some cached := (← state.get).closure.find? constant then
-    return cached
-  strongConnect find dependencies seed state constant
-  return ((← state.get).closure.find? constant).getD #[]
+    (state : IO.Ref AxiomClosureState) (constant : Name) : IO (Array Name) :=
+  collectClosureUsing find dependencies seed state constant none
+
+/-- Reuse finalized axiom closures of an unchanged, transitively closed subgraph.
+The caller must ensure all reachable constants have the same resolution in `find`. -/
+def collectAxiomsUsing (dependencies : ConstantInfo → IO (Array Name))
+    (find : Name → Option ConstantInfo) (state : IO.Ref AxiomClosureState) (constant : Name)
+    (shared : Option (Name → IO (Option (Array Name)))) : IO (Array Name) :=
+  collectClosureUsing find dependencies
+    (fun info => pure (if info matches .axiomInfo _ then some info.name else none)) state constant shared
 
 /-- Transitive axiom closure with the direct dependency reader of this report. -/
 def collectAxiomsWith (dependencies : ConstantInfo → IO (Array Name))
     (find : Name → Option ConstantInfo) (state : IO.Ref AxiomClosureState) (constant : Name) :
     IO (Array Name) :=
-  collectClosure find dependencies
-    (fun info => pure (if info matches .axiomInfo _ then some info.name else none)) state constant
+  collectAxiomsUsing dependencies find state constant none
 
 /-- Transitive axiom closure using the report's dependency relation. -/
 def collectAxiomsShared (find : Name → Option ConstantInfo)
