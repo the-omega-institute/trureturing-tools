@@ -229,8 +229,12 @@ class LakeSeedRestore(unittest.TestCase):
             exact: dict(key='new', shard='D5'), self.name: dict(key='old', shard='D5')},
             shards={'D5': {'artifact_kind': 'report', 'members': [self.name, exact]}})
 
-        with patch.object(cache, 'checkout_targets', return_value=(modules, current)), \
-             patch.object(cache, 'restore_shard', side_effect=lambda archive, row, members, *args, **kw: set(members)) as shard:
+        def installed_members(archive, row, members, *args, **kwargs):
+            return set(members) - set(kwargs.get('report_candidates', ()))
+
+        with patch.dict(os.environ, STRATALINT_SCOPED_REPORT_DRIVER='direct'), \
+             patch.object(cache, 'checkout_targets', return_value=(modules, current)), \
+             patch.object(cache, 'restore_shard', side_effect=installed_members) as shard:
             for report_key, expected in [('old', [exact]), ('new', [self.name, exact])]:
                 shard.reset_mock()
                 reports['targets'][self.name]['key'] = report_key
@@ -240,7 +244,9 @@ class LakeSeedRestore(unittest.TestCase):
                                              compiler_restored=1, reports_requested=2, reports_restored=len(expected)))
                 self.assertEqual(shard.call_args_list[0].args[2], [self.name, exact])
                 self.assertEqual(shard.call_args_list[0].kwargs['lake_seeds'], {self.name})
-                self.assertEqual(shard.call_args_list[1].args[2], expected)
+                self.assertEqual(shard.call_args_list[1].args[2], [self.name, exact])
+                staged = shard.call_args_list[1].kwargs.get('report_candidates', set())
+                self.assertEqual(staged, {self.name} if report_key == 'old' else set())
 
     def test_cli_only_passes_the_opt_in_for_scoped_published_compiler_reads(self):
         import lean_module_remote
