@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using StrataLint.Scribe;
 
 namespace StrataLint.Cli;
@@ -8,7 +7,7 @@ internal static class ScribePackInput
     internal static bool IsDigest(string? value) =>
         value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
-    internal static ImmutableArray<DocumentDefinition> ReadDefinitions(string path, string expectedDigest)
+    internal static ScribeResourcePack Open(string path, string expectedDigest)
     {
         try
         {
@@ -19,7 +18,7 @@ internal static class ScribePackInput
                     $"scribe pack digest mismatch: expected {expectedDigest}, actual {pack.Manifest.TotalSha256}");
             }
 
-            return pack.ReadAll().ToImmutableArray();
+            return pack;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
             or FormatException or ArgumentException or InvalidOperationException)

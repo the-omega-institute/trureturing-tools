@@ -84,7 +84,7 @@ public sealed class DocumentHeader
         IEnumerable<Anchor> anchors,
         Digest digest) => Create(gid, generality, BlueprintMirror(gid), mirrorEvidence, anchors, digest);
 
-    private static GidRef BlueprintMirror(GidRef gid)
+    internal static GidRef BlueprintMirror(GidRef gid)
     {
         ArgumentNullException.ThrowIfNull(gid);
         if (!gid.IsFormalModule)

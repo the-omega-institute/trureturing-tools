@@ -149,13 +149,27 @@ public sealed class ScribeResourceScriptPackTests
         Definition(root.Path, "New");
         Build("first", "Alpha", "Beta", "New");
         Assert.Contains("reused=1 built=2", File.ReadAllText(receipt));
+        var cachedPack = Path.Combine(cache, "pack.zip");
+        var before = File.GetLastWriteTimeUtc(cachedPack).AddHours(-1);
+        File.SetLastWriteTimeUtc(cachedPack, before);
+        before = File.GetLastWriteTimeUtc(cachedPack);
         Build("first", "Alpha", "Beta", "New");
+        Assert.Equal(before, File.GetLastWriteTimeUtc(cachedPack));
         Assert.Contains("reused=3 built=0", File.ReadAllText(receipt));
         Build("new-fixtures", "Alpha", "Beta", "New");
         Assert.Contains("reused=0 built=3", File.ReadAllText(receipt));
         File.WriteAllText(Path.Combine(cache, "pack.zip"), "interrupted cache");
         Build("new-fixtures", "Alpha", "Beta", "New");
         Assert.Contains("reused=0 built=3", File.ReadAllText(receipt));
+        var metadata = Path.Combine(cache, "inputs.json");
+        File.WriteAllText(metadata, File.ReadAllText(metadata).Replace("Alpha.scribe.cs", "Renamed.scribe.cs", StringComparison.Ordinal));
+        File.Delete(root.Resolve(PathFor("Alpha")));
+        Definition(root.Path, "Renamed");
+        Build("new-fixtures", "Renamed", "Beta", "New");
+        Assert.Contains("reused=0 built=3", File.ReadAllText(receipt));
+        File.Delete(root.Resolve(PathFor("Renamed")));
+        Build("new-fixtures", "Beta", "New");
+        Assert.Contains("reused=2 built=0", File.ReadAllText(receipt));
     }
 
     private static ScribeResourcePackManifest Pack(string root, string output)

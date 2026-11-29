@@ -115,6 +115,9 @@ public static class TruthGraphModelBuilder
     };
 }
 
+internal sealed record GraphDocumentInput(string RepoPath, string Gid, string Receipt,
+    ImmutableArray<DocumentEdge> Edges, ImmutableArray<DescribeGraphNode> Describes);
+
 /// Builds <see cref="DocumentGraphExportProjection"/> from Scribe/Engine document graph
 /// material. The projection record lives in Trureturing.Truth; this assembly step depends on the
 /// document AST and declaration catalog and therefore stays in Scribe.
@@ -133,101 +136,109 @@ public static class DocumentGraphExportProjectionExtensions
             ArgumentNullException.ThrowIfNull(graph);
             ArgumentNullException.ThrowIfNull(catalog);
             ArgumentNullException.ThrowIfNull(formalTruthRepoPaths);
-            unresolvedReferences = 0;
-            var material = documents.ToImmutableArray();
-            var byGid = material.ToDictionary(
-                static item => item.Document.Header.Gid.Value,
-                StringComparer.Ordinal);
-            if (material.Select(static item => item.RepoPath).Distinct(StringComparer.Ordinal).Count() != material.Length)
-            {
-                throw new InvalidOperationException("Document graph export contains duplicate repository paths.");
-            }
-            if (material.Any(static item => item.Receipt is not ("receipt-free" or "receipt-bound")))
-            {
-                throw new InvalidOperationException("Document graph export contains an unsupported receipt category.");
-            }
+            var inputs = documents.Select(source => new GraphDocumentInput(source.RepoPath,
+                source.Document.Header.Gid.Value, source.Receipt, graph.For(source.Document),
+                [.. EnumerateDescribes(source.Document.Content).Select(describe => ProjectDescribe(source.RepoPath,
+                    source.Document.Header.Gid.Value, describe.Id.Value, describe.KindSource,
+                    describe.Statement is DescribeStatement.LeanDeclaration lean ? lean.Value.Value : null,
+                    describe.FormulaProvenance == StatementFormulaProvenance.LeanDerived, catalog))]));
+            return Join(inputs.ToImmutableArray(), catalog, formalTruthRepoPaths, out unresolvedReferences);
+        }
+    }
 
-            var nodes = material
-                .OrderBy(static item => item.RepoPath, StringComparer.Ordinal)
-                .Select(static item => new DocumentGraphNode(
-                    item.RepoPath,
-                    item.Document.Header.Gid.Value,
-                    item.Receipt))
-                .ToImmutableArray();
-            var dependencies = ImmutableArray.CreateBuilder<DocumentDependencyEdge>();
-            var narratives = ImmutableArray.CreateBuilder<DocumentNarrativeReferenceEdge>();
-            var anchors = ImmutableArray.CreateBuilder<TruthAnchorJoin>();
-            var describeNodes = material.SelectMany(source => EnumerateDescribes(source.Document.Content)
-                    .Select(describe => ProjectDescribe(source, describe, catalog)))
-                .OrderBy(static node => node.RepoPath, StringComparer.Ordinal)
-                .ThenBy(static node => node.DescribeId, StringComparer.Ordinal)
-                .ToImmutableArray();
-            var describes = describeNodes.ToDictionary(node => (node.DocumentGid, node.DescribeId));
-            foreach (var source in material)
+    internal static DocumentGraphExportProjection Join(ImmutableArray<GraphDocumentInput> material,
+        DeclarationCatalog catalog, IReadOnlySet<string> formalTruthRepoPaths, out int unresolvedReferences)
+    {
+        unresolvedReferences = 0;
+        var byGid = material.ToDictionary(static item => item.Gid, StringComparer.Ordinal);
+        if (material.Select(static item => item.RepoPath).Distinct(StringComparer.Ordinal).Count() != material.Length)
+        {
+            throw new InvalidOperationException("Document graph export contains duplicate repository paths.");
+        }
+        if (material.Any(static item => item.Receipt is not ("receipt-free" or "receipt-bound")))
+        {
+            throw new InvalidOperationException("Document graph export contains an unsupported receipt category.");
+        }
+
+        var nodes = material
+            .OrderBy(static item => item.RepoPath, StringComparer.Ordinal)
+            .Select(static item => new DocumentGraphNode(
+                item.RepoPath,
+                item.Gid,
+                item.Receipt))
+            .ToImmutableArray();
+        var dependencies = ImmutableArray.CreateBuilder<DocumentDependencyEdge>();
+        var narratives = ImmutableArray.CreateBuilder<DocumentNarrativeReferenceEdge>();
+        var anchors = ImmutableArray.CreateBuilder<TruthAnchorJoin>();
+        var describeNodes = material.SelectMany(source => source.Describes)
+            .OrderBy(static node => node.RepoPath, StringComparer.Ordinal)
+            .ThenBy(static node => node.DescribeId, StringComparer.Ordinal)
+            .ToImmutableArray();
+        var describes = describeNodes.ToDictionary(node => (node.DocumentGid, node.DescribeId));
+        foreach (var source in material)
+        {
+            foreach (var edge in source.Edges)
             {
-                foreach (var edge in graph.For(source.Document))
+                switch (edge)
                 {
-                    switch (edge)
-                    {
-                        case DocumentEdge.Dependency dependency:
-                            if (byGid.TryGetValue(dependency.Target.Value, out var target))
-                                dependencies.Add(new DocumentDependencyEdge(target.RepoPath, source.RepoPath));
-                            else
-                                unresolvedReferences++;
+                    case DocumentEdge.Dependency dependency:
+                        if (byGid.TryGetValue(dependency.Target.Value, out var target))
+                            dependencies.Add(new DocumentDependencyEdge(target.RepoPath, source.RepoPath));
+                        else
+                            unresolvedReferences++;
+                        break;
+                    case DocumentEdge.NarrativeReference narrative:
+                        var targetGid = narrative.Target switch
+                        {
+                            NarrativeTarget.Document document => document.DocumentGid.Value,
+                            NarrativeTarget.Describe block => block.DocumentGid.Value,
+                            _ => throw new InvalidOperationException("Unknown narrative target."),
+                        };
+                        var fragment = narrative.Target is NarrativeTarget.Describe describe
+                            ? $"#describe/{describe.DescribeId.Value}"
+                            : string.Empty;
+                        if (byGid.TryGetValue(targetGid, out var destination)
+                            && (narrative.Target is not NarrativeTarget.Describe item
+                                || describes.ContainsKey((targetGid, item.DescribeId.Value))))
+                            narratives.Add(new DocumentNarrativeReferenceEdge(source.RepoPath, destination.RepoPath + fragment));
+                        else
+                            unresolvedReferences++;
+                        break;
+                    case DocumentEdge.TruthAnchor anchor:
+                        var formalPath = anchor.Target.Reference.Path.Value;
+                        if (!formalTruthRepoPaths.Contains(formalPath)
+                            || !Resolves(catalog, anchor.Target.Value)
+                            || (anchor.DescribeId is { } id
+                                && (!describes.TryGetValue((source.Gid, id.Value), out var node)
+                                    || node.LeanDeclarationGid != anchor.Target.Value)))
+                        {
+                            unresolvedReferences++;
                             break;
-                        case DocumentEdge.NarrativeReference narrative:
-                            var targetGid = narrative.Target switch
-                            {
-                                NarrativeTarget.Document document => document.DocumentGid.Value,
-                                NarrativeTarget.Describe block => block.DocumentGid.Value,
-                                _ => throw new InvalidOperationException("Unknown narrative target."),
-                            };
-                            var fragment = narrative.Target is NarrativeTarget.Describe describe
-                                ? $"#describe/{describe.DescribeId.Value}"
-                                : string.Empty;
-                            if (byGid.TryGetValue(targetGid, out var destination)
-                                && (narrative.Target is not NarrativeTarget.Describe item
-                                    || describes.ContainsKey((targetGid, item.DescribeId.Value))))
-                                narratives.Add(new DocumentNarrativeReferenceEdge(source.RepoPath, destination.RepoPath + fragment));
-                            else
-                                unresolvedReferences++;
-                            break;
-                        case DocumentEdge.TruthAnchor anchor:
-                            var formalPath = anchor.Target.Reference.Path.Value;
-                            if (!formalTruthRepoPaths.Contains(formalPath)
-                                || !Resolves(catalog, anchor.Target.Value)
-                                || (anchor.DescribeId is { } id
-                                    && (!describes.TryGetValue((source.Document.Header.Gid.Value, id.Value), out var node)
-                                        || node.LeanDeclarationGid != anchor.Target.Value)))
-                            {
-                                unresolvedReferences++;
-                                break;
-                            }
-                            anchors.Add(new TruthAnchorJoin(
-                                source.RepoPath,
-                                source.Document.Header.Gid.Value,
-                                anchor.DescribeId?.Value,
-                                anchor.Target.Value,
-                                formalPath));
-                            break;
-                    }
+                        }
+                        anchors.Add(new TruthAnchorJoin(
+                            source.RepoPath,
+                            source.Gid,
+                            anchor.DescribeId?.Value,
+                            anchor.Target.Value,
+                            formalPath));
+                        break;
                 }
             }
-
-            return new DocumentGraphExportProjection(
-                new DocumentGraphSection(
-                    nodes,
-                    describeNodes,
-                    dependencies.OrderBy(static edge => edge.Dependency, StringComparer.Ordinal)
-                        .ThenBy(static edge => edge.Dependent, StringComparer.Ordinal).ToImmutableArray(),
-                    narratives.OrderBy(static edge => edge.Source, StringComparer.Ordinal)
-                        .ThenBy(static edge => edge.Target, StringComparer.Ordinal).ToImmutableArray()),
-                new TruthGraphJoinsSection(
-                    anchors.OrderBy(static anchor => anchor.DocumentRepoPath, StringComparer.Ordinal)
-                        .ThenBy(static anchor => anchor.DescribeId, StringComparer.Ordinal)
-                        .ThenBy(static anchor => anchor.LeanDeclarationGid, StringComparer.Ordinal)
-                        .ToImmutableArray()));
         }
+
+        return new DocumentGraphExportProjection(
+            new DocumentGraphSection(
+                nodes,
+                describeNodes,
+                dependencies.OrderBy(static edge => edge.Dependency, StringComparer.Ordinal)
+                    .ThenBy(static edge => edge.Dependent, StringComparer.Ordinal).ToImmutableArray(),
+                narratives.OrderBy(static edge => edge.Source, StringComparer.Ordinal)
+                    .ThenBy(static edge => edge.Target, StringComparer.Ordinal).ToImmutableArray()),
+            new TruthGraphJoinsSection(
+                anchors.OrderBy(static anchor => anchor.DocumentRepoPath, StringComparer.Ordinal)
+                    .ThenBy(static anchor => anchor.DescribeId, StringComparer.Ordinal)
+                    .ThenBy(static anchor => anchor.LeanDeclarationGid, StringComparer.Ordinal)
+                    .ToImmutableArray()));
     }
 
     // Only resolved references can form a join in the v1 graph.
@@ -237,16 +248,14 @@ public static class DocumentGraphExportProjectionExtensions
         catch (InvalidOperationException) { return false; }
     }
 
-    private static DescribeGraphNode ProjectDescribe(DocumentGraphDocument source, DocumentBlock.Describe describe,
-        DeclarationCatalog catalog)
+    internal static DescribeGraphNode ProjectDescribe(string repoPath, string gid, string id, DescribeKindSource kindSource,
+        string? declaration, bool leanDerived, DeclarationCatalog catalog)
     {
-        var target = describe.Statement is DescribeStatement.LeanDeclaration lean && Resolves(catalog, lean.Value.Value)
-            ? lean.Value.Value : null;
+        var target = declaration is not null && Resolves(catalog, declaration) ? declaration : null;
         string kind;
-        try { kind = DescribeVocabulary.CanonicalName(catalog.ResolveKind(describe)); }
+        try { kind = DescribeVocabulary.CanonicalName(catalog.ResolveKind(kindSource)); }
         catch (InvalidOperationException) { kind = "unresolved"; }
-        return new DescribeGraphNode(source.RepoPath, source.Document.Header.Gid.Value, describe.Id.Value,
-            kind, target, describe.FormulaProvenance == StatementFormulaProvenance.LeanDerived ? "lean-derived" : "hand-authored");
+        return new DescribeGraphNode(repoPath, gid, id, kind, target, leanDerived ? "lean-derived" : "hand-authored");
     }
 
     private static IEnumerable<DocumentBlock.Describe> EnumerateDescribes(BlockSequence blocks)
