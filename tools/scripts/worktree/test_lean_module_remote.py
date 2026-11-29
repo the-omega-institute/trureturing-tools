@@ -164,6 +164,14 @@ class VersionedShards(unittest.TestCase):
         guard.start()
         self.addCleanup(guard.stop)
 
+    def test_download_reports_the_transport_delivering_the_verified_bytes(self):
+        row = self.save(self.plan('a' * 40), b'bytes')
+        target = self.root / 'download'
+        self.assertEqual(self.remote.download(row, target), 'actions-cache')
+        self.ci[row['key']] = b'wrong'
+        self.assertEqual(self.remote.download(row, target), 'github-release')
+        self.assertEqual(gzip.decompress(target.read_bytes()), b'bytes')
+
     def test_pinned_compiler_plan_is_reused_before_analyzing_the_checkout(self):
         import lean_module_cache as cache
 

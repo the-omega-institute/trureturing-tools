@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import tarfile
 import shutil
 import tomllib
@@ -644,9 +645,14 @@ def restore_legacy(remote, index, names, destination):
     return set(rows) if report['restored'] == len(rows) else set()
 
 
+def observing_restore():
+    normal_ci = os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('GITHUB_JOB') == 'current'
+    return os.environ.get('LEAN_CACHE_OBSERVE', '1' if normal_ci else '0') == '1'
+
+
 def observe_restore(kind, name, reason):
     """Optional diagnostics never alter machine-readable stdout receipts."""
-    if os.environ.get('LEAN_CACHE_OBSERVE') == '1':
+    if observing_restore():
         print('LEAN_CACHE_OBSERVATION ' + json.dumps(
             dict(kind=kind, module=name, reason=reason), sort_keys=True), file=sys.stderr)
 
@@ -665,22 +671,28 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
     candidates = set()
     for name in sorted(names - index["targets"].keys()):
         observe_restore(kind, name, "published-target-unavailable")
+    for name in sorted((names & index['targets'].keys()) - targets.keys()):
+        observe_restore(kind, name, 'missing-key')
     lake_seeds = set()
     for name in sorted(names & targets.keys() & index['targets'].keys()):
         row = index['targets'][name]
         expected = targets[name]
         if kind == 'compiler':
-            previous_key, current_key = row.get('compiler_input', row['key']), expected.get('compiler_input', expected['key'])
+            previous_key = row.get('compiler_input', row['key'])
+            current_key = expected.get('compiler_input', expected.get('key'))
+            if not current_key:
+                observe_restore(kind, name, 'missing-key')
+                continue
         else:
             if not expected.get('key') or (index.get('kind') is None and 'report_inputs' not in row):
                 observe_restore(kind, name, 'missing-key')
                 continue
             previous_key, current_key = row['key'], expected['key']
         if previous_key != current_key:
+            observe_restore(kind, name, kind + '-key-mismatch')
             if kind == 'compiler' and seeded is not None and lake_seed_module(modules[name]):
                 lake_seeds.add(name)
             else:
-                observe_restore(kind, name, kind + '-key-mismatch')
                 if kind == 'report' and report_candidates and index.get('kind') == 'report':
                     candidates.add(name)
                 else:
@@ -701,10 +713,33 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
                     options['report_candidates'] = staged
                 if report_candidates and kind == 'report':
                     options['projection_receipts'] = True
-                remote.download(row, archive)
-                for member in members:
-                    observe_restore(kind, member, 'fetched')
-                added = restore_shard(archive, row, members, modules, destination, root=root, kind=kind, **options)
+                observed = observing_restore()
+                started = time.monotonic_ns()
+                source, fetched, download_ns, installed = None, None, None, False
+                try:
+                    source = remote.download(row, archive)
+                    download_ns = time.monotonic_ns() - started
+                    if observed:
+                        try:
+                            fetched = archive.stat().st_size
+                        except OSError:
+                            pass
+                    for member in members:
+                        observe_restore(kind, member, 'fetched')
+                    added = restore_shard(archive, row, members, modules, destination, root=root, kind=kind, **options)
+                    installed = True
+                except REPORT_READ_ERRORS:
+                    for member in members:
+                        observe_restore(kind, member, 'download-failed' if download_ns is None else 'restore-failed')
+                    raise
+                finally:
+                    if observed:
+                        elapsed = time.monotonic_ns() - started
+                        print('LEAN_CACHE_TRANSFER ' + json.dumps(dict(kind=kind, shard=name,
+                            selected=len(members), transport=source if source in ('actions-cache', 'github-release') else None,
+                            archive_bytes=fetched, download_ns=download_ns if download_ns is not None else elapsed,
+                            restore_ns=elapsed - download_ns if download_ns is not None else None,
+                            status='completed' if installed else 'failed'), sort_keys=True), file=sys.stderr)
                 for member in staged:
                     observe_restore(kind, member, 'candidate-staged')
                 for member in set(members) - staged:
@@ -1384,6 +1419,8 @@ def run():
             else:
                 reports = report_remote.published(args.version) if args.version else report_remote.latest()
             if reports is None:
+                for name in sorted(set(roots or [])):
+                    observe_restore('report', name, 'publication-unavailable')
                 return 3
             index = remote.published(reports['compiler_version'])
         else:
@@ -1392,6 +1429,8 @@ def run():
             else:
                 index = remote.published(args.version) if args.version else remote.latest()
         if index is None:
+            for name in sorted(set(roots or [])):
+                observe_restore('compiler', name, 'publication-unavailable')
             return 3
         options = {'lake_seed': True} if args.lake_seed else {}
         stats = restore_published(root, index, roots, remote, args.destination or root / inventory.PROJECT_BUILD,

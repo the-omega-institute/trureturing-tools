@@ -8,10 +8,14 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 
 from ci_contract import read_changed, write_paths
 from ci_checks import CLI
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'lean-inspector'))
+import build_work
 
 SCRIBE = ["dotnet", "tools/StrataLint.Scribe/bin/Release/net10.0/StrataLint.Scribe.dll"]
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*")
@@ -110,11 +114,16 @@ def check(manifest, protected_base=None, scope_file=None, base=None):
                 ('report', ['make', 'lean-report-scoped', pinned_targets],
                  dict(environment, LEAN_REPORT=str(report), LEAN_NUM_THREADS="1")),
             ):
+                started = time.monotonic_ns()
+                status = 'failed'
                 try:
                     subprocess.run(command, env=env, check=True)
+                    status = 'passed'
                 finally:
-                    subprocess.run([sys.executable, 'tools/lean-inspector/build_work.py',
-                                    '--observations', str(report) + '.logs', phase], check=False)
+                    print('LEAN_INSPECTOR_STAGE ' + json.dumps(dict(phase=phase, batch=index,
+                        status=status, elapsed_ns=time.monotonic_ns() - started)), flush=True)
+                    if phase == 'report':
+                        build_work.observations(Path(str(report) + '.logs'), ['report'])
             reports.append(str(report))
             roots = batch / "roots"
             documents = batch / "documents"

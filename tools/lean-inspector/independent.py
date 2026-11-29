@@ -9,6 +9,7 @@ import sys
 import tempfile
 import zipfile
 
+import build_work
 import materials
 import native
 import publication as public
@@ -68,6 +69,7 @@ def module_inputs(root, scope, utilities):
 
 def compatible_hits(modules, traces, fmt, root):
     hits = {}
+    misses = {}
     candidates = {}
     staged = native.state(root) / 'report-candidates'
     for m in modules:
@@ -77,17 +79,24 @@ def compatible_hits(modules, traces, fmt, root):
     traces.prepare([], files=[path for paths in candidates.values() for path in paths])
     for m in modules:
         projection = native.input_projection(root, m.name)
+        rejected = {}
         for path in candidates[m.name]:
+            source = 'live' if path == m.archive else 'staged'
             try:
                 if archived_projection(path, m) != projection:
+                    rejected[source] = 'input-projection-changed'
                     continue
                 document = m.document(traces, fmt, traces.file_hash(path))
                 if traces.matches(path, document):
                     hits[m.name] = path
                     break
+                rejected[source] = 'trace-or-digest-mismatch'
             except (KeyError, ValueError, OSError, TypeError, zipfile.BadZipFile):
+                rejected[source] = 'unreadable-report'
                 continue
-    return hits
+        if m.name not in hits:
+            misses[m.name] = rejected
+    return hits, misses
 
 
 def dependency_sources(module, graph, selected):
@@ -158,13 +167,27 @@ def produce_modules(root, scope, utilities, workspace, snapshot, *, environment)
             prefix='.direct-', dir=base) as directory:
         fcntl.flock(lock, fcntl.LOCK_SH)
         scratch = Path(directory)
-        prepare_projections(root, workspace, modules, traces, scratch, environment)
+        phase_log = environment.get('STRATALINT_INSPECTOR_PHASES')
+        with build_work.scoped_phase(phase_log, 'input-classification'):
+            prepare_projections(root, workspace, modules, traces, scratch, environment)
         if any(m.judged for m in modules):
             traces.prepare([REGISTRY])
-        hits = compatible_hits(modules, traces, fmt, root)
+        with build_work.scoped_phase(phase_log, 'report-cache-lookup'):
+            hits, misses = compatible_hits(modules, traces, fmt, root)
         missing = [m for m in modules if m.name not in hits]
+        if work_log := environment.get('STRATALINT_INSPECTOR_MODULE_WORK'):
+            with Path(work_log).open('ab') as stream:
+                for m in modules:
+                    if m.name in hits:
+                        source = 'live' if hits[m.name] == m.archive else 'staged'
+                        row = dict(operation='reuse', module=m.name, source=source)
+                    else:
+                        row = dict(operation='cache-miss', module=m.name, rejected=misses[m.name],
+                                   reason='rejected' if misses[m.name] else 'archive-or-trace-unavailable')
+                    stream.write(materials.canonical_json(row))
         if missing:
-            extract(root, workspace, missing, scope, scratch, environment)
+            with build_work.scoped_phase(phase_log, 'module-extraction'):
+                extract(root, workspace, missing, scope, scratch, environment)
         pending = [(m, hits.get(m.name, scratch / m.archive.name)) for m in modules]
         traces.prepare([], files=[path for _, path in pending])
         traces.verify_current()

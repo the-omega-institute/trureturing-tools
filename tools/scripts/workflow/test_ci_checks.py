@@ -163,12 +163,17 @@ class CheckTests(unittest.TestCase):
             contract.write_paths(changed, ["D5/A.lean"])
             scope_file.write_text(json.dumps({"programs": [], "targets": ["D5.A"], "paths": [], "definitions": {}}))
             command = ["make", "lean-report-prepare", "LEAN_TARGETS=D5.A"]
-            with patch.dict(os.environ, STRATALINT_LEAN_PRODUCER_DLL="/caller/producer.dll"), \
+            with contextlib.redirect_stdout(io.StringIO()) as output, \
+                    patch.dict(os.environ, STRATALINT_LEAN_PRODUCER_DLL="/caller/producer.dll"), \
                     patch.object(ci_pr_lean.subprocess, "run", side_effect=subprocess.CalledProcessError(7, command)) as run:
                 with self.assertRaises(subprocess.CalledProcessError) as error:
                     ci_pr_lean.check(changed, "a" * 40, scope_file)
                 self.assertEqual(error.exception.returncode, 7)
                 self.assertEqual([call.args[0] for call in run.call_args_list], [command])
+            stage = json.loads(next(line.split(' ', 1)[1] for line in output.getvalue().splitlines()
+                                    if line.startswith('LEAN_INSPECTOR_STAGE ')))
+            self.assertEqual((stage['phase'], stage['status'], stage['batch']), ('prepare', 'failed', 0))
+            self.assertGreaterEqual(stage['elapsed_ns'], 0)
 
     def test_real_process_exits_are_preserved(self):
         for raw in (0, 1, 2, 3, 124, 143):

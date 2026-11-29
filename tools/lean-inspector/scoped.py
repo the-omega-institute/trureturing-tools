@@ -343,6 +343,11 @@ def produce(entry, output, scope, utilities):
         STRATALINT_INSPECTOR_PHASES=str(entry.logs / 'native-phases.jsonl'))
     if entry.workspace is not None:
         from independent import produce_modules
+        from report_trace import file_stamp
+        artifacts_before = {}
+        for row in scope['dependencies']:
+            path = entry.workspace.olean_for(row['module'])
+            artifacts_before[row['module']] = path, file_stamp(path)
         def read_modules():
             return produce_modules(entry.root, scope, utilities, entry.workspace, entry.temporary / 'archives',
                                    environment=entry.environment)
@@ -355,20 +360,37 @@ def produce(entry, output, scope, utilities):
     if capture(entry.root, scope, utilities) != before:
         raise ValueError('scoped inputs changed during report production')
     aggregate = entry.temporary / 'scoped-report.zip'
-    native.aggregate(entry.root, aggregate, *artifacts, config=dict(
-        modules=[row['module'] for row in scope['modules']], coordinates=before),
-        schema=SCHEMA, write_sidecars=write_sidecars)
+    phase_log = entry.environment['STRATALINT_INSPECTOR_PHASES']
+    with build_work.scoped_phase(phase_log, 'scoped-aggregation'):
+        native.aggregate(entry.root, aggregate, *artifacts, config=dict(
+            modules=[row['module'] for row in scope['modules']], coordinates=before),
+            schema=SCHEMA, write_sidecars=write_sidecars)
     report = public.unpack(aggregate, entry.temporary)
     def validator(staged):
         validate_bundle(staged, entry.root, scope, utilities=utilities, expected=before)
         if entry.workspace is not None:
             entry.workspace.verify_programs()
-    public.publish(report, output, validator=validator)
+    with build_work.scoped_phase(phase_log, 'scoped-publication'):
+        public.publish(report, output, validator=validator)
     work = [public.read_json(line) for line in (entry.logs / 'module-work.jsonl').read_text().splitlines()]
     extracted = sorted({row['module'] for row in work if row['operation'] == 'extract'})
-    compiled = [] if entry.driver == 'direct' else compiled_modules(entry.root, entry.logs)
+    if entry.workspace is not None:
+        compiled = sorted(name for name, (path, stamp) in artifacts_before.items()
+                          if not path.is_file() or file_stamp(path) != stamp)
+    else:
+        compiled = compiled_modules(entry.root, entry.logs)
+    discoveries = sorted({row['module'] for row in work if row['operation'] == 'discover'})
     observation = dict(selected_modules=len(scope['modules']), extracted_modules=len(extracted),
-        compiled_modules=len(compiled), extracted_module_names=extracted, compiled_module_names=compiled)
+        compiled_modules=len(compiled), extracted_module_names=extracted, compiled_module_names=compiled,
+        classified_modules=len(discoveries), classified_module_names=discoveries,
+        compile_observation='scoped-olean-stat' if entry.workspace else 'lake-build-captions')
+    if entry.workspace is not None:
+        observation['compiler_outputs_observed'] = len(artifacts_before)
+        for source in ('live', 'staged'):
+            observation[source + '_report_hits'] = sorted(row['module'] for row in work
+                if row['operation'] == 'reuse' and row['source'] == source)
+        observation['report_cache_misses'] = {row['module']: row['rejected'] or row['reason']
+            for row in work if row['operation'] == 'cache-miss'}
     (entry.logs / 'work.json').write_bytes(materials.canonical_json(observation))
     print('LEAN_INSPECTOR_SCOPED_WORK ' + json.dumps(observation, sort_keys=True), flush=True)
     print(f'SCOPED_LEAN_REPORT path={output} sha256={public.digest(output)}', flush=True)

@@ -1,6 +1,7 @@
 """Opt-in recovery diagnostics preserve receipts and hide remote credentials."""
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -15,7 +16,7 @@ class Observations(unittest.TestCase):
             for scenario, reason in [('index', 'publication-unavailable'), ('target', 'published-target-unavailable'),
                                      ('key', 'missing-key'), ('mismatch', kind + '-key-mismatch'),
                                      ('installed', 'installed'), ('conflict', 'conflict'), ('seed', 'seeded')]:
-                if kind == 'compiler' and scenario == 'key' or kind == 'report' and scenario == 'seed':
+                if kind == 'report' and scenario == 'seed':
                     continue
                 with self.subTest(kind=kind, scenario=scenario), tempfile.TemporaryDirectory() as temporary:
                     row = dict(key='a', shard='s', report_inputs={})
@@ -41,3 +42,32 @@ class Observations(unittest.TestCase):
         with patch.dict(os.environ, LEAN_CACHE_OBSERVE='0'), contextlib.redirect_stderr(io.StringIO()) as err:
             cache.observe_restore('compiler', 'M', 'installed')
         self.assertEqual(err.getvalue(), '')
+
+    def test_current_ci_counts_each_download_once_and_keeps_the_restore_error(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            remote = Mock()
+            def download(row, path):
+                path.write_bytes(b'shard')
+                return 'github-release'
+            remote.download.side_effect = download
+            targets = {n: dict(key='a', shard='s') for n in ('A', 'B')}
+            index = dict(schema=cache.SCHEMA, kind='report', targets=targets,
+                         shards={'s': dict(artifact_kind='report', members=['A', 'B'])})
+            with patch.dict(os.environ, GITHUB_ACTIONS='true', GITHUB_JOB='current'), \
+                    contextlib.redirect_stderr(io.StringIO()) as err, \
+                    patch.object(cache, 'restore_shard', side_effect=ValueError('corrupt fixture')):
+                os.environ.pop('LEAN_CACHE_OBSERVE', None)
+                with self.assertRaisesRegex(ValueError, 'corrupt fixture'):
+                    cache.restore_artifacts(Path(temporary), {}, targets, index, set(targets), remote,
+                                            Path(temporary) / 'build', 'report')
+            data = [line.split(' ', 1) for line in err.getvalue().splitlines()]
+            transfers = [json.loads(raw) for tag, raw in data if tag == 'LEAN_CACHE_TRANSFER']
+            self.assertEqual(len(transfers), 1)
+            transfer = transfers[0]
+            self.assertEqual((transfer['selected'], transfer['archive_bytes'], transfer['transport'], transfer['status']),
+                             (2, 5, 'github-release', 'failed'))
+            self.assertGreaterEqual(transfer['download_ns'], 0)
+            self.assertGreaterEqual(transfer['restore_ns'], 0)
+            events = [json.loads(raw) for tag, raw in data if tag == 'LEAN_CACHE_OBSERVATION']
+            self.assertEqual({(row['module'], row['reason']) for row in events},
+                             {(name, why) for name in targets for why in ('fetched', 'restore-failed')})
