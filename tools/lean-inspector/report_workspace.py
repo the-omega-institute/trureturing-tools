@@ -41,7 +41,8 @@ class PreparedWorkspace:
     def _receive(self):
         line = self.process.stdout.readline()
         if not line:
-            raise ValueError(f'prepared workspace reader exited ({self.process.wait()})')
+            raise ValueError(f'prepared workspace reader exited ({self.process.wait()}); '
+                             'run make lean-report-prepare with the selected LEAN_TARGETS')
         return json.loads(line)
 
     def _query(self, *request):

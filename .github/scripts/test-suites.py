@@ -125,6 +125,11 @@ def contract(shard):
         check(sys.executable, "-B", "tools/tests/StrataLint.Lean.Tests/FrozenDependencies/run.py")
     elif shard in LEAN_CLASSES or shard == "remaining":
         install_lean()
+        if shard == "scoped":
+            for suite in ("test_report_trace.py", "test_report_workspace.py"):
+                check(sys.executable, "-B", "tools/lean-inspector/tests/" + suite)
+            check(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tools/scripts/worktree",
+                  "-p", "test_restore_observations.py")
         if shard == "remaining":
             # The complement also runs newly added tests in this assembly.
             filters = (f"FullyQualifiedName!~.{name}." for group in LEAN_CLASSES.values() for name in group)

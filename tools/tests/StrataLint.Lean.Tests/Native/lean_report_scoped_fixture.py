@@ -19,6 +19,7 @@ import materials
 import publication
 from test_reuse import ReuseTests, EXECUTION
 from test_native_support import NativeDependencyTestSupport
+from test_input_discovery_batch import InputDiscoveryBatchContract
 
 
 def api(case):
@@ -236,7 +237,7 @@ class ScopedContracts(unittest.TestCase):
         self.assertEqual(seed_base.read_text(), 'accepted full seed generation')
 
 
-class NativeScopedContracts(NativeDependencyTestSupport, unittest.TestCase):
+class NativeScopedContracts(InputDiscoveryBatchContract, NativeDependencyTestSupport, unittest.TestCase):
     def setUp(self):
         super().setUp()
         api(self)
@@ -252,8 +253,9 @@ class NativeScopedContracts(NativeDependencyTestSupport, unittest.TestCase):
         return self.prepare_report_modules(*modules, workspace='tools/lean-inspector-reg')
 
     def scoped(self, targets, success=True):
-        result = self.guarded_command(['/bin/bash', str(self.root / 'tools/scripts/report/lean-report-scoped.sh'),
-            '--targets', targets, '--output', str(self.output), '--log-dir', str(self.logs)], cwd=self.root, env=self.env)
+        result = self.guarded_command(['make', 'lean-report-scoped', 'LEAN_TARGETS=' + targets],
+            cwd=self.root, env=dict(self.env, LEAN_REPORT=str(self.output),
+                                    STRATALINT_LEAN_REPORT_LOG_DIR=str(self.logs)))
         if success:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
@@ -412,6 +414,7 @@ os.execv(os.environ["FIXTURE_LAKE"], [os.environ["FIXTURE_LAKE"], *sys.argv[1:]]
         self.verify('D5.A')
 
     def test_native_scope_uses_only_explicit_module_facets(self):
+        self.env['STRATALINT_SCOPED_REPORT_DRIVER'] = 'lake'
         self.ensure()
         # A changed reader and target are compiled by the separate preparation step.
         reader = self.root / 'tools/lean-inspector/LeanInformationAudit/Contract/InputDiscovery.lean'
@@ -465,6 +468,56 @@ os.execv(os.environ["FIXTURE_LAKE"], [os.environ["FIXTURE_LAKE"], *sys.argv[1:]]
         self.assertEqual(work['selected_modules'], 2)
         self.assertEqual(work['extracted_modules'], 0, '[FAIL] traced_module_facets_reuse_warm_artifacts')
         self.assertIsInstance(work['compiled_modules'], int)
+
+    def test_native_default_make_reuses_and_repairs_only_missing_or_corrupt_reports(self):
+        self.write('D5/Typed.lean', 'module\npublic section\n'
+                   'namespace LeanInformationAudit.Contract\nstructure Registration where\n'
+                   '  value : Nat\nend LeanInformationAudit.Contract\n'
+                   'def registered : LeanInformationAudit.Contract.Registration := ⟨7⟩\n')
+        self.prepare('Fixture', 'External', 'D5.Typed', 'LeanInformationAudit.TemplateEnrollment')
+        trap = self.root / 'bin/lake'
+        self.write('bin/lake', '#!/bin/sh\ntouch lake-called\nexit 94\n')
+        trap.chmod(0o755)
+        self.env['LAKE_BIN'] = str(trap)
+        self.env.pop('STRATALINT_SCOPED_REPORT_DRIVER', None)
+        wanted = ['D5.A', 'D5.B', 'D5.Typed', 'Fixture']
+        targets = 'Fixture D5.Typed'
+
+        def check(extracted, classified):
+            self.scoped(targets)
+            self.assertEqual(set(self.rows()), set(wanted))
+            work = json.loads((self.logs / 'work.json').read_bytes())
+            self.assertEqual(work['extracted_module_names'], extracted)
+            self.assertEqual(work['compiled_module_names'], [])
+            logs = (self.logs / 'module-work.jsonl').read_text().splitlines()
+            discovered = [r['module'] for r in map(json.loads, logs) if r['operation'] == 'discover']
+            self.assertEqual(sorted(discovered), classified)
+            self.verify(targets)
+            self.assertFalse((self.root / 'lake-called').exists())
+
+        check(wanted, wanted)
+        origin = json.loads(publication.member(self.output, '.provenance.json').read_bytes())
+        typed = origin['module_origins']['D5.Typed']['input_projection']['inputs']
+        self.assertEqual([(row['owner'], row['type'], row['name']) for row in typed], [
+            ('D5.Typed', 'LeanInformationAudit.Contract.Registration', 'registered')])
+        authoritative = {suffix: publication.member(self.output, suffix).read_bytes()
+                         for suffix in ('', '.materials.zip', '.input.attestation')}
+        check([], [])
+        archives = self.root / '.lake/build/lean-inspector/modules'
+        (archives / 'D5.A.zip').unlink()
+        check(['D5.A'], [])
+        (archives / 'D5.B.zip').write_bytes(b'truncated report')
+        check(['D5.B'], [])
+        self.assertEqual({s: publication.member(self.output, s).read_bytes() for s in authoritative},
+                         authoritative)
+
+        source = self.root / 'ClaimSupport.lean'
+        source.write_text(source.read_text() + '-- stale compiler source\n')
+        failed = self.scoped(targets, success=False)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('ClaimSupport', failed.stdout + failed.stderr)
+        self.assertFalse(publication.member(self.output, '.input.attestation').exists())
+        self.assertFalse((self.root / 'lake-called').exists())
 
     def test_native_scope_tracks_changed_imports_and_external_utility_claims(self):
         self.prepare('D5.A')

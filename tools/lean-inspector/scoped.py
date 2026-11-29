@@ -219,7 +219,7 @@ class Entry:
         self.temporary, self.logs = Path(temporary), Path(logs)
         self.workspace = None
         self.environment = dict(os.environ, FULL_BUILD='0')
-        self.driver = driver or self.environment.get('STRATALINT_SCOPED_REPORT_DRIVER', 'lake')
+        self.driver = driver or self.environment.get('STRATALINT_SCOPED_REPORT_DRIVER', 'direct')
         if self.driver not in ('lake', 'direct'):
             raise ValueError('STRATALINT_SCOPED_REPORT_DRIVER must be lake or direct')
         self.lake = self.environment.get('LAKE_BIN') or shutil.which('lake')
@@ -401,7 +401,7 @@ def main():
         temporary = Path(directory)
         startup_logs = temporary / 'logs'
         startup_logs.mkdir()
-        entry = Entry(root, temporary, startup_logs)
+        entry = Entry(root, temporary, startup_logs, driver='lake' if args.command == 'targets' else None)
         entry.provision()
         if entry.driver == 'direct':
             request = temporary / 'request.json'

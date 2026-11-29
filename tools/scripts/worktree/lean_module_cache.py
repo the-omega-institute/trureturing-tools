@@ -1058,7 +1058,7 @@ def restore(root, index, requested, remote, destination, *, kind=None, report_in
             if load_reports is not None:
                 report_index, report_remote = load_reports()
             stage_candidates = (requested is not None and snapshot is None and
-                                os.environ.get('STRATALINT_SCOPED_REPORT_DRIVER') == 'direct')
+                                os.environ.get('STRATALINT_SCOPED_REPORT_DRIVER', 'direct') == 'direct')
             restore_artifacts(root, modules, targets, report_index, reports, report_remote, destination, 'report',
                               restored=restored, report_candidates=stage_candidates)
             if index.get('kind') is None:
