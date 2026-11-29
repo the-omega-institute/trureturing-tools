@@ -122,7 +122,7 @@ def prepare_sparse_inputs(logs, plan, regenerate):
                              'LeanInformationAudit.TemplateEnrollment'}):
         raise SparseFallback('shared inspector inputs changed')
     prepare_producer()
-    entry = scoped.Entry(ROOT, logs, logs)
+    entry = scoped.Entry(ROOT, logs, logs, driver='lake')
     entry.provision()
     programs = [name for name, module in sparse_programs().items() if module in changed]
     if programs:
@@ -198,7 +198,7 @@ def compile_scope(roots):
     roots = scoped.parse_targets(roots)
     with tempfile.TemporaryDirectory(prefix='lean-scope-prepare.') as directory:
         temporary = Path(directory)
-        entry = scoped.Entry(ROOT, temporary, temporary)
+        entry = scoped.Entry(ROOT, temporary, temporary, driver='lake')
         entry.provision()
         scope, _ = entry.discover(roots, writer_owned=True)
         subprocess.run(entry.lake_workspace('--log-level=error', 'build', *TOOLS, *scoped.preparation_targets(scope)),

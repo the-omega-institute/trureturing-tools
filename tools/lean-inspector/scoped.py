@@ -194,10 +194,13 @@ def validate_bundle(report, repository, scope, *, utilities=(), expected=None):
 
 
 class Entry:
-    def __init__(self, repository, temporary, logs):
+    def __init__(self, repository, temporary, logs, *, driver=None):
         self.root = Path(repository).resolve()
         self.temporary, self.logs = Path(temporary), Path(logs)
         self.environment = dict(os.environ, FULL_BUILD='0')
+        self.driver = driver or self.environment.get('STRATALINT_SCOPED_REPORT_DRIVER', 'lake')
+        if self.driver not in ('lake', 'direct'):
+            raise ValueError('STRATALINT_SCOPED_REPORT_DRIVER must be lake or direct')
         self.lake = self.environment.get('LAKE_BIN') or shutil.which('lake')
         self.producer = self.environment.get('STRATALINT_LEAN_PRODUCER_DLL')
 
@@ -224,6 +227,8 @@ class Entry:
             self.phase('producer-check', [sys.executable, '-B', str(Path(native.__file__)),
                                           'check-workspace-producer', str(self.root)])
         self.environment['STRATALINT_LEAN_PRODUCER_DLL'] = self.producer
+        if self.driver == 'direct':
+            return
         if not self.lake or not Path(self.lake).is_absolute() or not os.access(self.lake, os.X_OK):
             raise ValueError('an installed Lake toolchain is required (LAKE_BIN)')
         self.environment['LAKE_BIN'] = self.lake
@@ -235,6 +240,11 @@ class Entry:
         # Use the existing writer lock without provisioning compiler inputs.
         return ['/bin/bash', str(self.root / 'tools/scripts/worktree/lean-cache-run.sh'), '--prebuilt',
                 *self.lake_workspace(*arguments)]
+
+    def direct(self, action, request, output):
+        return ['dotnet', self.producer, 'with-cache-reader', '--prebuilt', '--',
+                sys.executable, '-B', str(Path(__file__).with_name('direct_report.py')),
+                action, str(self.root), str(request), str(output)]
 
     def discover(self, roots, *, writer_owned=False):
         inputs = public.selection.Selection(self.root)
@@ -266,7 +276,10 @@ class Entry:
         request.write_bytes(materials.canonical_json(dict(roots=roots, modules=sorted(inputs.modules()),
             utilities=utilities, utility_inputs=utility_inputs)))
         workspace = self.lake_workspace if writer_owned else self.guarded
-        self.phase('scope', workspace('script', 'run', 'leanInspector/reportScope', str(request), str(output)))
+        if self.driver == 'direct':
+            self.phase('scope', self.direct('scope', request, output))
+        else:
+            self.phase('scope', workspace('script', 'run', 'leanInspector/reportScope', str(request), str(output)))
         scope = public.read_json(output.read_bytes())
         check_scope(self.root, scope, roots)
         self.environment['STRATALINT_INSPECTOR_SCOPE_FILE'] = str(output)
@@ -298,11 +311,19 @@ def produce(entry, output, scope, utilities):
     entry.environment.update(STRATALINT_INSPECTOR_MODULE_WORK=str(entry.logs / 'module-work.jsonl'),
         STRATALINT_INSPECTOR_ACTIVITY=str(entry.logs / 'native-work.jsonl'),
         STRATALINT_INSPECTOR_PHASES=str(entry.logs / 'native-phases.jsonl'))
-    entry.phase('report', entry.guarded('build', ':moduleReports'))
+    if entry.driver == 'direct':
+        request = entry.temporary / 'module-request.json'
+        result = entry.temporary / 'module-paths.json'
+        request.write_bytes(materials.canonical_json(dict(scope=scope, utilities=utilities)))
+        entry.phase('report', entry.direct('modules', request, result))
+        artifacts = public.read_json(result.read_bytes())
+    else:
+        entry.phase('report', entry.guarded('build', ':moduleReports'))
+        artifacts = [str(native.state(entry.root) / 'modules' / (row['module'] + '.zip'))
+                     for row in scope['modules']]
     if capture(entry.root, scope, utilities) != before:
         raise ValueError('scoped inputs changed during report production')
     aggregate = entry.temporary / 'scoped-report.zip'
-    artifacts = [str(native.state(entry.root) / 'modules' / (row['module'] + '.zip')) for row in scope['modules']]
     native.aggregate(entry.root, aggregate, *artifacts, config=dict(
         modules=[row['module'] for row in scope['modules']], coordinates=before),
         schema=SCHEMA, write_sidecars=write_sidecars)
@@ -312,7 +333,7 @@ def produce(entry, output, scope, utilities):
     public.publish(report, output, validator=validator)
     work = [public.read_json(line) for line in (entry.logs / 'module-work.jsonl').read_text().splitlines()]
     extracted = sorted({row['module'] for row in work if row['operation'] == 'extract'})
-    compiled = compiled_modules(entry.root, entry.logs)
+    compiled = [] if entry.driver == 'direct' else compiled_modules(entry.root, entry.logs)
     observation = dict(selected_modules=len(scope['modules']), extracted_modules=len(extracted),
         compiled_modules=len(compiled), extracted_module_names=extracted, compiled_module_names=compiled)
     (entry.logs / 'work.json').write_bytes(materials.canonical_json(observation))
