@@ -463,9 +463,12 @@ lean_exe reportInspector where
 
 lean_exe inputDiscovery where
   root := `Producer.Discover
+
+lean_exe reportWorkspace where
+  root := `Producer.Workspace
 """)
             for source in ("Audit", "Audit/Main", "Audit/Deep/Case", "AuditOnly", "AuditOther",
-                           "Producer", "Producer/Discover", "Program", "reportInspector"):
+                           "Producer", "Producer/Discover", "Producer/Workspace", "Program", "reportInspector"):
                 write(f"tools/lean-inspector/{source}.lean")
             for source in ("D5/S3/Fourier/IntegerCharacterCoercivity",
                            "D5/S3/TotalVariation/PrimitiveBridgeCancellation"):
@@ -509,8 +512,9 @@ print(json.dumps(roots + (["D5.NamedExample"] if "D5.Scoped" in roots else [])))
                 self.assertEqual(modules, sorted(set(modules)))
                 return set(modules)
 
-            report_programs = {"Producer", "Producer.Discover"}
-            audit = report_programs | {"Audit", "Audit.Main", "Audit.Deep.Case", "AuditOnly"}
+            facet_programs = {"Producer", "Producer.Discover"}
+            report_programs = facet_programs | {"Producer.Workspace"}
+            audit = facet_programs | {"Audit", "Audit.Main", "Audit.Deep.Case", "AuditOnly"}
             evidence = report_programs | {
                 "D5.S3.Fourier.IntegerCharacterCoercivity", "Reg.D5.S3.Fourier.IntegerCharacterCoercivity",
                 "D5.S3.TotalVariation.PrimitiveBridgeCancellation", "Reg.D5.S3.TotalVariation.PrimitiveBridgeCancellation",
