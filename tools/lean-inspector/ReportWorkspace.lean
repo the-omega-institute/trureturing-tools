@@ -11,13 +11,14 @@ open System Lean Lake
 
 /- Load the prepared configuration in read-only mode. Calling loadWorkspace here
 could materialize packages, and importConfigFile could recompile configuration. -/
-private def preparedPackage (cfg : LoadConfig) : LogIO Package := do
+private def preparedPackage (cfg : LoadConfig) : LogIO (Package × Array FilePath) := do
   let ⟨cfg, lang⟩ ← resolveConfigFile cfg.pkgName.toString cfg
-  let config ← match cfg.configLang?.get lang with
-    | .toml => loadTomlConfig cfg
+  let (config, files) ← match cfg.configLang?.get lang with
+    | .toml => pure (← loadTomlConfig cfg, #[cfg.configFile])
     | .lean => do
       let file := cfg.configDir / cfg.configFile.fileName.get! |>.withExtension "olean"
-      let handle ← IO.FS.Handle.mk (file.addExtension "trace") .read
+      let traceFile := file.addExtension "trace"
+      let handle ← IO.FS.Handle.mk traceFile .read
       handle.lock (exclusive := false)
       let trace : ConfigTrace ← IO.ofExcept <| fromJson? (← IO.ofExcept (Json.parse (← handle.readToEnd)))
       unless trace.idx == cfg.pkgIdx && trace.name == cfg.pkgName &&
@@ -25,16 +26,19 @@ private def preparedPackage (cfg : LoadConfig) : LogIO Package := do
           trace.platform == System.Platform.target && trace.leanHash == cfg.lakeEnv.leanGithash do
         error s!"stale prepared configuration for {cfg.configFile}"
       let env ← importConfigFileCore file cfg.leanOpts
-      LakefileConfig.loadFromEnv env cfg.leanOpts
-  return mkPackage cfg config
+      pure (← LakefileConfig.loadFromEnv env cfg.leanOpts, #[cfg.configFile, file, traceFile])
+  return (mkPackage cfg config, files)
 
-private def preparedPackages (dir : FilePath) (lakeEnv : Lake.Env) : LogIO (Array Package) := do
-  let root ← preparedPackage {wsDir := dir, pkgDir := dir, lakeEnv}
+private def preparedPackages (dir : FilePath) (lakeEnv : Lake.Env) :
+    LogIO (Array Package × Array FilePath × FilePath) := do
+  let (root, rootFiles) ← preparedPackage {wsDir := dir, pkgDir := dir, lakeEnv}
+  let overrides := root.lakeDir / "package-overrides.json"
   let manifest ← Manifest.load root.manifestFile
-  let entries := manifest.packages ++ (← Manifest.tryLoadEntries (root.lakeDir / "package-overrides.json"))
+  let entries := manifest.packages ++ (← Manifest.tryLoadEntries overrides)
   let byName := entries.foldl (fun map entry => map.insert entry.name entry) (mkNameMap _)
   let packagesDir := dir / manifest.packagesDir?.getD root.relPkgsDir
   let mut pkgs := #[root]
+  let mut files := rootFiles.push root.manifestFile
   let mut i := 0
   while i < pkgs.size do
     let parent := pkgs[i]!
@@ -51,8 +55,10 @@ private def preparedPackages (dir : FilePath) (lakeEnv : Lake.Env) : LogIO (Arra
         wsDir := dir, pkgDir := ← IO.FS.realPath pkgDir,
         lakeEnv, pkgIdx := pkgs.size, pkgName := entry.name, relConfigFile := entry.configFile,
         lakeOpts := dep.opts, scope := entry.scope}
-      pkgs := pkgs.push (← preparedPackage cfg)
-  return pkgs
+      let (pkg, configFiles) ← preparedPackage cfg
+      pkgs := pkgs.push pkg
+      files := files ++ configFiles
+  return (pkgs, files, overrides)
 
 /-- Inputs used by Lake's Module.recFetchPreSetup for the default build options. -/
 private def compilerConfig (mod : Lake.Module) (env : Lake.Env) (modern : Bool) : Json :=
@@ -62,6 +68,54 @@ private def compilerConfig (mod : Lake.Module) (env : Lake.Env) (modern : Bool) 
     some (pureHash System.Platform.target) else none
   Json.arr #[toJson platform, toJson #[pureHash env.leanGithash, optionHash, pureHash modern,
     pureHash mod.name, pureHash mod.pkg.id?, pureHash mod.leanArgs]]
+
+private def nativeConfig (pkgs : Array Package) (env : Lake.Env) (exe : LeanExe)
+    (imports : Array Name) : IO Json := do
+  let root := exe.root
+  let mut mods := #[root]
+  let mut dependencies := #[root.pkg]
+  let mut i := 0
+  while i < dependencies.size do
+    let pkg := dependencies[i]!
+    i := i + 1
+    unless pkg.externLibs.isEmpty do
+      throw <| IO.userError s!"unsupported native report dependency: {pkg.baseName}"
+    for dep in pkg.depConfigs do
+      unless dependencies.any (·.baseName == dep.name) do
+        let some dependency := pkgs.find? (·.baseName == dep.name)
+          | throw <| IO.userError s!"missing native report dependency: {dep.name}"
+        dependencies := dependencies.push dependency
+  for name in imports do
+    let some mod := pkgs.findSome? (·.findModule? name)
+      | throw <| IO.userError s!"no native compiler configuration for {name}"
+    mods := mods.push mod
+  let exporting := exe.supportInterpreter || !Platform.isWindows
+  let mut objects := #[]
+  for mod in mods do
+    let config := mod.lib.config
+    unless config.moreLinkObjs.isEmpty && config.moreLinkLibs.isEmpty && !mod.pkg.bootstrap do
+      throw <| IO.userError s!"unsupported native inputs for {mod.name}"
+    let facets := mod.nativeFacets exe.supportInterpreter
+    let wanted := if exe.supportInterpreter then Module.oExportFacet else Module.oFacet
+    unless facets.map (·.name) == #[wanted] && mod.backend != .llvm do
+      throw <| IO.userError s!"unsupported native facets for {mod.name}"
+    let args := mod.leancArgs ++ (if exporting then #["-DLEAN_EXPORTING"] else #[])
+    let file := if exporting then mod.coExportFile else mod.coNoExportFile
+    objects := objects.push (Json.arr #[toJson mod.name.toString, toJson mod.cFile,
+      toJson file, toJson s!"traceArgs: {args}", toJson (pureHash args)])
+  let lean := env.leanGithash
+  let linkArgs := root.lib.linkArgs
+  let exeArgs := exe.exeOnlyLinkArgs
+  let platform := Platform.target
+  let mut tail := #[toJson (s!"Lean {Lean.versionStringCore}, commit {lean}", pureHash lean),
+    toJson (platform, pureHash platform)]
+  if Platform.isOSX then
+    let version := (← IO.getEnv "MACOSX_DEPLOYMENT_TARGET").getD "99.0"
+    tail := tail.push <| toJson (s!"MACOSX_DEPLOYMENT_TARGET: {version}", pureHash version)
+  return Json.mkObj [("root", toJson root.name.toString), ("file", toJson exe.file),
+    ("objects", toJson objects), ("tail", toJson tail),
+    ("link", toJson (s!"Module.moreLinkArgs: {linkArgs}", pureHash linkArgs)),
+    ("exe", toJson (s!"LeanExe.exeOnlyLinkArgs: {exeArgs}", pureHash exeArgs))]
 
 private def wireHeader (isModule : Bool) (imports : Array Import) : Json :=
   Json.arr #[toJson isModule, Json.arr (imports.map fun i =>
@@ -85,7 +139,7 @@ public unsafe def main (args : List String) : IO Unit := do
   Lean.searchPathRef.set lakeEnv.leanSearchPath
   -- Initialize Lake TOML elaborators even when the first package has no Lean configuration.
   discard <| importModulesUsingCache #[{module := `Lake}] {} 1024
-  let some pkgs ← (preparedPackages dir lakeEnv).toBaseIO
+  let some (pkgs, configFiles, overrides) ← (preparedPackages dir lakeEnv).toBaseIO
     | throw <| IO.userError "could not read prepared package configuration"
   let sp : Lean.SearchPath := pkgs.toList.reverse.map (·.leanLibDir) ++ lakeEnv.leanPath
   let src : Lean.SearchPath := lakeEnv.leanSrcPath ++ [sysroot / "src/lean/lake", sysroot / "src/lean"]
@@ -99,6 +153,9 @@ public unsafe def main (args : List String) : IO Unit := do
     let query : Array Json ← IO.ofExcept <| Json.parse line >>= fromJson?
     let some cmd := query[0]?.bind (·.getStr?.toOption)
       | throw <| IO.userError "invalid workspace query"
+    if cmd == "configuration-files" then
+      emit (toJson (configFiles, overrides)).compress
+      continue
     if cmd == "hashes" then
       let binary : Array FilePath ← IO.ofExcept (fromJson? query[1]!)
       let text : Array FilePath ← IO.ofExcept (fromJson? query[2]!)
@@ -107,7 +164,12 @@ public unsafe def main (args : List String) : IO Unit := do
       emit (Json.arr #[toJson bh, toJson th]).compress
       continue
     let arg ← IO.ofExcept query[1]!.getStr?
-    if cmd == "compiler-config" then
+    if cmd == "native-config" then
+      let some exe := pkgs.findSome? (·.findLeanExe? arg.toName)
+        | throw <| IO.userError s!"no prepared executable {arg}"
+      let imports : Array String ← IO.ofExcept (fromJson? query[2]!)
+      emit (← nativeConfig pkgs lakeEnv exe (imports.map String.toName)).compress
+    else if cmd == "compiler-config" then
       let some mod := pkgs.findSome? (·.findTargetModule? arg.toName)
         | throw <| IO.userError s!"no compiler configuration for {arg}"
       let mode ← IO.ofExcept query[2]!.getBool?

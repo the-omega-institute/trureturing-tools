@@ -204,16 +204,27 @@ def compile_scope(roots):
         scope, _ = entry.discover(roots, writer_owned=True)
         subprocess.run(entry.lake_workspace('--log-level=error', 'build', *TOOLS, *scoped.preparation_targets(scope)),
                        cwd=ROOT, env=entry.environment, check=True)
+        prepare_server(environment=entry.environment)
+
+
+def prepare_server(*, environment=None):
+    """Record the report programs after a successful explicit report build."""
+    from program_inputs import record_prepared
+    record_prepared(ROOT, environment=environment)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['prepare', 'prepare-cache', 'compile-scope-with-writer'])
+    parser.add_argument('action', choices=['prepare', 'prepare-cache', 'compile-scope-with-writer',
+                                           'prepare-server'])
     parser.add_argument('--targets', default='')
     parser.add_argument('--regenerate', action='store_true')
     args = parser.parse_args()
     if args.action == 'compile-scope-with-writer':
         compile_scope(args.targets)
+        return
+    if args.action == 'prepare-server':
+        prepare_server()
         return
     if args.action == 'prepare-cache' and (args.targets or os.environ.get('FULL_BUILD') != '1'):
         parser.error('preparing the project cache requires FULL_BUILD=1')
