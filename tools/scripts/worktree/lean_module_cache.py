@@ -644,15 +644,26 @@ def restore_legacy(remote, index, names, destination):
     return set(rows) if report['restored'] == len(rows) else set()
 
 
+def observe_restore(kind, name, reason):
+    """Optional diagnostics never alter machine-readable stdout receipts."""
+    if os.environ.get('LEAN_CACHE_OBSERVE') == '1':
+        print('LEAN_CACHE_OBSERVATION ' + json.dumps(
+            dict(kind=kind, module=name, reason=reason), sort_keys=True), file=sys.stderr)
+
+
 def restore_artifacts(root, modules, targets, index, names, remote, destination, kind, *, restored=None,
                       seeded=None):
     if restored is None:
         restored = set()
     if not index:
+        for name in sorted(names):
+            observe_restore(kind, name, "publication-unavailable")
         return restored
     if index['schema'] != SCHEMA or index.get('kind') not in (None, kind):
         raise ValueError('unexpected ' + kind + ' publication schema')
     selected = defaultdict(list)
+    for name in sorted(names - index["targets"].keys()):
+        observe_restore(kind, name, "published-target-unavailable")
     lake_seeds = set()
     for name in sorted(names & targets.keys() & index['targets'].keys()):
         row = index['targets'][name]
@@ -661,10 +672,12 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
             previous_key, current_key = row.get('compiler_input', row['key']), expected.get('compiler_input', expected['key'])
         else:
             if not expected.get('key') or (index.get('kind') is None and 'report_inputs' not in row):
+                observe_restore(kind, name, 'missing-key')
                 continue
             previous_key, current_key = row['key'], expected['key']
         if previous_key != current_key:
             if kind != 'compiler' or seeded is None or not lake_seed_module(modules[name]):
+                observe_restore(kind, name, kind + '-key-mismatch')
                 continue
             lake_seeds.add(name)
         selected[row['shard']].append(name)
@@ -679,7 +692,12 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
                 seed_members = lake_seeds.intersection(members)
                 options = {'lake_seeds': seed_members} if seed_members else {}
                 remote.download(row, archive)
+                for member in members:
+                    observe_restore(kind, member, 'fetched')
                 added = restore_shard(archive, row, members, modules, destination, root=root, kind=kind, **options)
+                for member in members:
+                    observe_restore(kind, member, ('seeded' if member in seed_members else 'installed')
+                                    if member in added else 'conflict')
                 if seed_members:
                     seeded.update(added & seed_members)
                     added -= seed_members

@@ -105,9 +105,16 @@ def check(manifest, protected_base=None, scope_file=None, base=None):
             batch.mkdir()
             report = batch / "scoped-lean-report.json"
             pinned_targets = "LEAN_TARGETS=" + " ".join(targets)
-            subprocess.run(["make", "lean-report-prepare", pinned_targets], env=environment, check=True)
-            subprocess.run(["make", "lean-report-scoped", pinned_targets],
-                           env=dict(environment, LEAN_REPORT=str(report), LEAN_NUM_THREADS="1"), check=True)
+            for phase, command, env in (
+                ('prepare', ['make', 'lean-report-prepare', pinned_targets], environment),
+                ('report', ['make', 'lean-report-scoped', pinned_targets],
+                 dict(environment, LEAN_REPORT=str(report), LEAN_NUM_THREADS="1")),
+            ):
+                try:
+                    subprocess.run(command, env=env, check=True)
+                finally:
+                    subprocess.run([sys.executable, 'tools/lean-inspector/build_work.py',
+                                    '--observations', str(report) + '.logs', phase], check=False)
             reports.append(str(report))
             roots = batch / "roots"
             documents = batch / "documents"
