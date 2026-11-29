@@ -2,7 +2,7 @@
 
 import argparse
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from graphlib import TopologicalSorter
 import json
 import importlib
@@ -19,7 +19,7 @@ import tomllib
 import lean_artifact_inventory as inventory
 import lean_compile_layers as compiler
 from lean_cache import binary_platform, publication_mathlib, seed_partitions
-from lean_generation_plan import digest, file_digest, module_config, write
+from lean_generation_plan import digest, file_digest, module_settings, write
 from lean_module_shards import DEFAULT_CAPACITY, NAME, lake_seed_module, pack_shard, plan_shards, restore_shard
 
 
@@ -251,6 +251,66 @@ def compiler_environment(root):
                    os.environ.get('ELAN_TOOLCHAIN', '')]
 
 
+@dataclass(frozen=True)
+class PackageInputs:
+    toolchain_only: str
+    mathlib: str
+    complete: str
+
+
+def dependency_inputs(root, directory, config):
+    manifest = root / directory / 'lake-manifest.json'
+    lock = json.loads(manifest.read_bytes()) if manifest.is_file() else {}
+    packages = sorted(lock.pop('packages', []), key=lambda row: row['name'])
+    if len(packages) != len({row['name'] for row in packages}):
+        raise ValueError(f'duplicate package in {manifest}')
+    requirements = config.get('require', [])
+    # The host adapter assigns Omega product modules to these libraries. Its
+    # receipt binds the package to the published source used by the workspace.
+    receipt = root / 'Meta/omegamath-release.json'
+    omega = next((row for row in packages if row['name'] == 'omegamath'), {})
+    repository = 'the-omega-institute/omegamath'
+    source = omega.get('rev')
+    url = 'https://github.com/' + repository
+    certified = False
+    if (source and omega.get('type') == 'git' and omega.get('url', '').removesuffix('.git') == url
+            and not omega.get('subDir') and receipt.is_file() and (root / 'src/D5Checks/host_lake.py').is_file()):
+        published = json.loads(receipt.read_bytes())
+        certified = published.get('repository') == repository and published.get('source') == source
+    def selection(rows, required):
+        return digest([lock, rows, required])
+    # Keep the topology and options of local workspace packages even when the
+    # module only imports core or other source-keyed project modules.
+    plain = selection([row for row in packages if row.get('type') == 'path'],
+                      [r for r in requirements if r.get('path')])
+    complete = selection(packages, requirements)
+    mathlib = complete
+    if certified and all(set(r) <= {'name', 'git', 'rev', 'scope'} and r.get('git', url).removesuffix('.git') == url
+                          for r in requirements if r['name'] == 'omegamath'):
+        mathlib = selection([r for r in packages if r['name'] != 'omegamath'],
+                            [r for r in requirements if r['name'] != 'omegamath'])
+    return PackageInputs(plain, mathlib, complete)
+
+
+def module_dependency_key(settings, imports, pins, *, native):
+    # Compiler flags, custom dependencies and native plugins may load package
+    # code without an import. Preserve the whole resolved environment for them.
+    scopes = [settings, *settings.get('lean_lib', []), *settings.get('lean_exe', [])]
+    ordinary = {'name', 'version', 'srcDir', 'buildDir', 'packagesDir', 'leanOptions', 'weakLeanArgs',
+                'lean_lib', 'lean_exe', 'root'}
+    if native or any(set(scope) - ordinary or scope.get('weakLeanArgs', []) not in ([], ['-j1']) for scope in scopes):
+        return pins.complete
+    families = {namespace(name) for name in imports} - {'Init', 'Lean', 'Std', 'Lake'}
+    if not families:
+        return pins.toolchain_only
+    # Mathlib publishes Archive and Counterexamples from its own Lake package.
+    # Its other upstream libraries retain all non-Omega requirements, including
+    # inherited dependencies and any configuration overrides in this workspace.
+    mathlib_libraries = {'Mathlib', 'Archive', 'Counterexamples', 'Batteries', 'Qq', 'Aesop',
+                         'ProofWidgets', 'ImportGraph', 'LeanSearchClient', 'Plausible', 'Cli'}
+    return pins.mathlib if families <= mathlib_libraries else pins.complete
+
+
 def checkout_targets(root, *, kind='compiler', requested=None, restore_only=False, scope_roots=None):
     modules = inventory.workspace_modules(root)
     roots = inventory.release_roots(modules) | omega_roots(root, modules)
@@ -259,7 +319,8 @@ def checkout_targets(root, *, kind='compiler', requested=None, restore_only=Fals
     registry = 'LeanInformationAudit.TemplateEnrollment'
     if registry in modules:
         roots.add(registry)
-    graph = compiler.scoped_imports(root, modules, roots)
+    external = {}
+    graph = compiler.scoped_imports(root, modules, roots, external=external)
     modules, graph, omega_inputs = omega_build_plan(root, modules, graph)
     scope = set(graph)
     reported = {}
@@ -311,9 +372,8 @@ def checkout_targets(root, *, kind='compiler', requested=None, restore_only=Fals
             config = {'lakefile.lean': file_digest(dsl)}
         else:
             config = tomllib.loads((path / 'lakefile.toml').read_text())
-        configs[package] = config
-        manifest = path / 'lake-manifest.json'
-        pins[package] = file_digest(manifest) if manifest.is_file() else None
+        pins[package] = dependency_inputs(root, directory, config)
+        configs[package] = {k: v for k, v in config.items() if k != 'require'}
     environment = compiler_environment(root)
 
     targets = {}
@@ -321,8 +381,13 @@ def checkout_targets(root, *, kind='compiler', requested=None, restore_only=Fals
         module = modules[name]
         dependencies = sorted(graph[name])
         source = file_digest(root / module.source)
-        inputs = [environment, module.package, pins[module.package], str(module.source), str(module.build),
-                  module_config(configs[module.package], name), source, [(d, targets[d]['key']) for d in dependencies]]
+        settings = module_settings(configs[module.package], name)
+        # Overlay construction and plugin targets have additional dependencies
+        # outside the ordinary source header.
+        pin = module_dependency_key(settings, external[name], pins[module.package],
+                                    native=module.plugin_input or name in omega_inputs)
+        inputs = [environment, module.package, pin, str(module.source), str(module.build),
+                  digest(settings), source, [(d, targets[d]['key']) for d in dependencies]]
         if module.plugin_input:
             inputs.append(['Lake plugin native outputs', binary_platform(),
                            sorted(str(p) for p in inventory.plugin_outputs(name, module))])
