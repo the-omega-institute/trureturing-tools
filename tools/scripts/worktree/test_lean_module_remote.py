@@ -39,7 +39,7 @@ class Service:
         if path == 'releases':
             tag = body['tag_name']
             self.creates[tag] += 1
-            release = {'id': len(self.releases) + 1, 'tag_name': tag, 'draft': False, 'assets': []}
+            release = {**body, 'id': len(self.releases) + 1, 'draft': False, 'assets': []}
             self.releases[tag] = release
             return release
         if path.startswith('releases/assets/'):
@@ -888,6 +888,9 @@ class VersionedShards(unittest.TestCase):
                 parts = list(pool.map(overflow, (1, 3)))
         self.assertEqual(parts, [[f'{version}-part-{n}' for n in seq] for seq in [(3, 7), (5, 9)]])
         self.assertEqual(self.service.creates, {tag: 1 for tag in [version, *parts[0], *parts[1]]})
+        for release in self.service.releases.values():
+            self.assertIs(release['prerelease'], False)
+            self.assertEqual(release['make_latest'], 'false')
         self.remote.tags = lambda current, base: [current]
         self.assertEqual(set(dict(self.remote.candidates({'version': version}))), set(self.service.creates))
 

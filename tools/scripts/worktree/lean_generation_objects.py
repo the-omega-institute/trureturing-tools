@@ -266,7 +266,7 @@ class Objects:
                 return False
             try:
                 if self.buckets[tag] is None:
-                    body = {'tag_name': tag, 'name': tag, 'prerelease': True, 'make_latest': 'false',
+                    body = {'tag_name': tag, 'name': tag, 'prerelease': False, 'make_latest': 'false',
                             'body': 'Content-addressed Lean build objects shared by published generations.'}
                     self.remember(tag, self.http.api('releases', method='POST', payload=json.dumps(body).encode(),
                                                      headers={'Content-Type': 'application/json'}))
