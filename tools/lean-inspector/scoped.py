@@ -361,6 +361,8 @@ def produce(entry, output, scope, utilities):
     report = public.unpack(aggregate, entry.temporary)
     def validator(staged):
         validate_bundle(staged, entry.root, scope, utilities=utilities, expected=before)
+        if entry.workspace is not None:
+            entry.workspace.verify_programs()
     public.publish(report, output, validator=validator)
     work = [public.read_json(line) for line in (entry.logs / 'module-work.jsonl').read_text().splitlines()]
     extracted = sorted({row['module'] for row in work if row['operation'] == 'extract'})

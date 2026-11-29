@@ -168,6 +168,7 @@ def produce_modules(root, scope, utilities, workspace, snapshot, *, environment)
         pending = [(m, hits.get(m.name, scratch / m.archive.name)) for m in modules]
         traces.prepare([], files=[path for _, path in pending])
         traces.verify_current()
+        workspace.verify_programs()
         for m, path in pending:
             if path != m.archive:
                 digest = traces.file_hash(path)

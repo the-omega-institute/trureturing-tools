@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 
 import publication as public
-from report_workspace import open_workspace
+from program_inputs import checked_workspace
 import scoped
 
 
@@ -12,7 +12,7 @@ def run(root, request_file):
     request = public.read_json(request_file.read_bytes())
     temporary = request_file.parent
     entry = scoped.Entry(root, temporary, temporary / 'logs', driver='direct')
-    with open_workspace(root, environment=entry.environment) as entry.workspace:
+    with checked_workspace(root, environment=entry.environment) as entry.workspace:
         scoped.run_entry(entry, request['command'], request['roots'],
                          Path(request['output']) if request['output'] else None,
                          Path(request['log_dir']) if request['log_dir'] else None)
