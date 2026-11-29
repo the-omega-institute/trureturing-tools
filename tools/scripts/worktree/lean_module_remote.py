@@ -304,7 +304,7 @@ class Remote:
                 self.inventory[tag] = None
                 return None
             try:
-                release = self.api('releases', 'POST', tag_name=tag, name=tag, prerelease=True,
+                release = self.api('releases', 'POST', tag_name=tag, name=tag, prerelease=False,
                                    target_commitish=TAG.fullmatch(tag)[1], make_latest='false')
             except host.GitHubCommandError:
                 release = self.api('releases/tags/' + tag)
