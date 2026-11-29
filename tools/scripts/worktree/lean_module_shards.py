@@ -100,12 +100,11 @@ def read_trace(path):
     return json.loads(path.read_bytes(), object_pairs_hook=report_selection.unique_object)
 
 
-def inspector_publication():
+def inspector_publication(module="publication"):
     # Compiler-only consumers can run from a reduced transport-tools installation.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'lean-inspector'))
     try:
-        import publication
-        return publication
+        return __import__(module)
     finally:
         sys.path.pop(0)
 
@@ -291,7 +290,12 @@ def pack_shard(root, modules, members, output, fingerprint, *, kind='combined', 
     grouped, verified_files = checked_shard_files(root, selected, kind, verify_compilers)
     index = {n: {'build': selected[n].build.as_posix(), 'paths': sorted(map(str, grouped[n]))}
              for n in sorted(selected)}
+    projection_cache = inspector_publication('projection_cache') if kind == 'report' else None
     for name, row in index.items():
+        if projection_cache:
+            proof = projection_cache.publication_evidence(build, name, build / report_paths(name)[0])
+            if proof is not None:
+                row['classification'] = proof
         if kind != 'report' and selected[name].plugin_input:
             row['plugin_input'] = True
         if selected[name].report:
@@ -342,7 +346,7 @@ def lake_seed_module(module):
             and not module.conditional_backends and not module.shared_builds)
 
 
-def stage_report_candidates(stage, destination, names):
+def stage_report_candidates(stage, destination, names, proofs):
     """Expose authenticated archive bytes to the independent verifier outside Lake's live cache."""
     import fcntl
     area = Path('lean-inspector/report-candidates')
@@ -362,10 +366,16 @@ def stage_report_candidates(stage, destination, names):
             (destination / area / zip_path.name).unlink(missing_ok=True)
             for path in (trace, sidecar, zip_path):
                 os.replace(stage / path, destination / area / path.name)
+        for name, proof in proofs.items():
+            target = area / (name + '.classification.json')
+            temporary = stage / target
+            temporary.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_bytes(json.dumps(proof, separators=(',', ':')).encode('utf-8'))
+            os.replace(temporary, destination / target)
 
 
 def restore_shard(archive, descriptor, members, modules, destination, *, root=Path('.'), kind='combined',
-                  compiler_only=(), compiler_hits=None, candidate_layouts=False, lake_seeds=(), report_candidates=()):
+                  compiler_only=(), compiler_hits=None, candidate_layouts=False, lake_seeds=(), report_candidates=(), projection_receipts=False):
     """Install the requested material from a matching shard or a historical combined shard."""
     if candidate_layouts and kind != 'compiler':
         raise ValueError('optional module candidates require a compiler restore')
@@ -526,8 +536,10 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
                 install.update(missing - reports)
                 partial.add(name)
         install_scoped(destination, stage, install, None)
-        if candidates:
-            stage_report_candidates(stage, destination, candidates)
+        proofs = ({n: manifest[n]['classification'] for n in wanted if 'classification' in manifest[n]}
+                  if kind == 'report' and archived_kind == 'report' and projection_receipts else {})
+        if candidates or proofs:
+            stage_report_candidates(stage, destination, candidates, proofs)
         # A compiler-only seed can omit the report this checkout still needs.
         # Retain that obligation while adopting the authenticated backend layout.
         if kind != 'report':

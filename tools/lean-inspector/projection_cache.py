@@ -3,11 +3,12 @@ from pathlib import Path
 import hashlib
 import os
 import subprocess
+import zipfile
 
 import materials
 import native
 import publication as public
-from report_trace import NIL, input_hash, matching_tree, read_metadata
+from report_trace import NIL, input_hash, is_hash, matching_tree, read_metadata
 
 
 ALGORITHM = 'stratalint-judge-input-types-v2'
@@ -46,6 +47,82 @@ def current_projection(path, name, inputs, dep_hash, executable_sha, traces):
     return None
 
 
+def valid_evidence(proof, name, dep_hash, executable_sha):
+    fields = {'algorithm', 'module', 'compiler_inputs', 'projection'}
+    if not isinstance(proof, dict) or set(proof) not in (fields, fields | {'discovery_sha256'}):
+        return False
+    if (not is_hash(proof['compiler_inputs']) or ('discovery_sha256' in proof
+            and (not isinstance(proof['discovery_sha256'], str) or not public.HEX.fullmatch(proof['discovery_sha256'])))):
+        return False
+    public.validate_input_projection(proof['projection'], name)
+    return (proof['module'] == name and proof['algorithm'] == ALGORITHM
+            and proof['compiler_inputs'] == dep_hash
+            and proof.get('discovery_sha256', executable_sha) == executable_sha)
+
+
+def publication_evidence(build, name, archive):
+    """Attach classification evidence only when it agrees with the authenticated ZIP's projection."""
+    live = build / 'lean-inspector/judge-inputs' / (name + '.json')
+    try:
+        direct = live.with_suffix('.projection-receipt.json')
+        lake = Path(str(live) + '.classification.json')
+        if direct.is_file():
+            projection, sha = checked_projection(live, name)
+            receipt = materials.read_json(direct.read_bytes())
+            if (set(receipt) != {'algorithm', 'module', 'compiler_inputs', 'discovery_sha256', 'projection_sha256'}
+                    or receipt['projection_sha256'] != sha):
+                return None
+            proof = {k: v for k, v in receipt.items() if k != 'projection_sha256'}
+            proof['projection'] = projection
+        elif lake.is_file():
+            proof = materials.read_json(lake.read_bytes())
+        else:
+            # Historic Lake traces contain a count but no output descriptor.
+            # A verified zero determines the entire projection.
+            trace = read_metadata(Path(str(live) + '.trace'))
+            expected = f'stdout:\nLEAN_INSPECTOR_DISCOVER module={name} inputs=0'
+            if (trace['synthetic'] or len(trace['inputs']) != 3 or trace['inputs'][0] != ['<nil>', NIL]
+                    or trace['inputs'][1][0] != name + ':importAllArts'
+                    or trace['inputs'][2] != ['<hash>', '0112be96d6a7b8d4']
+                    or not any(row.get('message') == expected for row in trace['log'])):
+                return None
+            projection, _ = checked_projection(live, name)
+            if projection['inputs']:
+                return None
+            proof = dict(algorithm=ALGORITHM, module=name, compiler_inputs=trace['depHash'], projection=projection)
+        if not valid_evidence(proof, name, proof['compiler_inputs'], proof.get('discovery_sha256')):
+            return None
+        with zipfile.ZipFile(archive) as bundle:
+            members = public.bundle_members(bundle, native.ROW_SUFFIXES)
+            origin = members[public.RAW + '.provenance.json']
+            with public.open_zip_member(bundle, origin) as stream:
+                record = materials.read_json(stream.read())
+        if record['module'] == name and record['input_projection'] == proof['projection']:
+            return proof
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError, zipfile.BadZipFile):
+        pass
+    return None
+
+
+def recovered_projection(base, live, name, dep_hash, executable_sha):
+    # The restore path writes this sidecar under the candidate lock only
+    # after verifying the report shard SHA-256 and the complete member inventory.
+    for file in (Path(str(live) + '.classification.json'), base.parent / 'report-candidates' /
+                 (name + '.classification.json')):
+        try:
+            proof = materials.read_json(file.read_bytes())
+            if valid_evidence(proof, name, dep_hash, executable_sha):
+                projection = proof['projection']
+                if not live.exists() or materials.read_json(live.read_bytes()) != projection:
+                    Path(str(live) + '.trace').unlink(missing_ok=True)
+                    Path(str(live) + '.hash').unlink(missing_ok=True)
+                    native.write_if_changed(live, materials.canonical_json(projection))
+                return projection
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return None
+
+
 def prepare_projections(root, workspace, modules, traces, scratch, environment):
     """Fill judge-inputs and module.judged under the caller's compiler/cache guard."""
     base = native.state(root) / 'judge-inputs'
@@ -60,6 +137,8 @@ def prepare_projections(root, workspace, modules, traces, scratch, environment):
         dep_hash = input_hash(inputs)
         live = base / (module.name + '.json')
         projection = current_projection(live, module.name, inputs, dep_hash, executable_sha, traces)
+        if projection is None:
+            projection = recovered_projection(base, live, module.name, dep_hash, executable_sha)
         if projection is None:
             missing.append((module, dep_hash, live))
         else:

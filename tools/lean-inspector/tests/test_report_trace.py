@@ -141,6 +141,21 @@ for name, _, destination in json.loads(pathlib.Path(sys.argv[2]).read_bytes()):
             live.write_text(json.dumps(dict(projection, inputs=[])))
             self.assertEqual(run(), ['P.Consumer'])
             self.assertTrue(modules[1].judged)
+            # Clearing all live classifications leaves only the evidence
+            # delivered by a SHA-verified report shard.
+            auth = live.parent.parent / 'report-candidates'
+            auth.mkdir()
+            for module in modules:
+                row = live.with_name(module.name + '.json')
+                receipt_path = row.with_suffix('.projection-receipt.json')
+                receipt = json.loads(receipt_path.read_text())
+                receipt.pop('projection_sha256')
+                receipt['projection'] = json.loads(row.read_bytes())
+                (auth / (module.name + '.classification.json')).write_text(json.dumps(receipt))
+                receipt_path.unlink()
+                row.unlink()
+            self.assertEqual(run(), [])
+            self.assertTrue(modules[1].judged)
             with runner.open('a') as source:
                 source.write('\n# rebuilt\n')
             self.assertEqual(run(), names)

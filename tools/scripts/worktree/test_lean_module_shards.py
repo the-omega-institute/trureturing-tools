@@ -348,6 +348,14 @@ module_facet report (mod : Module) : System.FilePath := withCurrPackage mod.pkg 
         names = set(self.modules)
         for name in names:
             self.prepare_report(name)
+        proof_dir = self.build / 'lean-inspector/judge-inputs'
+        proof_dir.mkdir(parents=True)
+        def proof(name):
+            projection = dict(module=name, schema='stratalint-judge-input-projection-v1', inputs=[])
+            return dict(algorithm='stratalint-judge-input-types-v2', module=name, compiler_inputs='1' * 16,
+                        projection=projection)
+        for name in names:
+            (proof_dir / (name + '.json.classification.json')).write_text(json.dumps(proof(name)))
         descriptor = pack_shard(self.root, self.modules, names, self.archive, 'a' * 64, kind='report')
         index = dict(kind='report', schema=cache.SCHEMA, source='revision', shards={'Demo': descriptor},
                      targets={n: dict(key='old', shard='Demo') for n in names})
@@ -383,6 +391,9 @@ module_facet report (mod : Module) : System.FilePath := withCurrPackage mod.pkg 
             self.assertTrue(Path(str(candidate) + suffix).is_file())
         self.assertEqual(canonical.read_bytes(), b'previous hot report')
         self.assertFalse(candidate.with_name('Demo.A.zip').exists())
+        for name in names:
+            evidence = candidate.with_name(name + '.classification.json')
+            self.assertEqual(json.loads(evidence.read_bytes()), proof(name))
         snapshot = candidate.read_bytes()
         descriptor['sha256'] = '0' * 64
         with self.assertRaisesRegex(ValueError, 'checksum'):

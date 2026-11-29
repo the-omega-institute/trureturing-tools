@@ -699,6 +699,8 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
                 staged = candidates.intersection(members)
                 if staged:
                     options['report_candidates'] = staged
+                if report_candidates and kind == 'report':
+                    options['projection_receipts'] = True
                 remote.download(row, archive)
                 for member in members:
                     observe_restore(kind, member, 'fetched')
