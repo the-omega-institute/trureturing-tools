@@ -16,7 +16,7 @@ import tempfile
 import time
 import zipfile
 
-TOOLS = Path(__file__).resolve().parents[1]
+TOOLS = Path.cwd() / 'tools'
 sys.path[:0] = [str(TOOLS / 'scripts/worktree'), str(TOOLS / 'scripts/workflow'), str(TOOLS / 'lean-inspector')]
 import ci_pr_lean
 import lean_module_cache as cache
@@ -32,6 +32,7 @@ CASES = {
 }
 SCENARIOS = ('local', 'remote', 'partial', 'cold')
 CONFIGS = [('lake', 1), ('direct', 1), ('direct', 2)]
+HISTORICAL_SHA = 'a2d75f29ea362eb61e56ac2d3fc2c39ba13e1953'
 BUDGETS = {218: (30, 60, 90, 180), 219: (30, 60, 90, 180), 373: (45, 90, 150, 300)}
 ROOT = Path.cwd()
 BUILD = ROOT / '.lake/build'
@@ -59,6 +60,50 @@ def names_hash(names):
 def pinned(scope):
     sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     require(sha == CASES[scope][0], 'incorrect historical checkout ' + sha)
+    pin = read(ROOT / 'Meta/tools-release.json')
+    require((TOOLS / '.release-sha256').read_text().strip() == pin['sha256'], 'installed tools differ from pin')
+
+
+def historical():
+    return read(ROOT / 'Meta/tools-release.json')['source_sha'] == HISTORICAL_SHA
+
+
+def prepare(area):
+    # Split only the benchmark preparation. The host runs the normal writer
+    # once around the same discovery, target graph and program verification.
+    import build_inputs
+    import scoped
+    roots = scoped.parse_targets((area / 'targets').read_text())
+    with tempfile.TemporaryDirectory(dir=area) as directory:
+        temporary = Path(directory)
+        entry = scoped.Entry(ROOT, temporary, temporary, driver='lake')
+        entry.provision()
+        scope, _ = entry.discover(roots, writer_owned=True)
+        before = time.monotonic()
+        common = list(build_inputs.FACET_PROGRAMS)
+        extra = sorted(set(build_inputs.TOOLS) - set(common))
+        require(extra == ['leanInspector/reportWorkspace'], 'report preparation targets changed')
+        subprocess.run(entry.lake_workspace('--log-level=error', 'build', *common,
+                       *scoped.preparation_targets(scope)), env=entry.environment, check=True)
+        common_seconds = time.monotonic() - before
+        reader = STATE / 'producer/bin/reportWorkspace'
+        def stamp():
+            if reader.is_file():
+                info = reader.stat()
+                return (info.st_ino, info.st_ctime_ns, info.st_size)
+            return None
+        before_reader = stamp()
+        start = time.monotonic()
+        subprocess.run(entry.lake_workspace('--log-level=info', 'build', *extra),
+                       env=entry.environment, check=True)
+        built = time.monotonic()
+        after_reader = stamp()
+        require(after_reader is not None, 'preparation did not produce reportWorkspace')
+        build_inputs.prepare_server(environment=entry.environment)
+        save(area / 'report-prepare.json', dict(common_target_seconds=common_seconds,
+            extra_targets=extra, extra_build_seconds=built - start,
+            workspace_readers_rebuilt=int(before_reader != after_reader),
+            program_verifications=1, program_verification_seconds=time.monotonic() - built))
 
 
 def plan(area, scope):
@@ -97,6 +142,10 @@ def report_hashes(report):
     return {suffix: public.digest(public.member(report, suffix)) for suffix in public.SUFFIXES}
 
 
+def semantic_digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
 def checked_members(scope, selection):
     names = sorted(row['module'] for row in selection['modules'])
     require(len(names) == len(set(names)) == scope and names_hash(names) == CASES[scope][1],
@@ -129,7 +178,8 @@ def seed(area, scope):
     names = checked_members(scope, scope_data)
     work = read(output / 'logs/work.json')
     require(sorted(work['extracted_module_names']) == names and not work['compiled_modules'], 'Lake reference was not cold')
-    origins = read(public.member(report, '.provenance.json'))['module_origins']
+    provenance = read(public.member(report, '.provenance.json'))
+    origins = provenance['module_origins']
     expected_origin = public.production_origin(ROOT, STATE / 'producer/bin/reportInspector')
     for name in names:
         require(all(origins[name][key] == value for key, value in expected_origin.items()),
@@ -142,7 +192,11 @@ def seed(area, scope):
     modules, targets = cache.checkout_targets(ROOT, kind='report', requested=names)
     compiler = compiled_files(modules, scope_data)
     save(area / 'compiled.json', compiler)
-    save(area / 'reference.json', dict(outputs=report_hashes(report), omitted=omitted, names=names))
+    semantic_origins = {n: {k:v for k,v in row.items() if k not in expected_origin}
+                        for n,row in origins.items()}
+    save(area / 'reference.json', dict(outputs=report_hashes(report), omitted=omitted, names=names,
+        semantic_origins_sha256=semantic_digest(semantic_origins), source_inputs_sha256=semantic_digest(provenance['inputs']),
+        production_origin=expected_origin))
     local = area / 'local'
     local.mkdir()
     for name in names:
@@ -183,8 +237,9 @@ def restore_remote(area, scenario, names, artifact):
                 require(row == index['shards']['scope'], 'unregistered shard request')
                 os.link(stage / 'report.tar.gz', path)
 
+        options = {'report_candidates': True} if os.environ['STRATALINT_SCOPED_REPORT_DRIVER'] == 'direct' else {}
         hits = cache.restore_artifacts(ROOT, modules, targets, index, set(names), DownloadedShard(), BUILD, 'report',
-                                       report_candidates=os.environ['STRATALINT_SCOPED_REPORT_DRIVER'] == 'direct')
+                                       **options)
         return sorted(hits), outer.stat().st_size
 
 
@@ -269,9 +324,20 @@ def consumers(area, report):
                  '--targets-from', str(area / 'roots'), '--paths-from', str(area / 'documents')],
                 ['dotnet', ci_pr_lean.CLI, 'check-current', *args],
                 ['dotnet', ci_pr_lean.CLI, 'check-delta', '--protected-base', read(area / 'plan.json')['base'], *args]]
-    codes = [subprocess.run(cmd, env=dict(os.environ, DOTNET_GCConserveMemory='9')).returncode for cmd in commands]
+    codes, verdicts = [], []
+    for index, cmd in enumerate(commands):
+        process = subprocess.run(cmd, env=dict(os.environ, DOTNET_GCConserveMemory='9'), stdout=subprocess.PIPE)
+        sys.stdout.buffer.write(process.stdout)
+        sys.stdout.flush()
+        codes.append(process.returncode)
+        if index == 0:
+            verdicts.append(hashlib.sha256(process.stdout).hexdigest())
+        else:
+            records = [json.loads(line) for line in process.stdout.splitlines() if line.startswith(b'{"executed":')]
+            require(len(records) == 1, 'admission command did not print its verdict')
+            verdicts.append(semantic_digest(records[0]))
     require(codes[:2] == [0, 0] and codes[2] in (0, 3), 'consumer verdicts: ' + str(codes))
-    return codes
+    return codes, verdicts
 
 
 def trial(area, scope, repeat, scenario, driver, workers, evidence):
@@ -288,7 +354,8 @@ def trial(area, scope, repeat, scenario, driver, workers, evidence):
                 shutil.copytree(area / 'local' / dirname, STATE / dirname)
     with tempfile.TemporaryDirectory(dir=area) as temporary:
         output = Path(temporary)
-        env = dict(os.environ, STRATALINT_SCOPED_REPORT_DRIVER=driver, STRATALINT_NATIVE_REPORT_WORKERS=str(workers),
+        env = dict(os.environ, STRATALINT_SCOPED_REPORT_DRIVER='lake' if driver == 'historical' else driver,
+                   STRATALINT_NATIVE_REPORT_WORKERS=str(workers),
                    BENCH_ARTIFACT=os.environ.get('BENCH_' + scenario.upper() + '_ID', ''))
         with guard_lake(area, env, driver == 'direct') as env:
             before_swap = swap_pages()
@@ -320,20 +387,25 @@ def trial(area, scope, repeat, scenario, driver, workers, evidence):
         report = output / FILENAME
         checks = report_hashes(report)
         require(checks == manifest['outputs'], 'reference report, materials, attestation or provenance differs')
-        codes = consumers(area, report)
+        codes, verdicts = consumers(area, report)
         consumer_seconds = time.monotonic() - start
         preparation_seconds = float((area / 'build-finish').read_text()) - float((area / 'build-start').read_text())
         compiler = read(area / 'compiled.json')
         require(all(public.digest(ROOT / p) == digest for p,digest in compiler.items()), 'compiler inputs changed')
         require(peak > 0, 'process tree sampled no resident memory')
+        extra = None if historical() else read(area / 'report-prepare.json')
+        request_charge = extra['extra_build_seconds'] + extra['program_verification_seconds'] if driver == 'direct' else 0
         result = dict(scope=scope, snapshot=CASES[scope][0], round=repeat, scenario=scenario, driver=driver,
                       workers=workers, seconds=elapsed, through_consumers_seconds=consumer_seconds,
+                      added_report_preparation=extra, charged_seconds=elapsed + request_charge,
                       compiler_preparation_seconds=preparation_seconds,
                       preparation_and_request_through_consumers_seconds=preparation_seconds + consumer_seconds,
                       peak_tree_rss_bytes=peak, memory_limit_bytes=memory_limit(), rss_sampling_seconds=0.2, swap_pages={k:v-before_swap[k] for k,v in after_swap.items()},
                       restored=len(hits), download_bytes=restored['bytes'], artifact_id=env['BENCH_ARTIFACT'],
+                      semantic_origins_sha256=manifest['semantic_origins_sha256'],
+                      source_inputs_sha256=manifest['source_inputs_sha256'], production_origin=manifest['production_origin'],
                       extracted=expected, classified=discoveries, compiled_modules=work['compiled_modules'], outputs=checks,
-                      consumers=codes, input_scope_hash=CASES[scope][1], pin=read(ROOT/'Meta/tools-release.json'),
+                      consumers=codes, verdicts=verdicts, input_scope_hash=CASES[scope][1], pin=read(ROOT/'Meta/tools-release.json'),
                       compiled_sha256=public.digest(area / 'compiled.json'), image=os.environ.get('ImageVersion'),
                       run=os.environ['GITHUB_RUN_ID'], integration=os.environ['GITHUB_SHA'])
         save(evidence / f'{scope}-{repeat}-{scenario}-{driver}-{workers}.json', result)
@@ -347,32 +419,46 @@ def rounds(area, scope, repeat, evidence):
     evidence.mkdir(exist_ok=True)
     order = list(SCENARIOS)
     order = order[repeat % 4:] + order[:repeat % 4]
+    configs = [('historical', 1)] if historical() else CONFIGS
     for i, scenario in enumerate(order):
-        shift = (repeat + i) % len(CONFIGS)
-        for driver, workers in CONFIGS[shift:] + CONFIGS[:shift]:
+        shift = (repeat + i) % len(configs)
+        for driver, workers in configs[shift:] + configs[:shift]:
             trial(area, scope, repeat, scenario, driver, workers, evidence)
 
 
 def summarize(evidence, output):
     rows = [read(p) for p in evidence.glob('*/*.json')]
-    require(len(rows) == len(CASES)*len(SCENARIOS)*len(CONFIGS)*5, 'incomplete evidence set')
+    configs = [('historical', 1), *CONFIGS]
+    require(len(rows) == len(CASES)*len(SCENARIOS)*len(configs)*5, 'incomplete evidence set')
     summary = []
     for scope in CASES:
         group = [row for row in rows if row['scope'] == scope]
         for r in range(5):
             repetition = [row for row in group if row['round'] == r]
-            for key in ('outputs','compiled_sha256','consumers','pin','snapshot','run','integration'):
+            for key in ('consumers','verdicts','snapshot','run','integration','image','input_scope_hash','compiled_sha256',
+                        'semantic_origins_sha256','source_inputs_sha256'):
                 require(len({json.dumps(row[key], sort_keys=True) for row in repetition}) == 1, f'inconsistent {key} in round {r}')
+            for old in (True, False):
+                same_release = [row for row in repetition if (row['driver'] == 'historical') == old]
+                require(all((row['pin']['source_sha'] == HISTORICAL_SHA) == old for row in same_release),
+                        'wrong tools pin for comparison')
+                for key in ('outputs','verdicts','pin','production_origin','added_report_preparation'):
+                    require(len({json.dumps(row[key], sort_keys=True) for row in same_release}) == 1,
+                            f'inconsistent {key} for one tools release in round {r}')
+            for suffix in ('', '.sha256', '.materials.zip', '.input.attestation'):
+                require(len({row['outputs'][suffix] for row in repetition}) == 1,
+                        'historical and candidate report content differs: ' + suffix)
         partial = {tuple(row['extracted']) for row in group if row['scenario'] == 'partial'}
         require(len(partial) == 1 and len(next(iter(partial))) == (19 if scope == 373 else 11),
                 'partial cache omitted a different set of modules between rounds')
         for scenario, budget in zip(SCENARIOS, BUDGETS[scope], strict=True):
             candidates = []
-            for driver, workers in CONFIGS:
+            for driver, workers in configs:
                 sample = [r for r in group if (r['scenario'],r['driver'],r['workers']) == (scenario,driver,workers)]
                 require(sorted(r['round'] for r in sample) == list(range(5)), 'missing or duplicate round')
-                median = statistics.median(r['seconds'] for r in sample)
+                median = statistics.median(r['charged_seconds'] for r in sample)
                 candidates.append(dict(driver=driver, workers=workers, median_seconds=median,
+                                       median_request_seconds=statistics.median(r['seconds'] for r in sample),
                                        peak_tree_rss_bytes=max(r['peak_tree_rss_bytes'] for r in sample),
                                        memory_within_limit=all(r['peak_tree_rss_bytes'] <= r['memory_limit_bytes'] for r in sample),
                                        swap_free=all(not any(r['swap_pages'].values()) for r in sample)))
@@ -389,7 +475,7 @@ def summarize(evidence, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest='command', required=True)
-    for name in ('plan', 'seed', 'round', 'request', 'summary'):
+    for name in ('plan', 'prepare', 'seed', 'round', 'request', 'summary'):
         p = subs.add_parser(name)
         if name != 'summary':
             p.add_argument('--area', required=True, type=Path)
@@ -408,6 +494,8 @@ def main():
         summarize(args.evidence, args.output)
     elif args.command == 'plan':
         plan(args.area, args.scope)
+    elif args.command == 'prepare':
+        prepare(args.area)
     elif args.command == 'seed':
         seed(args.area, args.scope)
     elif args.command == 'request':
