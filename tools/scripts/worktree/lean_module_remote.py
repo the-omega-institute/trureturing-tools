@@ -396,7 +396,17 @@ class Remote:
         timeout = host.remaining(self.deadline)
         if operation != 'list':
             timeout = min(timeout, 1800, 120 + int(args[2]) / 524288)
-        result = subprocess.run(cmd, cwd=self.root, timeout=timeout)
+        if operation == 'get' and (runner_temp := os.environ.get('RUNNER_TEMP')):
+            # A killed Node process cannot remove its SDK download/extraction files.
+            # Share the installed SDK while keeping this GET's temporary files private.
+            sdk = Path(runner_temp).resolve() / 'lean-actions-sdk'
+            sdk.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=runner_temp) as scratch:
+                (Path(scratch) / 'lean-actions-sdk').symlink_to(sdk, target_is_directory=True)
+                result = subprocess.run(cmd, cwd=self.root, timeout=timeout,
+                                        env=dict(os.environ, RUNNER_TEMP=scratch, TMPDIR=scratch))
+        else:
+            result = subprocess.run(cmd, cwd=self.root, timeout=timeout)
         if result.returncode == 4 and operation == 'get':
             return False
         result.check_returncode()
@@ -421,10 +431,23 @@ class Remote:
         return rows
 
     def get_compiler_cache(self, kind, key, row, path):
-        if not self.compiler_cache('get', kind, key, row['sha256'], str(row['bytes']), path.resolve()):
-            raise CompilerCacheMiss(key)
-        if path.stat().st_size != row['bytes'] or host.archive_sha(path, self.deadline) != row['sha256']:
-            raise ValueError('compiler cache payload differs from its address: ' + key)
+        for attempt in range(2):
+            with tempfile.TemporaryDirectory(dir=path.parent) as stage:
+                payload = Path(stage) / 'payload'
+                try:
+                    found = self.compiler_cache('get', kind, key, row['sha256'], str(row['bytes']), payload.resolve())
+                except subprocess.TimeoutExpired:
+                    if attempt:
+                        raise
+                    host.remaining(self.deadline)
+                    print(f'Compiler cache GET timed out for {key}, retrying once', file=sys.stderr, flush=True)
+                    continue
+                if not found:
+                    raise CompilerCacheMiss(key)
+                if payload.stat().st_size != row['bytes'] or host.archive_sha(payload, self.deadline) != row['sha256']:
+                    raise ValueError('compiler cache payload differs from its address: ' + key)
+                payload.replace(path)
+                return
 
     def fetch(self, tag, asset, path):
         digest = (asset.get('digest') or '').removeprefix('sha256:')
