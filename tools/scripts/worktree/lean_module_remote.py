@@ -334,7 +334,7 @@ class Remote:
         return self.http.api(path, method=method, payload=json_body(fields) if fields else None,
                              headers={'Content-Type': 'application/json'} if fields else None)
 
-    def catalog(self, tag, *, refresh=False, create=False, published_only=False):
+    def catalog(self, tag, *, refresh=False, create=False, published_only=False, writing=False):
         if not self.accepts_tag(tag):
             raise ValueError('invalid module cache release tag')
         if tag in self.inventory and not refresh and (self.inventory[tag] or not create):
@@ -352,19 +352,25 @@ class Remote:
                                    target_commitish=TAG.fullmatch(tag)[1], make_latest='false')
             except host.GitHubCommandError:
                 release = self.api('releases/tags/' + tag)
-        if published_only and release['tag_name'] == tag and (release['draft'] or release.get('prerelease')):
-            return None
-        if release['tag_name'] != tag or release['draft'] or release.get('prerelease'):
+        if release['tag_name'] != tag:
             raise ValueError('unexpected module Release: ' + tag)
+        regular = not release['draft'] and not release.get('prerelease')
+        if not regular:
+            self.inventory.pop(tag, None)
+            if published_only:
+                return None
+            if create or writing or release['draft']:
+                raise ValueError('unexpected module Release: ' + tag)
         assets = {row['name']: row for row in release['assets']}
         self.release_pages[tag] = release.get('name'), release.get('body')
         entry = release['id'], assets
-        self.inventory[tag] = entry
+        if regular:
+            self.inventory[tag] = entry
         return entry
 
     def present(self, index):
         tag = index['version']
-        release, _ = self.catalog(tag)
+        release, _ = self.catalog(tag, writing=True)
         version = None
         if (self.root / 'lake-manifest.json').is_file():
             revision, checkout_version = publication_mathlib(self.root)
@@ -590,7 +596,7 @@ class Remote:
         parts = chain((1,), range(first_overflow, stop, self.lanes))
         for part in parts:
             tag = version if part == 1 else f'{version}-part-{part}'
-            catalog = self.catalog(tag, create=self.lane is None or part != 1)
+            catalog = self.catalog(tag, create=self.lane is None or part != 1, writing=True)
             if catalog is None:
                 raise ValueError('planner did not prepare module Release: ' + tag)
             release, assets = catalog

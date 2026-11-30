@@ -595,12 +595,20 @@ class VersionedShards(unittest.TestCase):
         old = self.plan('a' * 40)
         self.remote.publish(dict(old, shards={'Small': self.save(old, b'old')}))
         new = self.plan('b' * 40, fingerprint='e')
-        self.remote.publish(dict(new, shards={'Small': self.save(new, b'new')}))
+        new_shard = self.save(new, b'new')
+        self.remote.publish(dict(new, shards={'Small': new_shard}))
         release = self.service.releases[new['version']]
         for state in ('draft', 'prerelease'):
             with self.subTest(state=state), patch.dict(release, {state: True}):
                 self.assertEqual(self.remote.latest()['source'], old['source'])
                 self.assertIsNone(self.remote.published(new['version']))
+                with self.assertRaisesRegex(ValueError, 'unexpected module Release'):
+                    self.remote.save_publication_layout(new['version'], {})
+                if state == 'prerelease':
+                    self.ci.clear()
+                    archive = self.root / 'historical-shard'
+                    self.remote.download(new_shard, archive)
+                    self.assertEqual(gzip.decompress(archive.read_bytes()), b'new')
 
     def test_independent_report_release_and_promotion(self):
         report = transport.Remote(self.root, kind='report')
