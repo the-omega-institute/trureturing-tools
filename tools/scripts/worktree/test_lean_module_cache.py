@@ -719,6 +719,53 @@ class ModuleReleases(unittest.TestCase):
         self.assertEqual(cache.pending_compiler_shards(plan, self.remote), dict(lanes=[], units=[], lane_units={}))
         self.assertEqual(set(cache.finish(plan, self.remote)['targets']), set(own))
 
+    def test_late_checkpoint_uses_exact_prerequisites_and_survives_eviction(self):
+        from lean_module_remote import CompilerCacheMiss
+        plan = self.dag_plan(workers=4)
+        dag = plan['compiler_dag']
+        units = dag['units']
+        key = next(k for k in units if 'D5.C' in units[k]['members'])
+        parents = sorted(set(units[key]['deps']), key=lambda k: -units[k]['rank'])
+
+        def run(keys, received):
+            shutil.rmtree(self.root / PROJECT_BUILD, ignore_errors=True)
+            return assigned_units(self.root, plan, keys, received, self.remote,
+                                  worker_modules(self.root, dag), self.root / 'units')
+
+        prerequisites = run(parents, {})[3]
+        expected = run([key], prerequisites)[3]
+        cache_id = expected[key]['cache_id']
+        address = self.remote.cache_entries('unit')[cache_id]
+        with patch.dict(os.environ, LEAN_COMPILER_UNIT_LOOKUP='1'), patch.object(
+                self.remote, 'lookup_compiler_unit', create=True, return_value=address) as lookup:
+            self.compiled.clear()
+            saves = self.remote.saves.copy()
+            _, _, count, result = run([key], prerequisites)
+            lookup.assert_called_once_with(cache_id)
+            self.assertEqual(result, expected)
+            self.assertEqual((count, self.compiled, self.remote.saves), (0, [], saves))
+            self.lake('--no-build', 'build', '+D5.C:leanArts')
+            lookup.reset_mock()
+            run([key], {**prerequisites, **expected})
+            lookup.assert_not_called()
+
+            download = self.remote.download
+            def evict(row, path):
+                if row.get('cache_id') == cache_id:
+                    raise CompilerCacheMiss(cache_id)
+                download(row, path)
+
+            with patch.object(self.remote, 'download', side_effect=evict):
+                _, _, count, result = run([key], prerequisites)
+            self.assertGreater(count, 0)
+            self.assertEqual(result[key]['cache_id'], cache_id)
+
+            # Corrupt archive bytes cannot produce a receipt or silently reuse a local target.
+            data_key = cache_id, expected[key]['sha256']
+            with patch.dict(self.remote.unit_artifacts, {data_key: b'corrupt'}), self.assertRaisesRegex(
+                    ValueError, 'checkpoint differs|checksum'):
+                run([key], prerequisites)
+
     def test_worker_repairs_a_stale_import_and_keeps_a_matching_consumer(self):
         from lean_module_dag import encode_scope, unit_key, unit_row
 

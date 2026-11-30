@@ -457,6 +457,28 @@ class VersionedShards(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 remote.compiler_cache('get', *args)
 
+    def test_optional_unit_lookup_is_bounded_and_backs_off_after_service_failure(self):
+        remote = transport.Remote(self.root)
+        key = 'a' * 64
+        addresses = [None, dict(sha256='b' * 64, bytes=42), 'timeout']
+        def run(cmd, **kwargs):
+            self.assertEqual(cmd[2:5], ['compiler-cache-lookup', 'unit', key])
+            self.assertLessEqual(kwargs['timeout'], 8)
+            address = addresses.pop(0)
+            if address == 'timeout':
+                raise subprocess.TimeoutExpired(cmd, 8)
+            if address:
+                cmd[-1].write_text(json.dumps(address))
+            return subprocess.CompletedProcess(cmd, 0 if address else 4)
+
+        with patch.object(transport.subprocess, 'run', side_effect=run) as probe:
+            self.assertIsNone(remote.lookup_compiler_unit(key))
+            self.assertEqual(remote.lookup_compiler_unit(key), dict(version=transport.ACTIONS_CACHE,
+                                                                   sha256='b' * 64, bytes=42))
+            self.assertIsNone(remote.lookup_compiler_unit(key))
+            self.assertIsNone(remote.lookup_compiler_unit(key))
+            self.assertEqual(probe.call_count, 3)
+
     def test_stalled_compiler_get_retries_with_clean_files_and_remaining_deadline(self):
         remote = transport.Remote(self.root)
         target = self.root / 'compiler.tar.gz'
