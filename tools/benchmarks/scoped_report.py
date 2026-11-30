@@ -2,7 +2,7 @@
 """Measure the scoped report on a pinned consumer checkout on GitHub-hosted ARM."""
 import argparse
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -340,7 +340,7 @@ def consumers(area, report):
     return codes, verdicts
 
 
-def trial(area, scope, repeat, scenario, driver, workers, evidence):
+def trial(area, scope, repeat, scenario, driver, workers, evidence, cgroup_parent=None, launcher=None):
     manifest = read(area / 'reference.json')
     names = manifest['names']
     clear_report_state()
@@ -357,21 +357,34 @@ def trial(area, scope, repeat, scenario, driver, workers, evidence):
         env = dict(os.environ, STRATALINT_SCOPED_REPORT_DRIVER='lake' if driver == 'historical' else driver,
                    STRATALINT_NATIVE_REPORT_WORKERS=str(workers),
                    BENCH_ARTIFACT=os.environ.get('BENCH_' + scenario.upper() + '_ID', ''))
-        with guard_lake(area, env, driver == 'direct') as env:
+        observation = nullcontext(None)
+        if cgroup_parent:
+            import request_cgroup
+            observation = request_cgroup.sample(cgroup_parent)
+        command = [sys.executable, __file__, 'request', '--area', area, '--output', output, '--scenario', scenario]
+        with guard_lake(area, env, driver == 'direct') as env, observation as sample:
             before_swap = swap_pages()
             start = time.monotonic()
-            with subprocess.Popen([sys.executable, __file__, 'request', '--area', area, '--output', output,
-                                   '--scenario', scenario], env=env) as process:
-                peak = tree_rss(process.pid)
+            if sample:
+                process, pid = request_cgroup.launch(sample[0], launcher, command, env)
+            else:
+                process = subprocess.Popen(command, env=env)
+                pid = process.pid
+            with process:
+                peak = tree_rss(pid)
                 while process.poll() is None:
-                    peak = max(peak, tree_rss(process.pid))
+                    peak = max(peak, tree_rss(pid))
                     try:
                         process.wait(timeout=0.2)
                     except subprocess.TimeoutExpired:
                         pass
                 elapsed = time.monotonic() - start
-                require(process.returncode == 0, 'scoped request failed: ' + str(process.returncode))
             after_swap = swap_pages()
+            if sample:
+                request_cgroup.finish(*sample, pid, process.returncode, start, elapsed, before_swap, after_swap, swap_pages)
+                if process.returncode:
+                    print(json.dumps(sample[1], sort_keys=True), file=sys.stderr, flush=True)
+            require(process.returncode == 0, 'scoped request failed: ' + str(process.returncode))
         work = read(output / 'logs/work.json')
         checked_members(scope, read(output / 'logs/selected-modules.json'))
         actions = [json.loads(line) for line in (output / 'logs/module-work.jsonl').read_text().splitlines()]
@@ -408,28 +421,48 @@ def trial(area, scope, repeat, scenario, driver, workers, evidence):
                       consumers=codes, verdicts=verdicts, input_scope_hash=CASES[scope][1], pin=read(ROOT/'Meta/tools-release.json'),
                       compiled_sha256=public.digest(area / 'compiled.json'), image=os.environ.get('ImageVersion'),
                       run=os.environ['GITHUB_RUN_ID'], integration=os.environ['GITHUB_SHA'])
+        if sample:
+            result['request_cgroup'] = sample[1]
+            request_cgroup.attributed(result)
         save(evidence / f'{scope}-{repeat}-{scenario}-{driver}-{workers}.json', result)
         print(json.dumps({k:result[k] for k in ('scope','round','driver','workers','scenario','seconds','peak_tree_rss_bytes')}),
               flush=True)
 
 
-def rounds(area, scope, repeat, evidence):
+def rounds(area, scope, repeat, evidence, cgroup_parent=None):
     pinned(scope)
     require(platform.machine() == 'aarch64' and os.environ['RUNNER_ARCH'] == 'ARM64', 'hosted ARM runner required')
     evidence.mkdir(exist_ok=True)
     order = list(SCENARIOS)
     order = order[repeat % 4:] + order[:repeat % 4]
     configs = [('historical', 1)] if historical() else CONFIGS
-    for i, scenario in enumerate(order):
-        shift = (repeat + i) % len(configs)
-        for driver, workers in configs[shift:] + configs[:shift]:
-            trial(area, scope, repeat, scenario, driver, workers, evidence)
+    with tempfile.TemporaryDirectory(dir=area) if cgroup_parent else nullcontext(None) as tmp:
+        launcher = None
+        if tmp:
+            launcher = Path(tmp).resolve() / 'cgroup-launch'
+            subprocess.run(['cc', '-O2', '-Wall', '-Werror', Path(__file__).with_name('cgroup_launch.c'),
+                            '-o', launcher], check=True)
+        for i, scenario in enumerate(order):
+            shift = (repeat + i) % len(configs)
+            for driver, workers in configs[shift:] + configs[:shift]:
+                trial(area, scope, repeat, scenario, driver, workers, evidence, cgroup_parent, launcher)
 
 
-def summarize(evidence, output):
+def select(candidates, budget):
+    eligible = [c for c in candidates if c['driver']=='direct' and c['memory_within_limit'] and c['swap_free']]
+    best = min((c['median_seconds'] for c in eligible), default=float('inf'))
+    qualified = [c for c in eligible if c['median_seconds'] <= min(budget, best * 1.05)]
+    return min(qualified, key=lambda c:c['workers']) if qualified else None
+
+
+def summarize(evidence, output, request_groups=False):
     rows = [read(p) for p in evidence.glob('*/*.json')]
     configs = [('historical', 1), *CONFIGS]
     require(len(rows) == len(CASES)*len(SCENARIOS)*len(configs)*5, 'incomplete evidence set')
+    if request_groups:
+        import request_cgroup
+        require(all('request_cgroup' in row for row in rows), 'incomplete request cgroup evidence')
+        request_cgroup.validate_set(rows)
     summary = []
     for scope in CASES:
         group = [row for row in rows if row['scope'] == scope]
@@ -453,6 +486,7 @@ def summarize(evidence, output):
                 'partial cache omitted a different set of modules between rounds')
         for scenario, budget in zip(SCENARIOS, BUDGETS[scope], strict=True):
             candidates = []
+            attributed = []
             for driver, workers in configs:
                 sample = [r for r in group if (r['scenario'],r['driver'],r['workers']) == (scenario,driver,workers)]
                 require(sorted(r['round'] for r in sample) == list(range(5)), 'missing or duplicate round')
@@ -462,14 +496,16 @@ def summarize(evidence, output):
                                        peak_tree_rss_bytes=max(r['peak_tree_rss_bytes'] for r in sample),
                                        memory_within_limit=all(r['peak_tree_rss_bytes'] <= r['memory_limit_bytes'] for r in sample),
                                        swap_free=all(not any(r['swap_pages'].values()) for r in sample)))
-            eligible = [c for c in candidates if c['driver']=='direct' and c['memory_within_limit'] and c['swap_free']]
-            best = min((c['median_seconds'] for c in eligible), default=float('inf'))
-            qualified = [c for c in eligible if c['median_seconds'] <= min(budget, best * 1.05)]
-            choice = min(qualified, key=lambda c:c['workers']) if qualified else None
-            summary.append(dict(scope=scope, scenario=scenario, budget=budget, candidates=candidates, selected=choice))
+                if request_groups:
+                    attributed.append(dict(candidates[-1], swap_free=all(request_cgroup.attributed(r) for r in sample)))
+            result = dict(scope=scope, scenario=scenario, budget=budget, candidates=candidates, selected=select(candidates, budget))
+            if request_groups:
+                result['request_cgroup'] = dict(candidates=attributed, selected=select(attributed, budget))
+            summary.append(result)
     save(output, summary)
     print(json.dumps(summary, indent=2))
-    require(all(s['selected'] for s in summary), 'one or more ARM medians missed the acceptance budget')
+    verdicts = [s['request_cgroup'] for s in summary] if request_groups else summary
+    require(all(s['selected'] for s in verdicts), 'one or more ARM medians missed the acceptance budget')
 
 
 def main():
@@ -487,11 +523,14 @@ def main():
             p.add_argument('--output', required=True, type=Path)
         if name == 'request':
             p.add_argument('--scenario', required=True, choices=SCENARIOS)
+        if name == 'summary':
+            p.add_argument('--request-cgroup', action='store_true', help='require complete prospective cgroup evidence')
         if name == 'round':
+            p.add_argument('--cgroup-parent', type=Path, help='delegated parent of the observer and request leaves')
             p.add_argument('--repeat', required=True, choices=range(5), type=int)
     args = parser.parse_args()
     if args.command == 'summary':
-        summarize(args.evidence, args.output)
+        summarize(args.evidence, args.output, args.request_cgroup)
     elif args.command == 'plan':
         plan(args.area, args.scope)
     elif args.command == 'prepare':
@@ -501,7 +540,7 @@ def main():
     elif args.command == 'request':
         request(args.area, args.output, args.scenario)
     else:
-        rounds(args.area, args.scope, args.repeat, args.evidence)
+        rounds(args.area, args.scope, args.repeat, args.evidence, args.cgroup_parent)
 
 
 if __name__ == '__main__':

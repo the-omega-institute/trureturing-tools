@@ -54,6 +54,7 @@ def check(*arguments):
 def standalone():
     check(sys.executable, ".github/scripts/test-preview-source.py")
     check(sys.executable, ".github/scripts/test-adopt-tools.py")
+    check(sys.executable, "-B", ".github/scripts/test-request-cgroup.py")
     check(sys.executable, "-B", ".github/scripts/truth_release/test_report.py")
     check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/worktree",
           "-p", "test_lean_compile_layers.py")
