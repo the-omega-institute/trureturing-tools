@@ -43,7 +43,7 @@ class Service:
             self.releases[tag] = release
             return release
         if path.startswith('releases/assets/'):
-            assert args['method'] == 'PATCH' and body.get('label') in ('', transport.VERIFIED_INDEX)
+            assert args['method'] == 'PATCH' and body.get('label') in ('', transport.VERIFIED_INDEX, transport.VERIFIED_REPORT_INDEX)
             asset_id = int(path.split('/')[-1])
             asset = next(a for r in self.releases.values() for a in r['assets'] if a['id'] == asset_id)
             asset.update(body)
@@ -112,7 +112,8 @@ class Service:
         if any(a['name'] == name for a in release['assets']):
             raise transport.host.GitHubCommandError(1, ['gh'], stderr='HTTP 422: already_exists')
         if 'label' in params:
-            assert name == transport.INDEX and params['label'] == [transport.VERIFIED_INDEX]
+            expected = transport.VERIFIED_REPORT_INDEX if tag.endswith('-report') else transport.VERIFIED_INDEX
+            assert name == transport.INDEX and params['label'] == [expected]
         asset = {'name': name, 'label': params.get('label', [None])[0], 'digest': 'sha256:' + hashlib.sha256(payload).hexdigest(),
                  'id': self.uploads + 1, 'size': len(payload), 'state': 'uploaded'}
         self.files[tag, name] = payload
@@ -644,6 +645,8 @@ class VersionedShards(unittest.TestCase):
         report.stage_index(second)
         self.assertEqual(report.staged_index(second['version']), second)
         self.assertIsNone(report.published(second['version']))
+        self.assertIn((second['version'], transport.CANDIDATE), self.service.files)
+        self.assertNotIn((second['version'], transport.INDEX), self.service.files)
         self.assertEqual(report.latest(), first)
         def break_metadata(index, **kwargs):
             if index['source'] == b:
@@ -657,13 +660,13 @@ class VersionedShards(unittest.TestCase):
         with verify(second), patch.object(report, 'api', side_effect=wrong_tag):
             with self.assertRaisesRegex(ValueError, 'tag differs'):
                 report.promote(second['version'])
-        self.assertNotIn((second['version'], transport.PROMOTED), self.service.files)
+        self.assertNotIn((second['version'], transport.INDEX), self.service.files)
         with verify(second), patch.object(report, 'clear_indexed_labels', side_effect=break_metadata):
             with self.assertRaisesRegex(OSError, 'metadata failed'):
                 report.promote(second['version'])
         self.assertIsNone(report.published(second['version']))
         self.assertEqual(report.latest(), first)
-        self.assertNotIn((second['version'], transport.PROMOTED), self.service.files)
+        self.assertNotIn((second['version'], transport.INDEX), self.service.files)
         with verify(second):
             report.promote(second['version'])
         self.assertEqual(report.published(first['version']), first)
@@ -677,7 +680,19 @@ class VersionedShards(unittest.TestCase):
             report.publish(older)
         self.assertEqual(report.published(older['version']), older)
         self.assertEqual(report.latest(), second)
-
+        self.assertNotIn((second['version'], transport.PROMOTED), self.service.files)
+        legacy = index('1' * 40)
+        old_path = self.root / transport.INDEX
+        old_data = transport.json_body(legacy)
+        old_path.write_bytes(old_data)
+        report.stage(legacy['version'], transport.INDEX, old_path, hashlib.sha256(old_data).hexdigest())
+        old_asset, = self.service.releases[legacy['version']]['assets']
+        old_asset['label'] = ''
+        self.assertIsNone(report.published(legacy['version']))
+        with verify(legacy):
+            report.promote(legacy['version'])
+        self.assertEqual(report.published(legacy['version']), legacy)
+        self.assertEqual(old_asset['label'], transport.VERIFIED_REPORT_INDEX)
 
     def marker(self, version, filename, contents):
         path = self.root / filename

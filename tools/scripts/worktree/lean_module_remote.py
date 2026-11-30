@@ -32,6 +32,7 @@ MARKER = 'heads/lean-modules-published'
 INDEX = 'index.json'
 CANDIDATE = 'candidate-index.json'
 VERIFIED_INDEX = 'verified-compiler-index'
+VERIFIED_REPORT_INDEX = 'verified-report-index'
 LAYOUT = 'publication-layout.json'
 COMPILER_PLAN = 'compiler-plan-v2.json'
 PROMOTED = 'published.json'
@@ -259,6 +260,7 @@ class Remote:
             raise ValueError('invalid module Release kind')
         self.kind = kind
         self.suffix = '-report' if kind == 'report' else ''
+        self.verified_label = VERIFIED_REPORT_INDEX if kind == 'report' else VERIFIED_INDEX
         self.marker = MARKER + self.suffix
         self.lane = lane
         self.lanes = lanes
@@ -602,7 +604,7 @@ class Remote:
             if not existing and not primary_metadata and len(assets) >= CAPACITY:
                 continue
             if not existing:
-                params = urlencode(dict(name=name, label=VERIFIED_INDEX) if self.kind == 'compiler' and name == INDEX
+                params = urlencode(dict(name=name, label=self.verified_label) if name == INDEX
                                    else dict(name=name))
                 url = f'https://uploads.github.com/repos/{host.REPO}/releases/{release}/assets?{params}'
                 try:
@@ -678,7 +680,7 @@ class Remote:
             if promotion['digest'] != 'sha256:' + hashlib.sha256(evidence).hexdigest():
                 raise ValueError('module promotion differs from release index')
             return True
-        return self.marker_source() == TAG.fullmatch(version)[1]
+        return index.get('label') == self.verified_label or self.marker_source() == TAG.fullmatch(version)[1]
 
     def published(self, version):
         """Read a promoted source after the rolling marker has already advanced."""
@@ -693,15 +695,6 @@ class Remote:
         ref = self.api('git/ref/tags/' + version)['object']
         if ref['type'] != 'commit' or ref['sha'] != TAG.fullmatch(version)[1]:
             raise ValueError('module tag differs from its claimed source')
-
-    def record_promotion(self, index):
-        data = json_body(index)
-        evidence = json_body({'index_digest': 'sha256:' + hashlib.sha256(data).hexdigest(),
-                              'version': index['version']})
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / PROMOTED
-            path.write_bytes(evidence)
-            self.stage(index['version'], PROMOTED, path, hashlib.sha256(evidence).hexdigest())
 
     def matches_checkpoint(self, tag, asset, fingerprint):
         if asset.get('label'):
@@ -852,8 +845,7 @@ class Remote:
             raise ValueError('invalid staged module version')
         catalog = self.catalog(version, refresh=True)
         assets = catalog[1] if catalog else {}
-        names = (CANDIDATE, INDEX) if self.kind == 'compiler' else (INDEX,)
-        for name in names:
+        for name in (CANDIDATE, INDEX):
             asset = assets.get(name)
             if asset and asset['state'] == 'uploaded':
                 index = self.read_index(version, name)
@@ -997,8 +989,7 @@ class Remote:
         with tempfile.TemporaryDirectory() as stage:
             path = Path(stage) / INDEX
             path.write_bytes(data)
-            name = CANDIDATE if self.kind == 'compiler' else INDEX
-            version, asset = self.stage(index['version'], name, path, digest)
+            version, asset = self.stage(index['version'], CANDIDATE, path, digest)
             readback = Path(stage) / 'readback'
             self.fetch(version, asset, readback)
             key = 'lean-module-index-' + source + self.suffix
@@ -1014,38 +1005,20 @@ class Remote:
         if index is None:
             raise ValueError('complete staged module index unavailable: ' + version)
         source = index['source']
-        if self.kind == 'compiler':
-            return self.promote_compiler(index)
-        digest = hashlib.sha256(json_body(index)).hexdigest()
-        if os.environ.get('LEAN_REPORT_VERIFIED_INDEX_SHA256') != digest:
-            raise ValueError('report publication requires the verified index digest')
-        if self.published(version) is not None:
-            return 'published'
-        self.require_source_tag(version)
-        current = self.current()
-        if current and current != source:
-            comparison = self.api(f'compare/{current}...{source}?per_page=1')
-            ancestor = comparison['merge_base_commit']['sha']
-            if ancestor not in (current, source):
-                raise ValueError('divergent report publication')
-        if index.get('compiler_version') != PREFIX + source:
-            raise ValueError('report index differs from its compiler source')
-        if self.confirmed(index['shards']).keys() != index['shards'].keys():
-            raise ValueError('staged module index references an unavailable shard')
-        self.present(index)
-        self.clear_indexed_labels(index)
-        self.record_promotion(index)
-        if self.published(version) != index:
-            raise ValueError('report promotion receipt did not persist')
-        return 'published'
-
-    def promote_compiler(self, index):
-        version = index['version']
         data = json_body(index)
         digest = hashlib.sha256(data).hexdigest()
-        expected = os.environ.get('LEAN_COMPILER_VERIFIED_INDEX_SHA256')
-        if expected is None or expected != digest:
-            raise ValueError('compiler publication requires the verified index digest')
+        expected = os.environ.get(f'LEAN_{self.kind.upper()}_VERIFIED_INDEX_SHA256')
+        if expected != digest:
+            raise ValueError(f'{self.kind} publication requires the verified index digest')
+        if self.kind == 'report':
+            self.require_source_tag(version)
+            if index.get('compiler_version') != PREFIX + source:
+                raise ValueError('report index differs from its compiler source')
+            current = self.current()
+            if current and current != source:
+                comparison = self.api(f'compare/{current}...{source}?per_page=1')
+                if comparison['merge_base_commit']['sha'] not in (current, source):
+                    raise ValueError('divergent report publication')
         if self.confirmed(index['shards']).keys() != index['shards'].keys():
             raise ValueError('staged module index references an unavailable shard')
         self.present(index)
@@ -1055,9 +1028,9 @@ class Remote:
             path.write_bytes(data)
             tag, asset = self.stage(version, INDEX, path, digest)
             self.fetch(tag, asset, path)
-            if asset.get('label') != VERIFIED_INDEX:
+            if asset.get('label') != self.verified_label:
                 # A previous publisher staged these exact bytes under the final name.
-                updated = self.api(f'releases/assets/{asset["id"]}', 'PATCH', label=VERIFIED_INDEX)
-                if updated['label'] != VERIFIED_INDEX or updated['digest'] != asset['digest']:
-                    raise ValueError('compiler acceptance label update did not persist')
+                updated = self.api(f'releases/assets/{asset["id"]}', 'PATCH', label=self.verified_label)
+                if updated['label'] != self.verified_label or updated['digest'] != asset['digest']:
+                    raise ValueError(f'{self.kind} acceptance label update did not persist')
         return 'published'
