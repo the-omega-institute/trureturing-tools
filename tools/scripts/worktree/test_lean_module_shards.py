@@ -16,7 +16,7 @@ from unittest.mock import patch
 import zipfile
 
 from lean_artifact_inventory import Module, PROJECT_BUILD, compiler_path, plugin_outputs
-from lean_module_shards import (ARTIFACT_HASH_READER, DEFAULT_CAPACITY, archive_imports, mismatched_imports,
+from lean_module_shards import (ARTIFACT_HASH_READER, DEFAULT_CAPACITY, archive_imports, artifact_hash_reader, mismatched_imports,
                                 inspector_publication, lookup_shard, pack_shard,
                                 plan_shards, report_paths, restore_shard)
 
@@ -465,6 +465,19 @@ module_facet report (mod : Module) : System.FilePath := withCurrPackage mod.pkg 
                                            root=self.root, kind=kind), {name})
         self.assertTrue((dest / 'lib/lean/Demo/A.olean').is_file())
         self.assertTrue(all((dest / p).is_file() for p in reports))
+
+    def test_shared_reader_recovers_after_rejecting_a_trace(self):
+        self.prepare_report('Demo.A')
+        archive, sidecar, trace = (self.build / path for path in report_paths('Demo.A'))
+        damaged = self.root / 'damaged.trace'
+        damaged.write_text('{')
+        request = dict(files=[str(archive)], traces=[str(trace)], localTraces=[str(damaged), str(trace)])
+        expected = [sidecar.read_text(), 'invalid', 'valid']
+        with artifact_hash_reader(self.root) as read:
+            self.assertEqual(read(request), expected)
+            with self.assertRaisesRegex(ValueError, 'trace verification failed'):
+                read(dict(request, traces=[str(damaged)]))
+            self.assertEqual(read(request), expected)
 
     def test_report_only_transport_requires_verified_report_without_compiler_files(self):
         name = 'Demo.A'

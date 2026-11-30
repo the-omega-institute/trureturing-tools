@@ -1,6 +1,7 @@
 """Plan stable namespace shards and transport their modules' compiler and report outputs."""
 
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import replace
 import gzip
 import io
@@ -156,8 +157,38 @@ def verify_report(root, build, name, module, hashes):
     return build / trace
 
 
+def read_artifact_hashes(root, request):
+    observed = subprocess.run(['lean', '--run', str(ARTIFACT_HASH_READER)], cwd=root, text=True,
+                              input=json.dumps(request), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if observed.returncode:
+        raise ValueError('Lake artifact or report trace verification failed: ' + observed.stderr + observed.stdout)
+    return observed.stdout.splitlines()
+
+
+@contextmanager
+def artifact_hash_reader(root):
+    """Share one verifier across the independently authenticated archives in a restore."""
+    with subprocess.Popen(['lean', '--run', str(ARTIFACT_HASH_READER), '--stream'], cwd=root,
+                          text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        def read(request):
+            process.stdin.write(json.dumps(request) + '\n')
+            process.stdin.flush()
+            line = process.stdout.readline()
+            if not line:
+                raise ValueError('artifact hash reader exited before answering')
+            result = json.loads(line)
+            if not isinstance(result, list):
+                raise ValueError(f'Lake artifact or report trace verification failed: {result}')
+            return result
+
+        try:
+            yield read
+        finally:
+            process.stdin.close()
+
+
 def verify_backend_hashes(root, build, modules, grouped, *, destination=None, reports_only=False, all_compilers=False,
-                          lake_seeds=()):
+                          lake_seeds=(), hash_reader=None):
     """Verify reports and selected compiler outputs against their Lake traces."""
     hashes = {}
     local_traces = []
@@ -220,11 +251,7 @@ def verify_backend_hashes(root, build, modules, grouped, *, destination=None, re
     if hashes:
         request = dict(files=[str(path.absolute()) for path in hashes], traces=traces,
                        localTraces=[str(path.absolute()) for path in local_traces])
-        observed = subprocess.run(['lean', '--run', str(ARTIFACT_HASH_READER)], cwd=root, text=True,
-                                  input=json.dumps(request), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if observed.returncode:
-            raise ValueError('Lake artifact or report trace verification failed: ' + observed.stderr + observed.stdout)
-        readings = observed.stdout.splitlines()
+        readings = hash_reader(request) if hash_reader is not None else read_artifact_hashes(root, request)
         for (path, digest), actual in zip(hashes.items(), readings[:len(hashes)], strict=True):
             if actual != digest:
                 raise ValueError(f'artifact differs from its Lake trace: {path}')
@@ -375,7 +402,8 @@ def stage_report_candidates(stage, destination, names, proofs):
 
 
 def restore_shard(archive, descriptor, members, modules, destination, *, root=Path('.'), kind='combined',
-                  compiler_only=(), compiler_hits=None, candidate_layouts=False, lake_seeds=(), report_candidates=(), projection_receipts=False):
+                  compiler_only=(), compiler_hits=None, candidate_layouts=False, lake_seeds=(), report_candidates=(), projection_receipts=False,
+                  hash_reader=None):
     """Install the requested material from a matching shard or a historical combined shard."""
     if candidate_layouts and kind != 'compiler':
         raise ValueError('optional module candidates require a compiler restore')
@@ -508,7 +536,7 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
         for name in candidates:
             del selected[name]
         invalid_local = verify_backend_hashes(root, stage, selected, grouped, destination=destination,
-                                              reports_only=kind == 'report', lake_seeds=lake_seeds)
+                                              reports_only=kind == 'report', lake_seeds=lake_seeds, hash_reader=hash_reader)
         install = set()
         restored = set()
         partial = set()
