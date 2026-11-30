@@ -24,6 +24,8 @@ internal static class NativeTruthExport
                 output.Write(file.RawBytes.AsSpan());
             }
 
+            // Frozen node identities use imports parsed from the immutable sources.
+            var prerequisites = LeanImportAdjacency.BuildFromSources(snapshot);
             var input = Path.Combine(temporary.FullName, "topology.json");
             using (var topology = File.Create(input))
                 JsonSerializer.Serialize(topology, new
@@ -35,11 +37,11 @@ internal static class NativeTruthExport
                             repo_path = node.RepoPath.Value,
                             state = node.State.ToString().ToLowerInvariant(),
                         }),
-                        edges = graph.Edges.Select(edge => new
+                        edges = prerequisites.SelectMany(module => module.Value.Select(dependency => new
                         {
-                            dependency = edge.Dependency.Value,
-                            dependent = edge.Dependent.Value,
-                        }),
+                            dependency = dependency.Value,
+                            dependent = module.Key.Value,
+                        })),
                     },
                 });
 
