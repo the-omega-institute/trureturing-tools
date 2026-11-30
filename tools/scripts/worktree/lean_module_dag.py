@@ -5,6 +5,7 @@ from collections import defaultdict
 from dataclasses import replace
 from graphlib import TopologicalSorter
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -550,14 +551,25 @@ def assigned_units(root, plan, assignment, receipts, remote, modules, output):
     task_plan = dict(plan, shards=units)
     output.mkdir(parents=True, exist_ok=True)
     compiled = 0
-    completed = {}
-    for key in assignment:
-        if key in received:
-            completed[key] = received[key]
-            continue
-        members = set(units[key]['members'])
+
+    def prepare_unit(key, members):
+        nonlocal compiled, common_prepared, legacy
         scope = decode_scope(units[key]['restore'], dag['names'])
         compiled += install(scope)
+        if (coherent and 'context' in units[key] and os.environ.get('LEAN_COMPILER_UNIT_LOOKUP') == '1'
+                and members.isdisjoint(installed)):
+            cache_id = receipt_cache_id(key, units[key], rows)
+            if address := remote.lookup_compiler_unit(cache_id):
+                rows[key] = dict(unit_row(key, members), cache_id=cache_id, **address)
+                try:
+                    install(members, addresses=dict.fromkeys(members, key))
+                except (CompilerCacheMiss, subprocess.SubprocessError) as error:
+                    del rows[key]
+                    print(f'Late compiler checkpoint unavailable; continuing with Lake: {error}', file=sys.stderr)
+                else:
+                    check_prerequisites(scope)
+                    print('Restored late compiler checkpoint ' + cache_id, file=sys.stderr, flush=True)
+                    return
         expected_modules = {n: modules[n] for n in members}
         compiled += install(members & seeds.keys(), candidates=True)
         if remaining := (members - installed) & fallbacks.keys():
@@ -597,6 +609,14 @@ def assigned_units(root, plan, assignment, receipts, remote, modules, output):
             if 'context' in units[key]:
                 row['cache_id'] = receipt_cache_id(key, units[key], rows)
             rows[key] = remote.save(task_plan, key, archive, row)
+
+    completed = {}
+    for key in assignment:
+        if key in received:
+            completed[key] = received[key]
+            continue
+        members = set(units[key]['members'])
+        prepare_unit(key, members)
         completed[key] = rows[key]
         owners.update(dict.fromkeys(members, key))
         seed_members[key].update(members)
