@@ -105,8 +105,11 @@ def omega_build_plan(root, modules, graph):
     # the actual Reg and interface package configurations. Bind their settings
     # and pins without recording the generated files' checkout-specific paths.
     config_paths = [OMEGA_CHECKS / 'strict_lake.py']
-    for directory in (Path('.'), Path('Reg'), inventory.INTERFACE):
+    interface_config = inventory.interface_config_dir(root)
+    for directory in (Path('.'), Path('Reg'), interface_config):
         config_paths.extend(directory / filename for filename in ('lakefile.toml', 'lake-manifest.json'))
+    if interface_config != inventory.INTERFACE:
+        config_paths.append(interface_config / 'lakefile.lean')
     configuration = [(str(p), file_digest(root / p)) for p in config_paths if (root / p).is_file()]
     # Common facades are generated together from compiled strict exports and
     # official interfaces. A change to either basis or their generator affects
@@ -362,7 +365,7 @@ def checkout_targets(root, *, kind='compiler', requested=None, restore_only=Fals
                             if utilities.get(path, {}).get('claimModule') not in missing}
     configs = {}
     pins = {}
-    directories = {'trureturing': Path('.'), 'reg': Path('Reg'), 'leanInspectorInterface': inventory.INTERFACE,
+    directories = {'trureturing': Path('.'), 'reg': Path('Reg'), 'leanInspectorInterface': inventory.interface_config_dir(root),
                    'leanInspector': inventory.INSPECTOR, 'regInspector': inventory.REG_INSPECTOR}
     for package in {modules[n].package for n in graph}:
         directory = directories[package]

@@ -595,7 +595,7 @@ def cache_tar_member(member):
 
 def published_tar_filter(root):
     from functools import cache
-    from lean_artifact_inventory import (inspector_build_path, lean_artifact_paths, project_imports,
+    from lean_artifact_inventory import (inspector_build_path, interface_binding, lean_artifact_paths, project_imports,
                                          release_scope, workspace_modules)
 
     @cache
@@ -605,6 +605,11 @@ def published_tar_filter(root):
         return {path for name in scope if inspector_build_path(modules[name].build)
                 for path in lean_artifact_paths(name, modules[name])}
 
+    @cache
+    def additional_build():
+        component = interface_binding(root)
+        return pathlib.PurePosixPath(component["build"]) if component else None
+
     def accept(member):
         path = pathlib.PurePosixPath(member.name).relative_to("build")
         if cache_tar_member(member) is None:
@@ -613,7 +618,8 @@ def published_tar_filter(root):
             return member
         # Old Actions seeds may carry optional programs and inputs in the same build.
         if len(path.parts) >= 2 and path.parts[1] not in ("producer", "interface", "reg"):
-            return None
+            if pathlib.PurePosixPath(*path.parts[:2]) != additional_build():
+                return None
         if member.isdir():
             return member
         return member if path.parts[2:3] in (("lib",), ("ir",)) and path in inspector_outputs() else None

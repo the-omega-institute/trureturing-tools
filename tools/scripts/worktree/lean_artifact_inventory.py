@@ -64,7 +64,20 @@ class Inventory:
         return members
 
 
-def inspector_release_sources(root: Path, pin: Path):
+def interface_binding(root: Path):
+    if not (root / ".config/mise/conf.d/reg-interface.toml").is_file():
+        return None
+    command = ["mise", "exec", "http:trureturing-interface-inventory", "--",
+               "trureturing-interface-inventory", str(root.resolve())]
+    return json.loads(subprocess.check_output(command, cwd=root))
+
+
+def interface_config_dir(root: Path) -> Path:
+    binding = interface_binding(root)
+    return Path(binding["config_dir"]) if binding else INTERFACE
+
+
+def inspector_release_sources(root: Path, pin: Path, *, bundled_interface=True):
     digest = json.loads(pin.read_text())["sha256"]
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("invalid tools release digest")
@@ -76,7 +89,7 @@ def inspector_release_sources(root: Path, pin: Path):
         with tarfile.open(fileobj=packed, mode="r|gz") as archive:
             for member in archive:
                 source = Path(member.name)
-                if not (source.is_relative_to(INSPECTOR) or source.is_relative_to(INTERFACE)):
+                if not (source.is_relative_to(INSPECTOR) or (bundled_interface and source.is_relative_to(INTERFACE))):
                     continue
                 if source.suffix != ".lean" or source.name == "lakefile.lean":
                     continue
@@ -112,8 +125,15 @@ def workspace_modules(root: Path) -> dict[str, Module]:
         for library in reg_inspector_config.get("lean_lib", [])
         for pattern in [*library_globs(library), *(name + ".*" for name in library_roots(library))]
     } | {exe.get("root", exe["name"]) for exe in reg_inspector_config.get("lean_exe", [])}
+    binding = interface_binding(root)
+    interface = Path(binding["source_dir"]) if binding else INTERFACE
     packages = {}
-    for directory in (Path("."), Path("Reg"), INTERFACE, REG_INSPECTOR):
+    directories = [Path("."), Path("Reg"), REG_INSPECTOR]
+    if binding:
+        packages[interface] = ("leanInspectorInterface", Path(binding["build"]))
+    else:
+        directories.append(INTERFACE)
+    for directory in directories:
         config = tomllib.loads((root / directory / "lakefile.toml").read_text())
         build = Path(os.path.normpath(directory / config.get("buildDir", ".lake/build")))
         packages[directory] = (config["name"], build.relative_to(PROJECT_BUILD))
@@ -122,14 +142,18 @@ def workspace_modules(root: Path) -> dict[str, Module]:
     roots = ["D5", "Reg", "src", "Trureturing.lean"]
     packaged = pin.is_file()
     if not packaged:
-        roots.extend([INSPECTOR, INTERFACE])
+        roots.append(INSPECTOR)
+        if not binding:
+            roots.append(INTERFACE)
     sources = subprocess.run(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
          "--", *roots], cwd=root, stdout=subprocess.PIPE, check=True,
     ).stdout
     names = set(os.fsdecode(sources).split("\0"))
     if packaged:
-        names.update(inspector_release_sources(root, pin))
+        names.update(inspector_release_sources(root, pin, bundled_interface=not binding))
+    if binding:
+        names.update(binding["sources"])
     result = {}
     for name in sorted(names):
         source = Path(name)
@@ -137,8 +161,8 @@ def workspace_modules(root: Path) -> dict[str, Module]:
             continue
         relative = source.relative_to("src") if source.parts[0] == "src" else source
         owner = Path("Reg") if source.parts[0] == "Reg" else Path(".")
-        if source.is_relative_to(INTERFACE):
-            owner = INTERFACE
+        if source.is_relative_to(interface):
+            owner = interface
             relative = source.relative_to(owner)
         if source.is_relative_to(INSPECTOR):
             relative = source.relative_to(INSPECTOR)
@@ -157,7 +181,7 @@ def lake_configuration(root: Path) -> str:
     """Bind the compiler settings and dependency pins of every local Lake package."""
     files = [Path("lean-toolchain")]
     files.extend(directory / name
-                 for directory in (Path("."), Path("Reg"), INSPECTOR, REG_INSPECTOR, INTERFACE)
+                 for directory in (Path("."), Path("Reg"), INSPECTOR, REG_INSPECTOR, interface_config_dir(root))
                  for name in ("lakefile.lean", "lakefile.toml", "lake-manifest.json"))
     config = {}
     for relative in files:

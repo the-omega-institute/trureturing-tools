@@ -174,7 +174,7 @@ def decode_scope(encoded, names):
 
 def module_snapshot(root, modules, targets):
     from lean_module_cache import compiler_environment, file_digest
-    from lean_artifact_inventory import INSPECTOR, INTERFACE, REG_INSPECTOR
+    from lean_artifact_inventory import INSPECTOR, REG_INSPECTOR, interface_config_dir
     metadata = {}
     for n in targets:
         module = modules[n]
@@ -189,8 +189,8 @@ def module_snapshot(root, modules, targets):
             raise ValueError('invalid tools release pin')
         files.add(Path('build/tools-releases') / (release_digest + '.tar.gz'))
         files.update(m.source for n, m in modules.items() if n in targets
-                     and (m.source.is_relative_to(INSPECTOR) or m.source.is_relative_to(INTERFACE)))
-        for package in (INSPECTOR, INTERFACE, REG_INSPECTOR):
+                     and (m.source.is_relative_to(INSPECTOR) or m.package == "leanInspectorInterface"))
+        for package in (INSPECTOR, interface_config_dir(root), REG_INSPECTOR):
             files.update(package / name for name in ('lakefile.toml', 'lakefile.lean', 'lake-manifest.json')
                          if (root / package / name).is_file())
     return dict(modules=metadata, files={str(p): file_digest(root / p) for p in sorted(files)},
