@@ -39,9 +39,11 @@ internal sealed record LeanPinSet(byte[] LeanToolchain, byte[] LakeManifest, str
             var manifest = File.ReadAllBytes(manifestPath);
             var manifestText = StrictUtf8.GetString(manifest);
             var regPath = Path.Combine(root, RegManifestAgreement.ManifestPath);
-            reason = RegManifestAgreement.Validate(manifestText,
+            var lakefile = Path.Combine(root, RegManifestAgreement.LakefilePath);
+            reason = RegManifestAgreement.ValidateSnapshot(manifestText,
                 File.Exists(regPath) ? File.ReadAllText(regPath, StrictUtf8) : null,
-                File.Exists(Path.Combine(root, RegManifestAgreement.LakefilePath)));
+                File.Exists(lakefile) ? File.ReadAllText(lakefile, StrictUtf8) : null,
+                File.Exists(Path.Combine(root, RegManifestAgreement.ComponentPin)));
             foreach (var workspace in RegManifestAgreement.InspectorWorkspaces)
             {
                 if (reason is not null) break;

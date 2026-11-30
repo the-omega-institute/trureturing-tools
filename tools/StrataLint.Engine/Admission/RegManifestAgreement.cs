@@ -1,4 +1,7 @@
+using System.ComponentModel;
+using System.Text;
 using System.Text.Json;
+using StrataLint.Runtime;
 
 namespace StrataLint.Engine;
 
@@ -9,6 +12,7 @@ internal static class RegManifestAgreement
 {
     internal const string LakefilePath = "Reg/lakefile.toml";
     internal const string ManifestPath = "Reg/lake-manifest.json";
+    internal const string ComponentPin = ".config/mise/conf.d/reg-interface.toml";
 
     internal const string OmegaPackageName = "omegamath";
     internal const string OverridePath = ".lake/package-overrides.json";
@@ -44,6 +48,36 @@ internal static class RegManifestAgreement
             [("trureturing", "..", "lakefile.toml", false),
              ("leanInspectorInterface", "../tools/lean-inspector-interface", "lakefile.toml", false)],
             inheritedRootPathPrefix: "../");
+
+    internal static string? ValidateSnapshot(string? rootManifest, string? regManifest, string? lakefile,
+        bool componentPinned)
+    {
+        if (!componentPinned || rootManifest is null || regManifest is null || lakefile is null)
+            return Validate(rootManifest, regManifest, lakefile is not null);
+
+        var snapshot = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            root_manifest = rootManifest,
+            reg_manifest = regManifest,
+            reg_lakefile = lakefile,
+        });
+        try
+        {
+            var verifier = Environment.GetEnvironmentVariable("TRURETURING_REG_MANIFEST");
+            if (string.IsNullOrEmpty(verifier)) verifier = "trureturing-reg-manifest";
+            var result = BoundedProcessRunner.Run(verifier, [], AppContext.BaseDirectory,
+                TimeSpan.FromSeconds(30), 64 * 1024, snapshot);
+            if (result.ExitCode == 0) return null;
+            var message = Encoding.UTF8.GetString(result.StandardError).Trim();
+            return message.StartsWith("REG-MANIFEST-", StringComparison.Ordinal)
+                ? message : $"REG-MANIFEST-INVALID: {message}";
+        }
+        catch (Exception error) when (error is IOException or Win32Exception or InvalidOperationException
+            or UnauthorizedAccessException or TimeoutException)
+        {
+            return "REG-MANIFEST-INVALID: cannot run the installed Reg manifest verifier: " + error.Message;
+        }
+    }
 
     private static string? ValidatePackage(string? rootManifest, string? regManifest, bool hasLakefile, string packagesDir,
         (string Name, string Directory, string Config, bool Inherited)[] expectedPaths,
