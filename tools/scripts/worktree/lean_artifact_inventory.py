@@ -67,8 +67,8 @@ class Inventory:
 def interface_binding(root: Path):
     if not (root / ".config/mise/conf.d/reg-interface.toml").is_file():
         return None
-    command = ["mise", "exec", "http:trureturing-interface-inventory", "--",
-               "trureturing-interface-inventory", str(root.resolve())]
+    binary = os.environ.get("TRURETURING_INTERFACE_INVENTORY") or "trureturing-interface-inventory"
+    command = [binary, str(root.resolve())]
     return json.loads(subprocess.check_output(command, cwd=root))
 
 
