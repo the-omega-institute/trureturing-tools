@@ -30,6 +30,8 @@ from lean_release_index import BlockInput, valid_digest
 PREFIX = 'lean-modules-'
 MARKER = 'heads/lean-modules-published'
 INDEX = 'index.json'
+CANDIDATE = 'candidate-index.json'
+VERIFIED_INDEX = 'verified-compiler-index'
 LAYOUT = 'publication-layout.json'
 COMPILER_PLAN = 'compiler-plan-v2.json'
 PROMOTED = 'published.json'
@@ -274,7 +276,49 @@ class Remote:
     def version(self, source):
         return PREFIX + source + self.suffix
 
+    def compiler_sources(self):
+        """Yield tagged compiler sources in protected dev first-parent order."""
+        refs = host.gh(self.deadline, 'api', 'repos/' + host.REPO + '/git/matching-refs/tags/' + PREFIX + '?per_page=100',
+                       '--paginate', '--slurp')
+        sources = set()
+        for page in json.loads(refs):
+            for row in page:
+                match = re.fullmatch('refs/tags/' + PREFIX + '([0-9a-f]{40})', row['ref'])
+                if match:
+                    if row['object']['type'] != 'commit' or row['object']['sha'] != match[1]:
+                        raise ValueError('compiler tag differs from its claimed source')
+                    sources.add(match[1])
+        if not sources:
+            return
+        branch = json.loads(host.gh(self.deadline, 'api', 'repos/' + host.REPO + '/branches/dev'))
+        tip = branch['commit']['sha']
+        if not branch['protected'] or not re.fullmatch('[0-9a-f]{40}', tip):
+            raise ValueError('compiler discovery requires protected dev')
+        with tempfile.TemporaryDirectory() as history:
+            def git(*args):
+                return host.checked_run(['git', '-C', history, *args], self.deadline).stdout
+            git('init', '--bare', '--quiet')
+            depth = 128
+            while sources:
+                git('fetch', '--quiet', '--no-tags', '--filter=tree:0', f'--depth={depth}',
+                    'https://github.com/' + host.REPO + '.git', tip)
+                parents = git('rev-list', '--first-parent', tip).splitlines()
+                for source in parents:
+                    if source in sources:
+                        sources.remove(source)
+                        yield source
+                shallow = Path(history, 'shallow')
+                if not shallow.exists() or parents[-1] not in shallow.read_text().splitlines():
+                    break
+                depth *= 2
+
     def current(self):
+        if self.kind == 'compiler':
+            return next((source for source in self.compiler_sources()
+                         if self.compiler_accepted(self.version(source))), None)
+        return self.marker_source()
+
+    def marker_source(self):
         try:
             ref = json.loads(host.gh(self.deadline, 'api', 'repos/' + host.REPO + '/git/ref/' + self.marker))
         except host.GitHubCommandError as error:
@@ -290,7 +334,7 @@ class Remote:
         return self.http.api(path, method=method, payload=json_body(fields) if fields else None,
                              headers={'Content-Type': 'application/json'} if fields else None)
 
-    def catalog(self, tag, *, refresh=False, create=False):
+    def catalog(self, tag, *, refresh=False, create=False, published_only=False, writing=False):
         if not self.accepts_tag(tag):
             raise ValueError('invalid module cache release tag')
         if tag in self.inventory and not refresh and (self.inventory[tag] or not create):
@@ -308,17 +352,25 @@ class Remote:
                                    target_commitish=TAG.fullmatch(tag)[1], make_latest='false')
             except host.GitHubCommandError:
                 release = self.api('releases/tags/' + tag)
-        if release['tag_name'] != tag or release['draft']:
+        if release['tag_name'] != tag:
             raise ValueError('unexpected module Release: ' + tag)
+        regular = not release['draft'] and not release.get('prerelease')
+        if not regular:
+            self.inventory.pop(tag, None)
+            if published_only:
+                return None
+            if create or writing or release['draft']:
+                raise ValueError('unexpected module Release: ' + tag)
         assets = {row['name']: row for row in release['assets']}
         self.release_pages[tag] = release.get('name'), release.get('body')
         entry = release['id'], assets
-        self.inventory[tag] = entry
+        if regular:
+            self.inventory[tag] = entry
         return entry
 
     def present(self, index):
         tag = index['version']
-        release, _ = self.catalog(tag)
+        release, _ = self.catalog(tag, writing=True)
         version = None
         if (self.root / 'lake-manifest.json').is_file():
             revision, checkout_version = publication_mathlib(self.root)
@@ -536,7 +588,7 @@ class Remote:
     def stage(self, version, name, path, digest):
         if UNIT_ASSET.fullmatch(name) or UNIT_CATALOG.fullmatch(name):
             raise ValueError('temporary compiler units belong in Actions cache')
-        primary_metadata = name in (INDEX, LAYOUT, PROMOTED, COMPILER_PLAN)
+        primary_metadata = name in (INDEX, CANDIDATE, LAYOUT, PROMOTED, COMPILER_PLAN)
         worker_asset = self.kind == 'compiler' and self.lane is not None and not primary_metadata
         publisher('compiler-worker' if worker_asset else self.kind)
         # The planner owns the shared Release. Each worker alone creates its overflow parts.
@@ -545,7 +597,7 @@ class Remote:
         parts = chain((1,), range(first_overflow, stop, self.lanes))
         for part in parts:
             tag = version if part == 1 else f'{version}-part-{part}'
-            catalog = self.catalog(tag, create=self.lane is None or part != 1)
+            catalog = self.catalog(tag, create=self.lane is None or part != 1, writing=True)
             if catalog is None:
                 raise ValueError('planner did not prepare module Release: ' + tag)
             release, assets = catalog
@@ -553,7 +605,8 @@ class Remote:
             if not existing and not primary_metadata and len(assets) >= CAPACITY:
                 continue
             if not existing:
-                params = urlencode({'name': name})
+                params = urlencode(dict(name=name, label=VERIFIED_INDEX) if self.kind == 'compiler' and name == INDEX
+                                   else dict(name=name))
                 url = f'https://uploads.github.com/repos/{host.REPO}/releases/{release}/assets?{params}'
                 try:
                     with self.http.request(url, method='POST', path=path) as response:
@@ -591,9 +644,12 @@ class Remote:
             version = self.version(source)
         if not self.accepts_tag(version) or TAG.fullmatch(version)[3]:
             raise ValueError('invalid module cache version')
+        return self.read_index(version, INDEX)
+
+    def read_index(self, version, name):
         catalog = self.catalog(version)
-        asset = catalog[1].get(INDEX) if catalog else None
-        if not asset or not 0 < asset['size'] <= MAX_INDEX:
+        asset = catalog[1].get(name) if catalog else None
+        if not asset or asset['state'] != 'uploaded' or not 0 < asset['size'] <= MAX_INDEX:
             raise ValueError('missing complete module version index: ' + version)
         with tempfile.TemporaryDirectory() as stage:
             path = Path(stage) / INDEX
@@ -609,10 +665,35 @@ class Remote:
             raise ValueError('module index identity differs from its version')
         return data
 
+    def compiler_accepted(self, version):
+        catalog = self.catalog(version, refresh=True, published_only=True)
+        assets = catalog[1] if catalog else {}
+        index = assets.get(INDEX)
+        if not index or index['state'] != 'uploaded':
+            return False
+        if not 0 < index['size'] <= MAX_INDEX or not valid_digest((index.get('digest') or '').removeprefix('sha256:')):
+            raise ValueError('invalid compiler index metadata')
+        if index.get('label') == VERIFIED_INDEX:
+            return True
+        promotion = assets.get(PROMOTED)
+        if promotion and promotion['state'] == 'uploaded':
+            evidence = json_body({'index_digest': index['digest'], 'version': version})
+            if promotion['digest'] != 'sha256:' + hashlib.sha256(evidence).hexdigest():
+                raise ValueError('module promotion differs from release index')
+            return True
+        return self.marker_source() == TAG.fullmatch(version)[1]
+
     def published(self, version):
         """Read a promoted source after the rolling marker has already advanced."""
         if not self.accepts_tag(version) or TAG.fullmatch(version)[3]:
             raise ValueError('invalid requested publication version')
+        if self.kind == 'compiler':
+            if not self.compiler_accepted(version):
+                return None
+            ref = self.api('git/ref/tags/' + version)['object']
+            if ref['type'] != 'commit' or ref['sha'] != TAG.fullmatch(version)[1]:
+                raise ValueError('compiler tag differs from its claimed source')
+            return self.latest(version)
         current = self.current()
         if not current:
             return None
@@ -785,9 +866,20 @@ class Remote:
         if not self.accepts_tag(version) or TAG.fullmatch(version)[3]:
             raise ValueError('invalid staged module version')
         catalog = self.catalog(version, refresh=True)
-        asset = catalog[1].get(INDEX) if catalog else None
-        if asset and asset['state'] == 'uploaded':
-            return self.latest(version)
+        assets = catalog[1] if catalog else {}
+        names = (CANDIDATE, INDEX) if self.kind == 'compiler' else (INDEX,)
+        for name in names:
+            asset = assets.get(name)
+            if asset and asset['state'] == 'uploaded':
+                index = self.read_index(version, name)
+                output = os.environ.get('GITHUB_OUTPUT')
+                if self.kind == 'compiler' and output:
+                    digest = asset['digest'].removeprefix('sha256:')
+                    if not valid_digest(digest):
+                        raise ValueError('invalid candidate index digest')
+                    with open(output, 'a') as stream:
+                        print('candidate_sha256=' + digest, file=stream)
+                return index
         return None
 
     def publication_layout(self, version, name=LAYOUT):
@@ -920,7 +1012,8 @@ class Remote:
         with tempfile.TemporaryDirectory() as stage:
             path = Path(stage) / INDEX
             path.write_bytes(data)
-            version, asset = self.stage(index['version'], INDEX, path, digest)
+            name = CANDIDATE if self.kind == 'compiler' else INDEX
+            version, asset = self.stage(index['version'], name, path, digest)
             readback = Path(stage) / 'readback'
             self.fetch(version, asset, readback)
             key = 'lean-module-index-' + source + self.suffix
@@ -932,12 +1025,14 @@ class Remote:
 
     def promote(self, version):
         publisher(self.kind)
-        if self.published(version) is not None:
+        if self.kind == 'report' and self.published(version) is not None:
             return 'published'
         index = self.staged_index(version)
         if index is None:
             raise ValueError('complete staged module index unavailable: ' + version)
         source = index['source']
+        if self.kind == 'compiler':
+            return self.promote_compiler(index)
         current = self.current()
         if current and current != source:
             comparison = self.api(f'compare/{current}...{source}?per_page=1')
@@ -960,4 +1055,27 @@ class Remote:
             self.api('git/refs', 'POST', ref='refs/' + self.marker, sha=source)
         elif current != source:
             self.api('git/refs/' + self.marker, 'PATCH', sha=source, force=False)
+        return 'published'
+
+    def promote_compiler(self, index):
+        version = index['version']
+        data = json_body(index)
+        digest = hashlib.sha256(data).hexdigest()
+        expected = os.environ.get('LEAN_COMPILER_VERIFIED_INDEX_SHA256')
+        if expected is None or expected != digest:
+            raise ValueError('compiler publication requires the verified index digest')
+        if self.confirmed(index['shards']).keys() != index['shards'].keys():
+            raise ValueError('staged module index references an unavailable shard')
+        self.present(index)
+        self.clear_indexed_labels(index)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, INDEX)
+            path.write_bytes(data)
+            tag, asset = self.stage(version, INDEX, path, digest)
+            self.fetch(tag, asset, path)
+            if asset.get('label') != VERIFIED_INDEX:
+                # A previous publisher staged these exact bytes under the final name.
+                updated = self.api(f'releases/assets/{asset["id"]}', 'PATCH', label=VERIFIED_INDEX)
+                if updated['label'] != VERIFIED_INDEX or updated['digest'] != asset['digest']:
+                    raise ValueError('compiler acceptance label update did not persist')
         return 'published'
