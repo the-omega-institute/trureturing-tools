@@ -89,6 +89,14 @@ lean_exe inputDiscovery where
             self.assertEqual(ordered[-1], ('Dep', True, False, False))
             self.assertEqual(ws.read_imports('D5', ws.source_for('D5')),
                              [row[0] for row in ordered])
+            # A target-only module can be excluded as an import and required later.
+            self.assertEqual(dict(ws.module_sources.scoped([('ReportWorkspace', False), ('Init', False)])),
+                             {'ReportWorkspace': None, 'Init': None})
+            requested = [('ReportWorkspace', True), ('D5', True), ('Dep', False)]
+            scoped = dict(ws.module_sources.scoped(requested))
+            self.assertEqual(scoped['ReportWorkspace'][0], self.root / 'ReportWorkspace.lean')
+            self.assertEqual(scoped['D5'], (ws.source_for('D5'), [row[0] for row in ordered]))
+            self.assertEqual(scoped['Dep'][0], self.root / 'dep/sources/Dep.lean')
             binary, text = ws.file_hashes([ws.olean_for('D5')], [ws.source_for('D5')])
             binary_paths = [ws.olean_for('D5'), ws.olean_for('Dep'), ws.olean_for('D5')]
             text_paths = [ws.source_for('Dep'), ws.source_for('D5'), ws.source_for('D5')]
@@ -104,6 +112,8 @@ lean_exe inputDiscovery where
             self.write('D5.lean', 'module\nimport Dep\npublic def x := 0\n')
             with self.assertRaisesRegex(ValueError, 'stale compiled imports: D5'):
                 ws.read_imports('D5', ws.source_for('D5'))
+            with self.assertRaisesRegex(ValueError, 'stale compiled imports: D5'):
+                list(ws.module_sources.scoped(requested))
         self.assertFalse((self.root / 'lake-called').exists())
 
     def test_toml_root_with_options(self):

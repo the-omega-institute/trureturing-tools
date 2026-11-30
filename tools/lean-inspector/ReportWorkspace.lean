@@ -141,18 +141,53 @@ private def emit (text : String) : IO Unit := do
   out.putStrLn text
   out.flush
 
-private def hashFiles (files : Array FilePath) (readHash : FilePath → IO Hash) : IO (Array Hash) := do
-  if files.size < 64 then return ← files.mapM readHash
-  let width := (files.size + 3) / 4
+private def readBatch (inputs : Array α) (read : α → IO β) (threshold : Nat) : IO (Array β) := do
+  if inputs.size < threshold then return ← inputs.mapM read
+  let width := (inputs.size + 3) / 4
   let mut tasks := #[]
   for index in [:4] do
     let start := index * width
-    let group := files.extract start (start + width)
-    tasks := tasks.push (← IO.asTask (group.mapM readHash) .dedicated)
-  let mut hashes := #[]
+    let group := inputs.extract start (start + width)
+    tasks := tasks.push (← IO.asTask (group.mapM read) .dedicated)
+  let mut results := #[]
   for task in tasks do
-    hashes := hashes ++ (← IO.ofExcept task.get)
-  return hashes
+    results := results ++ (← IO.ofExcept task.get)
+  return results
+
+private def locateModule (pkgs : Array Package) (sp src : Lean.SearchPath) (name : Name) :
+    IO (String × Option Lake.Module × Bool × Option FilePath × Option FilePath) := do
+  let target := pkgs.findSome? (·.findTargetModule? name)
+  let lib := pkgs.findSome? (·.findModule? name)
+  let declared := target.map (·.leanFile)
+  if let some m := lib then
+    if let some t := target then
+      unless m.leanFile == t.leanFile && m.oleanFile == t.oleanFile do
+        throw <| IO.userError s!"ambiguous target and import paths for {name}"
+  let source ← match declared with
+    | some p => pure (some p)
+    | none => src.findModuleWithExt "lean" name
+  let found ← sp.findModuleWithExt "olean" name
+  if let some m := target then
+    if let some olean := found then
+      unless (← IO.FS.realPath olean) == (← IO.FS.realPath m.oleanFile) do
+        throw <| IO.userError s!"shadowed compiled module {name}: expected {m.oleanFile}, found {olean}"
+  let location := (Json.mkObj [("workspace", toJson lib.isSome), ("target", toJson target.isSome),
+    ("source", toJson source), ("olean", toJson found)]).compress
+  return (location, target, lib.isSome, source, found)
+
+private unsafe def scopedModule (pkgs : Array Package) (env : Lake.Env) (sp src : Lean.SearchPath)
+    (query : String × Bool) : IO String := do
+  let (name, required) := query
+  let (location, target, member, source, found) ← locateModule pkgs sp src name.toName
+  if let (some mod, some path, some olean) := (target, source, found) then
+    if required || member then
+      let canonical ← IO.FS.realPath path
+      unless (← canonical.metadata).type == .file do
+        throw <| IO.userError s!"missing source for module: {name}"
+      let (header, region) ← scopeHeader mod env canonical (← IO.FS.realPath olean)
+      region.free
+      return "[" ++ location ++ "," ++ (toJson canonical).compress ++ "," ++ header ++ "]"
+  return "[" ++ location ++ ",null,null]"
 
 public unsafe def main (args : List String) : IO Unit := do
   let [dir, sysroot] := args | throw <| IO.userError "expected prepared workspace and toolchain directories"
@@ -182,9 +217,14 @@ public unsafe def main (args : List String) : IO Unit := do
     if cmd == "hashes" then
       let binary : Array FilePath ← IO.ofExcept (fromJson? query[1]!)
       let text : Array FilePath ← IO.ofExcept (fromJson? query[2]!)
-      let bh ← hashFiles binary computeBinFileHash
-      let th ← hashFiles text computeTextFileHash
+      let bh ← readBatch binary computeBinFileHash 64
+      let th ← readBatch text computeTextFileHash 64
       emit (Json.arr #[toJson bh, toJson th]).compress
+      continue
+    if cmd == "scope-modules" then
+      let names : Array (String × Bool) ← IO.ofExcept (fromJson? query[1]!)
+      let rows ← readBatch names (scopedModule pkgs lakeEnv sp src) 16
+      emit ("[" ++ String.intercalate "," rows.toList ++ "]")
       continue
     let arg ← IO.ofExcept query[1]!.getStr?
     if cmd == "native-config" then
@@ -210,22 +250,6 @@ public unsafe def main (args : List String) : IO Unit := do
       emit json
       region.free
     else if cmd == "lookup" then
-      let name := arg.toName
-      let target := pkgs.findSome? (·.findTargetModule? name)
-      let lib := pkgs.findSome? (·.findModule? name)
-      let declared := target.map (·.leanFile)
-      if let some m := lib then
-        if let some t := target then
-          unless m.leanFile == t.leanFile && m.oleanFile == t.oleanFile do
-            throw <| IO.userError s!"ambiguous target and import paths for {name}"
-      let source ← match declared with
-        | some p => pure (some p)
-        | none => src.findModuleWithExt "lean" name
-      let found ← sp.findModuleWithExt "olean" name
-      if let some m := target then
-        if let some olean := found then
-          unless (← IO.FS.realPath olean) == (← IO.FS.realPath m.oleanFile) do
-            throw <| IO.userError s!"shadowed compiled module {name}: expected {m.oleanFile}, found {olean}"
-      emit (Json.mkObj [("workspace", toJson lib.isSome), ("target", toJson target.isSome), ("source", toJson source),
-        ("olean", toJson found)]).compress
+      let (location, _) ← locateModule pkgs sp src arg.toName
+      emit location
     else throw <| IO.userError s!"unknown workspace query: {cmd}"

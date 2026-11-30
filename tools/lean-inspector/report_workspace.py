@@ -26,9 +26,23 @@ class _ModuleSources:
             raise KeyError(name)
         return self.workspace.source_for(name)
 
-    def source_and_imports(self, name):
-        source = self[name]
-        return source, self.workspace._scope_imports(name, source)
+    def scoped(self, requests):
+        """Resolve this frontier and compare both headers for each eligible module."""
+        ws = self.workspace
+        rows = ws._query('scope-modules', requests)
+        for (name, required), (location, source, header) in zip(requests, rows, strict=True):
+            if ws._locations.setdefault(name, location) != location:
+                raise ValueError('module location changed during scope selection: ' + name)
+            if not required and not location['workspace']:
+                yield name, None
+                continue
+            if not location['target']:
+                raise ValueError('scoped report module is not in the prepared workspace: ' + name)
+            if not location['olean']:
+                raise ValueError('missing compiled module: ' + name)
+            if not source:
+                raise ValueError('missing source for module: ' + name)
+            yield name, (Path(source), ws._remember_scope(name, header))
 
 
 class PreparedWorkspace:
@@ -86,6 +100,9 @@ class PreparedWorkspace:
 
     def _scope_imports(self, name, source):
         result = self._query('scope-header', name, str(source), str(self.olean_for(name)))
+        return self._remember_scope(name, result)
+
+    def _remember_scope(self, name, result):
         if result is None:
             raise ValueError(f'stale compiled imports: {name}')
         (modern, rows), config = result
