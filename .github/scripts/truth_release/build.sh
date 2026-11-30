@@ -36,9 +36,13 @@ base=()
 if [[ -n "${TRUTH_RELEASE_BASE:-}" && -f "$TRUTH_RELEASE_BASE/reuse.json" ]]; then
   base=(--base-release "$TRUTH_RELEASE_BASE")
 fi
+exporter=()
+if [[ -n "${TRUTH_RELEASE_NATIVE_EXPORTER:-}" ]]; then
+  exporter=(--native-exporter "$TRUTH_RELEASE_NATIVE_EXPORTER")
+fi
 mkdir -p "$assets"
 dotnet "$issuer" truth-release --candidate-lean-report "$report" --out "$temp/bundle" \
   --dag-output "$assets/DAG.md" --scribe-pack "$pack" --scribe-pack-digest "$digest" \
   --producer-package-commit "$producer" --produced-at "$(git show -s --format=%cI HEAD)" \
-  --commit-on-protected-dev true "${base[@]}"
+  --commit-on-protected-dev true "${base[@]}" "${exporter[@]}"
 python3 "$scripts/publish.py" prepare "$temp/bundle" "$assets"
