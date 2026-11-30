@@ -43,7 +43,7 @@ class Service:
             self.releases[tag] = release
             return release
         if path.startswith('releases/assets/'):
-            assert args['method'] == 'PATCH' and body == {'label': ''}
+            assert args['method'] == 'PATCH' and body.get('label') in ('', transport.VERIFIED_INDEX)
             asset_id = int(path.split('/')[-1])
             asset = next(a for r in self.releases.values() for a in r['assets'] if a['id'] == asset_id)
             asset.update(body)
@@ -60,6 +60,9 @@ class Service:
             assets = next(r['assets'] for r in self.releases.values() if r['id'] == rid)
             page = int(parse_qs(urlsplit(path).query)['page'][0])
             return assets[(page-1)*100:page*100]
+        if path.startswith('git/ref/tags/'):
+            source = transport.TAG.fullmatch(path.split('/')[-1])[1]
+            return {'object': {'type': 'commit', 'sha': source}}
         if path.startswith('git/matching-refs/tags/'):
             prefix = path.removeprefix('git/matching-refs/tags/')
             return [{'ref': 'refs/tags/' + tag} for tag in self.releases if tag.startswith(prefix)]
@@ -108,8 +111,9 @@ class Service:
         name = params['name'][0]
         if any(a['name'] == name for a in release['assets']):
             raise transport.host.GitHubCommandError(1, ['gh'], stderr='HTTP 422: already_exists')
-        assert 'label' not in params
-        asset = {'name': name, 'label': None, 'digest': 'sha256:' + hashlib.sha256(payload).hexdigest(),
+        if 'label' in params:
+            assert name == transport.INDEX and params['label'] == [transport.VERIFIED_INDEX]
+        asset = {'name': name, 'label': params.get('label', [None])[0], 'digest': 'sha256:' + hashlib.sha256(payload).hexdigest(),
                  'id': self.uploads + 1, 'size': len(payload), 'state': 'uploaded'}
         self.files[tag, name] = payload
         release['assets'].append(asset)
@@ -132,7 +136,16 @@ class VersionedShards(unittest.TestCase):
         self.hits = []
         self.remote = transport.Remote(self.root)
         self.remote.http = self.service
-        self.remote.current = lambda: self.service.ref
+        self.remote.marker_source = lambda: self.service.ref
+        self.remote.compiler_sources = lambda: (match[1] for tag in sorted(self.service.releases, reverse=True)
+                                                if (match := transport.TAG.fullmatch(tag))
+                                                and not (match[2] or match[3]))
+        publish = self.remote.publish
+        def verified_publish(index):
+            digest = hashlib.sha256(transport.json_body(index)).hexdigest()
+            with patch.dict(transport.os.environ, {'LEAN_COMPILER_VERIFIED_INDEX_SHA256':digest}):
+                publish(index)
+        self.remote.publish = verified_publish
         self.remote.tags = lambda current, base: [current, *(t for t in self.service.releases if t != current)]
         def actions(operation, key, digest, path):
             if operation == 'put':
@@ -561,32 +574,22 @@ class VersionedShards(unittest.TestCase):
         self.assertEqual(self.remote.current(), second['source'])
         self.assertEqual(self.remote.published(old['version']), old)
 
-    def test_late_promotion_of_an_unpublished_ancestor_is_superseded(self):
-        ancestor = self.plan('a' * 40)
-        old = dict(ancestor, shards={'Small': self.save(ancestor, b'old')})
+    def test_verified_candidates_are_accepted_independently_of_publication_order(self):
+        older = self.plan('a' * 40)
+        old = dict(older, shards={'Small': self.save(older, b'old')})
         self.remote.stage_index(old)
-        with patch.object(self.remote, 'present', side_effect=InterruptedError('metadata')):
-            with self.assertRaises(InterruptedError):
-                self.remote.promote(old['version'])
+        self.assertEqual(self.remote.staged_index(old['version']), old)
+        self.assertNotIn((old['version'], transport.INDEX), self.service.files)
+        with self.assertRaisesRegex(ValueError, 'verified index digest'):
+            self.remote.promote(old['version'])
         newer = self.plan('b' * 40, fingerprint='e')
         current = dict(newer, shards={'Small': self.save(newer, b'new')})
         self.remote.publish(current)
-        api = self.remote.api
-        def compare(path, *args, **fields):
-            if path.startswith('compare/'):
-                return {'status': 'behind', 'merge_base_commit': {'sha': old['source']}}
-            return api(path, *args, **fields)
-        with patch.object(self.remote, 'api', side_effect=compare):
-            self.assertEqual(self.remote.promote(old['version']), 'superseded')
         self.assertIsNone(self.remote.published(old['version']))
+        self.remote.publish(old)
+        self.assertEqual(self.remote.published(old['version']), old)
         self.assertEqual(self.remote.latest(), current)
-        def divergent(path, *args, **fields):
-            if path.startswith('compare/'):
-                return {'status': 'diverged', 'merge_base_commit': {'sha': 'f' * 40}}
-            return api(path, *args, **fields)
-        with patch.object(self.remote, 'api', side_effect=divergent), self.assertRaisesRegex(ValueError, 'divergent'):
-            self.remote.promote(old['version'])
-        self.assertEqual(self.remote.latest(), current)
+        self.assertIsNone(self.service.ref)
 
     def test_independent_report_release_and_promotion(self):
         report = transport.Remote(self.root, kind='report')
@@ -859,16 +862,16 @@ class VersionedShards(unittest.TestCase):
         with patch.object(self.remote, 'present', side_effect=InterruptedError('promotion')):
             with self.assertRaisesRegex(InterruptedError, 'promotion'):
                 cache.finish(first, self.remote)
-        index_bytes = self.service.files[first['version'], transport.INDEX]
-        self.assertEqual(self.service.ref, base['source'])
+        index_bytes = self.service.files[first['version'], transport.CANDIDATE]
+        self.assertEqual(self.remote.current(), base['source'])
         newer = plan('b', {'D5.Z': {'key': 'z', 'deps': []}}, base)
         save(newer, 'D5')
         advanced = cache.finish(newer, self.remote)
-        self.assertEqual(self.service.ref, advanced['source'])
+        self.assertEqual(self.remote.current(), advanced['source'])
         retry = plan('c', inputs, advanced, True)
         self.assertEqual(retry['lanes'], [])
         result = cache.finish(retry, self.remote)
-        self.assertEqual(self.service.ref, first['source'])
+        self.assertEqual(self.remote.current(), first['source'])
         self.assertEqual(transport.json_body(result), index_bytes)
         self.assertEqual(result['shards']['D5'], base['shards']['D5'])
 
@@ -892,7 +895,7 @@ class VersionedShards(unittest.TestCase):
         with patch.object(self.remote, 'present', side_effect=InterruptedError('promotion')):
             with self.assertRaisesRegex(InterruptedError, 'promotion'):
                 cache.finish(later, self.remote)
-        stored = self.service.files[later['version'], transport.INDEX]
+        stored = self.service.files[later['version'], transport.CANDIDATE]
         staged = json.loads(stored)
         for changed in (dict(staged, source='d' * 40),
                         dict(staged, targets={**staged['targets'], 'D5.X': dict(staged['targets']['D5.X'], key='other')}),
@@ -900,11 +903,11 @@ class VersionedShards(unittest.TestCase):
             with patch.object(self.remote, 'staged_index', return_value=changed):
                 with self.assertRaisesRegex(ValueError, 'staged module'):
                     cache.finish(early, self.remote)
-        self.assertEqual(self.service.ref, older_base['source'])
+        self.assertEqual(self.remote.current(), older_base['source'])
         result = cache.finish(early, self.remote)
         self.assertEqual(transport.json_body(result), stored)
         self.assertEqual(self.remote.latest(), result)
-        self.assertEqual(self.service.ref, early['source'])
+        self.assertEqual(self.remote.current(), early['source'])
 
     def test_retry_keeps_the_original_address_of_an_unpublished_sibling_shard(self):
         inputs = {'D5.X': {'key': 'x', 'deps': []}}
@@ -993,7 +996,7 @@ class VersionedShards(unittest.TestCase):
         self.remote.download(row, self.root/'restored')
         self.assertEqual(gzip.decompress((self.root/'restored').read_bytes()), b'legacy')
         self.remote.publish(index)
-        self.assertEqual(self.service.uploads, 2)
+        self.assertEqual(self.service.uploads, 3)
         self.assertEqual(self.remote.latest(), index)
 
     def test_split_migration_binds_the_layout_to_the_complete_index(self):
@@ -1019,37 +1022,24 @@ class VersionedShards(unittest.TestCase):
         self.remote.publish(index)
         self.assertEqual(self.service.patches, [asset['id']])
 
-    def test_previous_release_label_migration_resumes_after_a_failed_patch(self):
-        plan = self.plan('a'*40)
-        row = self.save(plan, b'previous')
-        self.remote.publish({**plan, 'shards': {'Small': row}})
-        primary = self.service.releases[plan['version']]['assets']
-        previous, previous_index = primary
-        previous['label'] = row['fingerprint']
-        previous_index['label'] = previous_index['digest'][7:]
-        unrelated = {**previous, 'name': 'orphan.tar.gz', 'id': 999}
-        primary.append(unrelated)
-        next_plan = self.plan('b'*40, fingerprint='d')
-        updated = self.save(next_plan, b'updated')
-        index = {**next_plan, 'shards': {'Small':updated}}
-        api = self.service.api
-
-        def interrupted(path, **kwargs):
-            if path == f'releases/assets/{previous_index["id"]}':
-                raise OSError('API offline')
-            return api(path, **kwargs)
-
-        with patch.object(self.service, 'api', side_effect=interrupted), self.assertRaisesRegex(OSError, 'offline'):
+    def test_legacy_staged_index_only_becomes_visible_after_matching_verification(self):
+        plan = self.plan('a' * 40)
+        index = dict(plan, shards={'Small': self.save(plan, b'old')})
+        asset = self.marker(plan['version'], transport.INDEX, index)
+        asset['label'] = ''
+        self.assertIsNone(self.remote.published(plan['version']))
+        self.assertEqual(self.remote.staged_index(plan['version']), index)
+        self.remote.stage_index(index)
+        digest = hashlib.sha256(transport.json_body(index)).hexdigest()
+        with patch.dict(transport.os.environ, {'LEAN_COMPILER_VERIFIED_INDEX_SHA256':digest}):
+            self.remote.promote(plan['version'])
+            self.remote.promote(plan['version'])
+        self.assertEqual(self.service.patches, [asset['id']])
+        self.assertEqual(self.remote.latest(), index)
+        self.assertIsNone(self.service.ref)
+        asset['digest'] = 'sha256:' + 'f' * 64
+        with self.assertRaisesRegex(ValueError, 'immutable Release asset conflicts'):
             self.remote.publish(index)
-        self.assertEqual(self.service.ref, plan['source'])
-        self.assertEqual(self.service.patches, [previous['id']])
-        self.remote.publish(index)
-        self.assertEqual(self.service.ref, next_plan['source'])
-        self.assertEqual(self.service.patches, [previous['id'], previous_index['id']])
-        self.assertEqual(unrelated['label'], row['fingerprint'])
-        self.remote.publish(index)
-        self.assertEqual(len(self.service.patches), 2)
-        self.assertEqual(self.service.uploads, 4)
 
     def test_cache_failure_preserves_release_checkpoint_and_index(self):
         plan = self.plan('a'*40)
@@ -1063,13 +1053,13 @@ class VersionedShards(unittest.TestCase):
             self.assertEqual(self.service.uploads, 1)
             index = {**plan, 'shards':{'Small':row}}
             self.remote.publish(index)
-            self.assertEqual(self.service.uploads, 2)
+            self.assertEqual(self.service.uploads, 3)
             self.assertEqual(self.remote.latest(), index)
             self.remote.download(row, self.root/'response')
             self.assertEqual(gzip.decompress((self.root/'response').read_bytes()), b'payload')
             self.assertIn('cache offline', warnings.getvalue())
             self.remote.publish(index)
-            self.assertEqual(self.service.uploads, 2)
+            self.assertEqual(self.service.uploads, 3)
             with self.assertRaisesRegex(ValueError, 'local shard'):
                 self.remote.save(plan, 'Small', self.root/'response', {**row, 'sha256':'0'*64})
 
