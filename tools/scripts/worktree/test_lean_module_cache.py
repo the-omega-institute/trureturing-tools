@@ -280,6 +280,33 @@ class LakeSeedRestore(unittest.TestCase):
 
 
 class CompilerDispatchWidth(unittest.TestCase):
+    def test_coherent_resume_returns_the_receipts_used_to_select_pending_work(self):
+        key = 'a' * 64
+        members = ['D5.A']
+        remote = MemoryRemote()
+        plan = dict(kind='compiler', targets={'D5.A': dict(key='input', shard='D5')},
+                    lanes=[['D5']], inherited={}, shards={'D5': dict(key='shard', fingerprint=key, members=members)},
+                    compiler_dag=dict(units={key: dict(members=members, deps=[])}, seeds=dict(rows={}, owners={})))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(remote, 'cache_entries', wraps=remote.cache_entries) as scans:
+            resume = Path(tmp) / 'plan.json'
+            for coherent in (False, True):
+                plan['compiler_dag']['coherent'] = coherent
+                for path in (None, resume):
+                    with self.subTest(coherent=coherent, resume=path is not None):
+                        scans.reset_mock()
+                        pending = cache.pending_compiler_shards(plan, remote, resume_plan=path)
+                        self.assertEqual(scans.call_count, int(coherent))
+                        if coherent and path is not None:
+                            self.assertEqual(pending.pop('receipts'), {})
+                        self.assertEqual(pending, dict(lanes=[0], units=[key], lane_units={0: [key]}))
+            sha = hashlib.sha256(b'unit').hexdigest()
+            remote.unit_artifacts[key, sha] = b'unit'
+            scans.reset_mock()
+            pending = cache.pending_compiler_shards(plan, remote, resume_plan=resume)
+            scans.assert_called_once_with('unit')
+            self.assertEqual(pending['receipts'][key]['sha256'], sha)
+            self.assertEqual(json.loads(resume.read_bytes()), plan)
+
     def test_dispatched_frontier_uses_configured_slots_and_reserves_the_basis_group(self):
         foundation = {'OmegaInit.Base', 'OmegaInit.Step'}
         graph = {**{f'D5.Ready{i}': set() for i in range(501)},
