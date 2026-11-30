@@ -25,6 +25,9 @@ REPORT_SCHEMA = "stratalint-raw-lean-report-v4"
 STATEMENT_DOMAIN = b"trureturing:statement:v1\0"
 MATERIAL_FILE = re.compile(r"^[0-9]+\.statement(?:\.gz)?$")
 SUPPLEMENTARY_SCALAR = re.compile(r"[\U00010000-\U0010FFFF]")
+# Control characters, quotes, backslashes and supplementary UTF-8 scalars
+# require escaping in the canonical declaration JSON.
+JSON_ESCAPE_BYTES = bytes([*range(0x20), 0x22, 0x5C, *range(0xF0, 0xF5)])
 ARCHIVE_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 BUFFER_BYTES = 64 * 1024
 
@@ -101,8 +104,12 @@ def material_identities(source: BinaryIO, source_path: str, kind: str, name_key:
     while True:
         block = source.read(chunk_size)
         raw.update(block)
+        at_scalar_boundary = not decoder.getstate()[0]
         text = decoder.decode(block, final=not block)
-        if text:
+        if (at_scalar_boundary and not decoder.getstate()[0]
+                and len(block.translate(None, JSON_ESCAPE_BYTES)) == len(block)):
+            declaration.update(block)
+        elif text:
             # Use the same string encoder as JSONEncoder without constructing
             # an encoder for each chunk. Only supplementary scalars need the
             # canonical surrogate rewrite. UTF-16 counts them in native code,
