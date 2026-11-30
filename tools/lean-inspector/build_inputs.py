@@ -89,8 +89,9 @@ class SparseFallback(Exception):
 
 def sparse_programs():
     """Resolve concrete program obligations; the installer covers library compiler modules."""
-    executables = {'leanInspector/reportInspector': 'Inspector',
-                   'leanInspector/inputDiscovery': 'LeanInformationAudit.Contract.InputDiscovery'}
+    from program_inputs import PROGRAMS
+
+    executables = {'leanInspector/' + name: module for name, module in PROGRAMS.items()}
     directories = ('tools/lean-inspector-reg', 'tools/lean-inspector-interface', 'Reg')
     inherited_libraries = {'leanInspector/LeanInformationAudit'}
     for directory in directories:

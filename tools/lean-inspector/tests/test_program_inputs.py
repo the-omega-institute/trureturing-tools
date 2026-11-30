@@ -9,8 +9,26 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build_inputs
 import program_inputs
 from report_trace import ReportTraces
+
+
+class SparseProgramInputsTest(unittest.TestCase):
+    def test_sparse_release_resolves_all_report_programs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path in ('Reg', 'tools/lean-inspector-reg', 'tools/lean-inspector-interface'):
+                package = root / path
+                package.mkdir(parents=True)
+                (package / 'lakefile.toml').write_text(f'name = "{package.name}"\ndefaultTargets = []\n')
+            with patch.object(build_inputs, 'ROOT', root), patch.dict(os.environ, STRATALINT_LEAN_BUILD_TARGETS='[]'):
+                programs = build_inputs.sparse_programs()
+                self.assertEqual(programs['leanInspector/reportWorkspace'], 'ReportWorkspace')
+                self.assertEqual(set(programs), set(build_inputs.TOOLS))
+                with patch.dict(os.environ, STRATALINT_LEAN_BUILD_TARGETS='["leanInspector/unknown"]'):
+                    with self.assertRaisesRegex(build_inputs.SparseFallback, 'leanInspector/unknown'):
+                        build_inputs.sparse_programs()
 
 
 class ProgramInputsTest(unittest.TestCase):
