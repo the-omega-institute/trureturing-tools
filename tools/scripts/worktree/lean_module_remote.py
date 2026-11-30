@@ -278,12 +278,8 @@ class Remote:
 
     def compiler_sources(self):
         """Yield tagged compiler sources in protected dev first-parent order."""
-        branch = self.api('branches/dev')
-        tip = branch['commit']['sha']
-        if not branch['protected'] or not re.fullmatch('[0-9a-f]{40}', tip):
-            raise ValueError('compiler discovery requires protected dev')
-        refs = host.gh(self.deadline, 'api', '--paginate', '--slurp',
-                       'repos/' + host.REPO + '/git/matching-refs/tags/' + PREFIX + '?per_page=100')
+        refs = host.gh(self.deadline, 'api', 'repos/' + host.REPO + '/git/matching-refs/tags/' + PREFIX + '?per_page=100',
+                       '--paginate', '--slurp')
         sources = set()
         for page in json.loads(refs):
             for row in page:
@@ -294,6 +290,10 @@ class Remote:
                     sources.add(match[1])
         if not sources:
             return
+        branch = json.loads(host.gh(self.deadline, 'api', 'repos/' + host.REPO + '/branches/dev'))
+        tip = branch['commit']['sha']
+        if not branch['protected'] or not re.fullmatch('[0-9a-f]{40}', tip):
+            raise ValueError('compiler discovery requires protected dev')
         with tempfile.TemporaryDirectory() as history:
             def git(*args):
                 return host.checked_run(['git', '-C', history, *args], self.deadline).stdout
@@ -334,7 +334,7 @@ class Remote:
         return self.http.api(path, method=method, payload=json_body(fields) if fields else None,
                              headers={'Content-Type': 'application/json'} if fields else None)
 
-    def catalog(self, tag, *, refresh=False, create=False):
+    def catalog(self, tag, *, refresh=False, create=False, published_only=False):
         if not self.accepts_tag(tag):
             raise ValueError('invalid module cache release tag')
         if tag in self.inventory and not refresh and (self.inventory[tag] or not create):
@@ -352,6 +352,8 @@ class Remote:
                                    target_commitish=TAG.fullmatch(tag)[1], make_latest='false')
             except host.GitHubCommandError:
                 release = self.api('releases/tags/' + tag)
+        if published_only and release['tag_name'] == tag and (release['draft'] or release.get('prerelease')):
+            return None
         if release['tag_name'] != tag or release['draft'] or release.get('prerelease'):
             raise ValueError('unexpected module Release: ' + tag)
         assets = {row['name']: row for row in release['assets']}
@@ -657,7 +659,7 @@ class Remote:
         return data
 
     def compiler_accepted(self, version):
-        catalog = self.catalog(version, refresh=True)
+        catalog = self.catalog(version, refresh=True, published_only=True)
         assets = catalog[1] if catalog else {}
         index = assets.get(INDEX)
         if not index or index['state'] != 'uploaded':

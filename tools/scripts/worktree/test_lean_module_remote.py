@@ -591,6 +591,17 @@ class VersionedShards(unittest.TestCase):
         self.assertEqual(self.remote.latest(), current)
         self.assertIsNone(self.service.ref)
 
+    def test_draft_and_prerelease_do_not_shadow_the_latest_verified_compiler(self):
+        old = self.plan('a' * 40)
+        self.remote.publish(dict(old, shards={'Small': self.save(old, b'old')}))
+        new = self.plan('b' * 40, fingerprint='e')
+        self.remote.publish(dict(new, shards={'Small': self.save(new, b'new')}))
+        release = self.service.releases[new['version']]
+        for state in ('draft', 'prerelease'):
+            with self.subTest(state=state), patch.dict(release, {state: True}):
+                self.assertEqual(self.remote.latest()['source'], old['source'])
+                self.assertIsNone(self.remote.published(new['version']))
+
     def test_independent_report_release_and_promotion(self):
         report = transport.Remote(self.root, kind='report')
         report.http = self.service
