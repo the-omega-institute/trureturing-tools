@@ -71,23 +71,20 @@ dotnet --version >/dev/null || fail 2 'SdkUnavailable: install the SDK selected 
 DIRECTORY="$ROOT/Generated/scribe-release"
 ASSET=scribe-resources.zip
 CARRIER=StrataLint.Scribe.ResourceBundle.dll
-TEMP_DIRECTORY= DRAFT_TAG=
+TEMP_DIRECTORY= DRAFT_ID=
 cleanup() {
   local rc="$?"
   trap - EXIT
-  if [[ -n "$DRAFT_TAG" ]]; then
-    TAG="$DRAFT_TAG"
-    RELEASE_STATE_CLEANUP=1
-    if release_state; then
-      case "$STATE" in
-        true)
-          gh release delete "$DRAFT_TAG" --repo "$REPO" --yes \
-            || { printf 'SCRIBE_RELEASE DraftCleanupFailed tag=%s\n' "$DRAFT_TAG" >&2; rc=1; }
-          ;;
-        false|missing) ;;
+  if [[ -n "$DRAFT_ID" ]]; then
+    local endpoint="repos/$REPO/releases/$DRAFT_ID" state
+    if state="$(gh api "$endpoint" --jq .draft 2>&1)"; then
+      case "$state" in
+        true) gh api --method DELETE "$endpoint" >/dev/null || rc=1 ;;
+        false) ;;
+        *) rc=1 ;;
       esac
-    else
-      printf 'SCRIBE_RELEASE DraftCleanupFailed tag=%s\n' "$DRAFT_TAG" >&2
+    elif [[ "$state" != *'(HTTP 404)'* ]]; then
+      printf 'SCRIBE_RELEASE DraftCleanupFailed id=%s %s\n' "$DRAFT_ID" "$state" >&2
       rc=1
     fi
   fi
@@ -108,21 +105,13 @@ release_state() {
   if response="$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft 2>&1)"; then
     case "$response" in
       true|false) STATE="$response" ;;
-      *)
-        if [[ "${RELEASE_STATE_CLEANUP:-0}" == 1 ]]; then
-          return 1
-        fi
-        fail 1 "InvalidReleaseMetadata: tag=$TAG"
-        ;;
+      *) fail 1 "InvalidReleaseMetadata: tag=$TAG" ;;
     esac
   else
     rc="$?"
     case "$response" in
       *'release not found'*|*'(HTTP 404)'*) STATE=missing ;;
       *)
-        if [[ "${RELEASE_STATE_CLEANUP:-0}" == 1 ]]; then
-          return "$rc"
-        fi
         printf '%s\n' "$response" >&2
         fail "$rc" "ReleaseQueryFailed: tag=$TAG"
         ;;
@@ -150,8 +139,14 @@ download_release_assets() {
   local asset result
   TEMP_DIRECTORY="$(mktemp -d "${TMPDIR:-/tmp}/scribe-resources.XXXXXXXX")" || fail "$?" 'TemporaryDirectoryFailed'
   for asset in "$ASSET" "$CARRIER"; do
-    gh release download "$TAG" --repo "$REPO" --pattern "$asset" --dir "$TEMP_DIRECTORY" \
-      || fail "$?" "AssetDownloadFailed: tag=$TAG asset=$asset"
+    if [[ -n "$DRAFT_ID" ]]; then
+      gh api "repos/$REPO/releases/assets/$1" -H 'Accept: application/octet-stream' > "$TEMP_DIRECTORY/$asset" \
+        || fail "$?" "AssetDownloadFailed: tag=$TAG asset=$asset"
+      shift
+    else
+      gh release download "$TAG" --repo "$REPO" --pattern "$asset" --dir "$TEMP_DIRECTORY" \
+        || fail "$?" "AssetDownloadFailed: tag=$TAG asset=$asset"
+    fi
   done
   result="$(run_scribe resources verify-release --dir "$TEMP_DIRECTORY")" \
     || fail "$?" "ReleaseVerificationFailed: tag=$TAG"
@@ -203,14 +198,24 @@ fi
 if [[ "$STATE" == true ]]; then
   gh release delete "$TAG" --repo "$REPO" --yes || fail "$?" "DraftDeleteFailed: tag=$TAG"
 fi
-DRAFT_TAG="$TAG"
 printf 'SCRIBE_RELEASE draft-requested tag=%s digest=%s\n' "$TAG" "$DIGEST"
-gh release create "$TAG" --repo "$REPO" --draft --target "$TARGET" --title "$TAG" \
-  --notes 'Verified Scribe resource pack.' --latest=false || fail "$?" "DraftCreateFailed: tag=$TAG"
-printf 'SCRIBE_RELEASE draft-created tag=%s digest=%s\n' "$TAG" "$DIGEST"
-gh release upload "$TAG" "$DIRECTORY/$ASSET" "$DIRECTORY/$CARRIER" --repo "$REPO" \
-  || fail "$?" "UploadFailed: tag=$TAG"
-download_release_assets
-gh release edit "$TAG" --repo "$REPO" --draft=false --latest=false || fail "$?" "PublicationFailed: tag=$TAG"
-DRAFT_TAG=
+draft="$(gh api --method POST "repos/$REPO/releases" -f tag_name="$TAG" -f target_commitish="$TARGET" \
+  -f name="$TAG" -f body='Verified Scribe resource pack.' -F draft=true -f make_latest=false --jq .id)" \
+  || fail "$?" "DraftCreateFailed: tag=$TAG"
+[[ "$draft" =~ ^[1-9][0-9]*$ ]] || fail 1 "InvalidDraftResponse: tag=$TAG"
+DRAFT_ID="$draft"
+printf 'SCRIBE_RELEASE draft-created tag=%s digest=%s id=%s\n' "$TAG" "$DIGEST" "$DRAFT_ID"
+asset_ids=()
+for asset in "$ASSET" "$CARRIER"; do
+  asset_id="$(gh api --method POST "https://uploads.github.com/repos/$REPO/releases/$DRAFT_ID/assets?name=$asset" \
+    -H 'Content-Type: application/octet-stream' --input "$DIRECTORY/$asset" --jq .id)" \
+    || fail "$?" "UploadFailed: tag=$TAG asset=$asset"
+  [[ "$asset_id" =~ ^[1-9][0-9]*$ ]] || fail 1 "InvalidAssetResponse: tag=$TAG asset=$asset"
+  asset_ids+=("$asset_id")
+done
+download_release_assets "${asset_ids[@]}"
+published="$(gh api --method PATCH "repos/$REPO/releases/$DRAFT_ID" -F draft=false -f make_latest=false \
+  --jq '[.id, .draft, .tag_name] | @tsv')" || fail "$?" "PublicationFailed: tag=$TAG"
+[[ "$published" == "$DRAFT_ID"$'\tfalse\t'"$TAG" ]] || fail 1 "InvalidPublicationResponse: tag=$TAG"
+DRAFT_ID=
 printf 'SCRIBE_RELEASE published tag=%s digest=%s\n' "$TAG" "$DIGEST"
