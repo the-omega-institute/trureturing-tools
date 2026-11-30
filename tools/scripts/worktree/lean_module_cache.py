@@ -764,8 +764,9 @@ def compiler_shard_work(plan, remote, receipts=None):
 
 def pending_compiler_shards(plan, remote, *, resume_plan=None):
     from lean_module_dag import matching_seeds
-    scoped, splits, complete = compiler_shard_work(plan, remote)
     dag = plan.get('compiler_dag', {})
+    receipts = remote.compiler_receipts(plan) if resume_plan is not None and dag.get('coherent') else None
+    scoped, splits, complete = compiler_shard_work(plan, remote, receipts)
     units = dag.get('units', {})
     # A previous run can have published physical shards after the pinned plan
     # was written. Prefer these durable addresses to old cache seeds.
@@ -798,8 +799,11 @@ def pending_compiler_shards(plan, remote, *, resume_plan=None):
         if missing:
             needed = {owners[n] for child in missing for n in scoped['shards'][child]['members'] if n in owners}
             lane_units[lane] = sorted(inventory.import_closure(graph, needed))
-    return dict(lanes=list(lane_units), units=sorted({k for keys in lane_units.values() for k in keys}),
-                lane_units=lane_units)
+    pending = dict(lanes=list(lane_units), units=sorted({k for keys in lane_units.values() for k in keys}),
+                   lane_units=lane_units)
+    if receipts is not None:
+        pending['receipts'] = receipts
+    return pending
 
 
 def work(root, plan, lane, remote, output, *, compiler_remote=None, receipts=None):
