@@ -101,8 +101,10 @@ elif a[:2] == ['release', 'download']:
             matches = list((root / a[2]).glob(a[index + 1]))
             if not matches: raise SystemExit(1)
             for item in matches: shutil.copyfile(item, destination / item.name)
-elif a[0] == 'api' and a[1] in ('repos/fixture/cache/git/ref/heads/lean-cache-published',
-                                 'repos/fixture/cache/git/ref/heads/lean-modules-published'):
+elif a[:2] == ['api', 'repos/fixture/cache/git/matching-refs/tags/lean-modules-?per_page=100']:
+    assert a[2:] == ['--paginate', '--slurp']
+    print('[[]]')
+elif a[:2] == ['api', 'repos/fixture/cache/git/ref/heads/lean-cache-published']:
     print(json.dumps(dict(message='Not Found', status='404')))
     raise SystemExit(1)
 elif a[0] == 'api' and '/releases/tags/' in a[1]:
@@ -556,7 +558,7 @@ class NativePackageConsumerTests(NativeReleaseSupport):
         missed = self.release_run('fetch', success=False)
         self.assertIn('"status":"miss"', missed.stdout)
         self.assertFalse((self.root / '.lake/build').exists())
-        self.assertEqual([['api', 'repos/fixture/cache/git/ref/heads/lean-modules-published'],
+        self.assertEqual([['api', 'repos/fixture/cache/git/matching-refs/tags/lean-modules-?per_page=100'],
                           ['api', 'repos/fixture/cache/git/ref/heads/lean-cache-published'], ['api', 'graphql']],
             [json.loads(line)[:2] for line in (self.root / 'gh-calls.jsonl').read_text().splitlines()])
         first = self.guarded_command(['make', 'lean-cache-to-github-without-mathlib'],
