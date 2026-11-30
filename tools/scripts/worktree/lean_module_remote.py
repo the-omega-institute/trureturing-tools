@@ -276,24 +276,24 @@ class Remote:
     def version(self, source):
         return PREFIX + source + self.suffix
 
-    def compiler_sources(self):
-        """Yield tagged compiler sources in protected dev first-parent order."""
+    def publication_sources(self):
+        """Yield matching publication sources in protected dev first-parent order."""
         refs = host.gh(self.deadline, 'api', 'repos/' + host.REPO + '/git/matching-refs/tags/' + PREFIX + '?per_page=100',
                        '--paginate', '--slurp')
         sources = set()
         for page in json.loads(refs):
             for row in page:
-                match = re.fullmatch('refs/tags/' + PREFIX + '([0-9a-f]{40})', row['ref'])
+                match = re.fullmatch('refs/tags/' + PREFIX + '([0-9a-f]{40})' + self.suffix, row['ref'])
                 if match:
                     if row['object']['type'] != 'commit' or row['object']['sha'] != match[1]:
-                        raise ValueError('compiler tag differs from its claimed source')
+                        raise ValueError('module tag differs from its claimed source')
                     sources.add(match[1])
         if not sources:
             return
         branch = json.loads(host.gh(self.deadline, 'api', 'repos/' + host.REPO + '/branches/dev'))
         tip = branch['commit']['sha']
         if not branch['protected'] or not re.fullmatch('[0-9a-f]{40}', tip):
-            raise ValueError('compiler discovery requires protected dev')
+            raise ValueError('module discovery requires protected dev')
         with tempfile.TemporaryDirectory() as history:
             def git(*args):
                 return host.checked_run(['git', '-C', history, *args], self.deadline).stdout
@@ -313,10 +313,8 @@ class Remote:
                 depth *= 2
 
     def current(self):
-        if self.kind == 'compiler':
-            return next((source for source in self.compiler_sources()
-                         if self.compiler_accepted(self.version(source))), None)
-        return self.marker_source()
+        return next((source for source in self.publication_sources()
+                     if self.index_accepted(self.version(source))), None)
 
     def marker_source(self):
         try:
@@ -664,15 +662,15 @@ class Remote:
             raise ValueError('module index identity differs from its version')
         return data
 
-    def compiler_accepted(self, version):
+    def index_accepted(self, version):
         catalog = self.catalog(version, refresh=True, published_only=True)
         assets = catalog[1] if catalog else {}
         index = assets.get(INDEX)
         if not index or index['state'] != 'uploaded':
             return False
         if not 0 < index['size'] <= MAX_INDEX or not valid_digest((index.get('digest') or '').removeprefix('sha256:')):
-            raise ValueError('invalid compiler index metadata')
-        if index.get('label') == VERIFIED_INDEX:
+            raise ValueError('invalid module index metadata')
+        if self.kind == 'compiler' and index.get('label') == VERIFIED_INDEX:
             return True
         promotion = assets.get(PROMOTED)
         if promotion and promotion['state'] == 'uploaded':
@@ -686,27 +684,15 @@ class Remote:
         """Read a promoted source after the rolling marker has already advanced."""
         if not self.accepts_tag(version) or TAG.fullmatch(version)[3]:
             raise ValueError('invalid requested publication version')
-        if self.kind == 'compiler':
-            if not self.compiler_accepted(version):
-                return None
-            ref = self.api('git/ref/tags/' + version)['object']
-            if ref['type'] != 'commit' or ref['sha'] != TAG.fullmatch(version)[1]:
-                raise ValueError('compiler tag differs from its claimed source')
-            return self.latest(version)
-        current = self.current()
-        if not current:
+        if not self.index_accepted(version):
             return None
-        if version == self.version(current):
-            return self.latest(version)
-        catalog = self.catalog(version, refresh=True)
-        promotion = catalog[1].get(PROMOTED) if catalog else None
-        index = catalog[1].get(INDEX) if catalog else None
-        if not index or not promotion or promotion['state'] != 'uploaded':
-            return None
-        evidence = json_body({'index_digest': index['digest'], 'version': version})
-        if promotion['digest'] != 'sha256:' + hashlib.sha256(evidence).hexdigest():
-            raise ValueError('module promotion differs from release index')
+        self.require_source_tag(version)
         return self.latest(version)
+
+    def require_source_tag(self, version):
+        ref = self.api('git/ref/tags/' + version)['object']
+        if ref['type'] != 'commit' or ref['sha'] != TAG.fullmatch(version)[1]:
+            raise ValueError('module tag differs from its claimed source')
 
     def record_promotion(self, index):
         data = json_body(index)
@@ -872,7 +858,7 @@ class Remote:
             if asset and asset['state'] == 'uploaded':
                 index = self.read_index(version, name)
                 output = os.environ.get('GITHUB_OUTPUT')
-                if self.kind == 'compiler' and output:
+                if output:
                     digest = asset['digest'].removeprefix('sha256:')
                     if not valid_digest(digest):
                         raise ValueError('invalid candidate index digest')
@@ -1024,14 +1010,18 @@ class Remote:
 
     def promote(self, version):
         publisher(self.kind)
-        if self.kind == 'report' and self.published(version) is not None:
-            return 'published'
         index = self.staged_index(version)
         if index is None:
             raise ValueError('complete staged module index unavailable: ' + version)
         source = index['source']
         if self.kind == 'compiler':
             return self.promote_compiler(index)
+        digest = hashlib.sha256(json_body(index)).hexdigest()
+        if os.environ.get('LEAN_REPORT_VERIFIED_INDEX_SHA256') != digest:
+            raise ValueError('report publication requires the verified index digest')
+        if self.published(version) is not None:
+            return 'published'
+        self.require_source_tag(version)
         current = self.current()
         if current and current != source:
             comparison = self.api(f'compare/{current}...{source}?per_page=1')
@@ -1039,21 +1029,16 @@ class Remote:
             if ancestor == source and comparison.get('status') == 'behind':
                 return 'superseded'
             if ancestor != current:
-                raise ValueError('divergent module publication cannot advance the marker')
+                raise ValueError('divergent report publication')
+        if index.get('compiler_version') != PREFIX + source:
+            raise ValueError('report index differs from its compiler source')
         if self.confirmed(index['shards']).keys() != index['shards'].keys():
             raise ValueError('staged module index references an unavailable shard')
-        if current and current != source:
-            previous = self.latest(self.version(current))
-            if previous.get('kind') or index.get('combined_report_version') == previous['version']:
-                self.record_promotion(previous)
-            self.clear_indexed_labels(previous, local_only=True)
-            self.present(previous)
         self.present(index)
         self.clear_indexed_labels(index)
-        if current is None:
-            self.api('git/refs', 'POST', ref='refs/' + self.marker, sha=source)
-        elif current != source:
-            self.api('git/refs/' + self.marker, 'PATCH', sha=source, force=False)
+        self.record_promotion(index)
+        if self.published(version) != index:
+            raise ValueError('report promotion receipt did not persist')
         return 'published'
 
     def promote_compiler(self, index):

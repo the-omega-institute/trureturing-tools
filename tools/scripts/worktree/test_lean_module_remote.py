@@ -137,7 +137,7 @@ class VersionedShards(unittest.TestCase):
         self.remote = transport.Remote(self.root)
         self.remote.http = self.service
         self.remote.marker_source = lambda: self.service.ref
-        self.remote.compiler_sources = lambda: (match[1] for tag in sorted(self.service.releases, reverse=True)
+        self.remote.publication_sources = lambda: (match[1] for tag in sorted(self.service.releases, reverse=True)
                                                 if (match := transport.TAG.fullmatch(tag))
                                                 and not (match[2] or match[3]))
         publish = self.remote.publish
@@ -613,14 +613,16 @@ class VersionedShards(unittest.TestCase):
     def test_independent_report_release_and_promotion(self):
         report = transport.Remote(self.root, kind='report')
         report.http = self.service
-        reports = []
-        report.current = lambda: reports[-1] if reports else None
-        def save_ref(path, method='GET', **fields):
-            if path.startswith('git/refs'):
-                self.assertEqual(fields.get('ref', 'refs/' + report.marker), 'refs/heads/lean-modules-published-report')
-                reports.append(fields['sha'])
-            return self.service.api(path, method=method, payload=transport.json_body(fields))
-        report.api = save_ref
+        report.publication_sources = lambda: sorted((row[1] for tag in self.service.releases
+                                                    if (row := transport.TAG.fullmatch(tag)) and row[2]), reverse=True)
+        report.marker_source = lambda: None
+        report.actions = self.remote.actions
+        original_api = report.api
+        def api(path, *args, **kwargs):
+            if path.startswith('compare/'):
+                return {'merge_base_commit': {'sha': path.split('/')[1].split('...')[0]}}
+            return original_api(path, *args, **kwargs)
+        report.api = api
         a = 'a' * 40
         b = 'b' * 40
         def index(source):
@@ -631,7 +633,11 @@ class VersionedShards(unittest.TestCase):
         self.assertIsNone(report.published(first['version']))
         self.assertFalse(self.remote.accepts_tag(first['version']))
         self.assertFalse(report.accepts_tag(first['compiler_version']))
-        report.publish(first)
+        def verify(index):
+            return patch.dict(transport.os.environ, {'LEAN_REPORT_VERIFIED_INDEX_SHA256':
+                                                     hashlib.sha256(transport.json_body(index)).hexdigest()})
+        with verify(first):
+            report.publish(first)
         self.assertEqual(report.published(first['version']), first)
         second = index(b)
         report.stage_index(second)
@@ -641,18 +647,30 @@ class VersionedShards(unittest.TestCase):
         def break_metadata(index, **kwargs):
             if index['source'] == b:
                 raise OSError('final release metadata failed')
-        with patch.object(report, 'clear_indexed_labels', side_effect=break_metadata):
+        with self.assertRaisesRegex(ValueError, 'verified index digest'):
+            report.promote(second['version'])
+        def wrong_tag(path, *args, **kwargs):
+            if path == 'git/ref/tags/' + second['version']:
+                return {'object': {'type': 'commit', 'sha': a}}
+            return api(path, *args, **kwargs)
+        with verify(second), patch.object(report, 'api', side_effect=wrong_tag):
+            with self.assertRaisesRegex(ValueError, 'tag differs'):
+                report.promote(second['version'])
+        self.assertNotIn((second['version'], transport.PROMOTED), self.service.files)
+        with verify(second), patch.object(report, 'clear_indexed_labels', side_effect=break_metadata):
             with self.assertRaisesRegex(OSError, 'metadata failed'):
                 report.promote(second['version'])
         self.assertIsNone(report.published(second['version']))
         self.assertEqual(report.latest(), first)
         self.assertNotIn((second['version'], transport.PROMOTED), self.service.files)
-        report.promote(second['version'])
+        with verify(second):
+            report.promote(second['version'])
         self.assertEqual(report.published(first['version']), first)
         self.assertEqual(report.published(second['version']), second)
-        report.promote(first['version'])
-        report.promote(second['version'])
-        self.assertEqual(reports, [a, b])
+        with verify(first):
+            report.promote(first['version'])
+        self.assertEqual(report.latest(), second)
+        self.assertIsNone(self.service.ref)
 
     def marker(self, version, filename, contents):
         path = self.root / filename
