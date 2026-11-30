@@ -484,6 +484,7 @@ os.execv(os.environ["FIXTURE_LAKE"], [os.environ["FIXTURE_LAKE"], *sys.argv[1:]]
         trap.chmod(0o755)
         self.env['LAKE_BIN'] = str(trap)
         self.env.pop('STRATALINT_SCOPED_REPORT_DRIVER', None)
+        self.env['STRATALINT_NATIVE_REPORT_WORKERS'] = 'auto'
         wanted = ['D5.A', 'D5.B', 'D5.Typed', 'Fixture']
         targets = 'Fixture D5.Typed'
 
@@ -492,6 +493,7 @@ os.execv(os.environ["FIXTURE_LAKE"], [os.environ["FIXTURE_LAKE"], *sys.argv[1:]]
             self.assertEqual(set(self.rows()), set(wanted))
             work = json.loads((self.logs / 'work.json').read_bytes())
             self.assertEqual(work['extracted_module_names'], extracted)
+            self.assertEqual(work['extraction_workers'], 1 if extracted else 0)
             self.assertEqual(work['compiled_module_names'], [])
             logs = (self.logs / 'module-work.jsonl').read_text().splitlines()
             discovered = [r['module'] for r in map(json.loads, logs) if r['operation'] == 'discover']

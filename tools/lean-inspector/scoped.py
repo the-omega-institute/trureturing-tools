@@ -387,6 +387,8 @@ def produce(entry, output, scope, utilities):
         compile_observation='scoped-olean-stat' if entry.workspace else 'lake-build-captions')
     if entry.workspace is not None:
         observation['compiler_outputs_observed'] = len(artifacts_before)
+        observation['extraction_workers'] = max(
+            (row['workers'] for row in work if row['operation'] == 'extraction-window'), default=0)
         for source in ('live', 'staged'):
             observation[source + '_report_hits'] = sorted(row['module'] for row in work
                 if row['operation'] == 'reuse' and row['source'] == source)

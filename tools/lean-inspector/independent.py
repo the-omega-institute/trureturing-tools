@@ -115,6 +115,18 @@ def dependency_sources(module, graph, selected):
     return sorted(paths)
 
 
+def extraction_windows(requests, mode):
+    """Schedule only the modules rejected by the final content checks."""
+    if mode not in ('1', '2', 'auto'):
+        raise ValueError('STRATALINT_NATIVE_REPORT_WORKERS must be 1, 2 or auto')
+    size = native.NATIVE_BATCH_MODULES
+    batches = [requests[i:i + size] for i in range(0, len(requests), size)]
+    # A second worker needs a second nonempty batch.
+    limit = 1 if mode == '1' else 2
+    for i in range(0, len(batches), limit):
+        yield batches[i:i + limit]
+
+
 def extract(root, workspace, modules, scope, scratch, environment):
     graph = {row['module']: row for row in scope['dependencies']}
     selected = {row['module'] for row in scope['modules']}
@@ -124,13 +136,11 @@ def extract(root, workspace, modules, scope, scratch, environment):
         native.write_if_changed(Path(str(m.utility) + '.sources.json'), materials.canonical_json(paths))
         requests.append(['produce', [str(root), m.name, str(m.source), str(m.utility),
                          str(workspace.executable), str(scratch / m.archive.name)]])
-    workers = environment.get('STRATALINT_NATIVE_REPORT_WORKERS', '1')
-    if workers not in ('1', '2'):
-        raise ValueError('STRATALINT_NATIVE_REPORT_WORKERS must be 1 or 2')
-    size = native.NATIVE_BATCH_MODULES
-    batches = [requests[i:i + size] for i in range(0, len(requests), size)]
-    for i in range(0, len(batches), int(workers)):
-        groups = batches[i:i + int(workers)]
+    mode = environment.get('STRATALINT_NATIVE_REPORT_WORKERS', '1')
+    for groups in extraction_windows(requests, mode):
+        if log := environment.get('STRATALINT_INSPECTOR_MODULE_WORK'):
+            with Path(log).open('ab') as stream:
+                stream.write(materials.canonical_json(dict(operation='extraction-window', workers=len(groups))))
         parallel = len(groups) == 2
         request = scratch / 'requests.json'
         request.write_bytes(materials.canonical_json(groups if parallel else groups[0]))
