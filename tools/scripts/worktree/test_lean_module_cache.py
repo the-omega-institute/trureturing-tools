@@ -989,6 +989,45 @@ class ModuleReleases(unittest.TestCase):
         self.assertEqual(cache.restore(self.root, index, None, self.remote, self.root / 'restored',
                                        kind='compiler')['restored'], 3)
 
+    def test_report_archives_are_downloaded_before_local_validation(self):
+        names = ['D5.A', 'D5.B', 'D5.C']
+        targets = {name: {'key': name, 'shard': name} for name in names}
+        shards = {name: {'members': [name], 'artifact_kind': 'report', 'bytes': 64} for name in names}
+        index = {'schema': cache.SCHEMA, 'kind': 'report', 'targets': targets, 'shards': shards}
+        current = dict(targets)
+        current['D5.A'] = {'key': 'changed'}
+        destination = self.root / 'restored'
+
+        for broken in (None, 'D5.C'):
+            with self.subTest(broken=broken):
+                downloads = []
+                restored = set()
+
+                def download(row, archive):
+                    name, = row['members']
+                    downloads.append(name)
+                    if name == broken:
+                        raise TimeoutError('transfer deadline')
+                    archive.write_text(name)
+
+                def verify(archive, row, members, *args, **kwargs):
+                    self.assertEqual(downloads, names)
+                    self.assertEqual([archive.read_text()], members)
+                    self.assertTrue(kwargs['projection_receipts'])
+                    candidates = kwargs.get('report_candidates', set())
+                    self.assertEqual(candidates, set(members) & {'D5.A'})
+                    return set(members) - candidates
+
+                with patch.object(cache, 'restore_shard', side_effect=verify):
+                    args = (self.root, {}, current, index, set(names), SimpleNamespace(download=download),
+                            destination, 'report')
+                    if broken is None:
+                        cache.restore_artifacts(*args, restored=restored, report_candidates=True)
+                    else:
+                        with self.assertRaisesRegex(TimeoutError, 'transfer deadline'):
+                            cache.restore_artifacts(*args, restored=restored, report_candidates=True)
+                self.assertEqual(restored, set(names) - {broken, 'D5.A'})
+
     def test_compiler_and_report_inputs_restore_independently(self):
         from lean_cache_release import report_selection
         import lean_generation_facets as facets

@@ -657,6 +657,52 @@ def observe_restore(kind, name, reason):
             dict(kind=kind, module=name, reason=reason), sort_keys=True), file=sys.stderr)
 
 
+def observe_transfer(kind, name, members, source, size, download_ns, restore_ns, status):
+    if observing_restore():
+        print('LEAN_CACHE_TRANSFER ' + json.dumps(dict(
+            kind=kind, shard=name, selected=len(members),
+            transport=source if source in ('actions-cache', 'github-release') else None,
+            archive_bytes=size, download_ns=download_ns, restore_ns=restore_ns, status=status),
+            sort_keys=True), file=sys.stderr)
+
+
+def downloaded_shards(index, selected, kind, remote, temporary):
+    limit = 4 * DEFAULT_CAPACITY
+    prefetch = (kind == 'report' and len(selected) > 1
+                and sum(index['shards'][name].get('bytes', limit + 1) for name in selected) <= limit)
+    # Read bounded report archives before local verification spends the shared Release window.
+    pending = []
+    for position, (name, members) in enumerate(selected.items()):
+        row = index['shards'][name]
+        archive = Path(temporary) / f'{position}.tar.gz'
+        started = time.monotonic_ns()
+        try:
+            if not set(members) <= set(row['members']) or row.get('artifact_kind') != index.get('kind'):
+                raise ValueError('shard content differs from publication index')
+            source = remote.download(row, archive)
+        except REPORT_READ_ERRORS:
+            for member in members:
+                observe_restore(kind, member, 'download-failed')
+            observe_transfer(kind, name, members, None, None, time.monotonic_ns() - started, None, 'failed')
+            yield from pending
+            raise
+        download_ns = time.monotonic_ns() - started
+        size = None
+        if observing_restore():
+            try:
+                size = archive.stat().st_size
+            except OSError:
+                pass
+        for member in members:
+            observe_restore(kind, member, 'fetched')
+        record = (name, members, row, archive, source, size, download_ns)
+        if prefetch:
+            pending.append(record)
+        else:
+            yield record
+    yield from pending
+
+
 def restore_artifacts(root, modules, targets, index, names, remote, destination, kind, *, restored=None,
                       seeded=None, report_candidates=False):
     if restored is None:
@@ -701,11 +747,8 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
     if selected:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
-            archive = Path(temporary) / 'shard.tar.gz'
-            for name, members in selected.items():
-                row = index['shards'][name]
-                if not set(members) <= set(row['members']) or row.get('artifact_kind') != index.get('kind'):
-                    raise ValueError('shard content differs from publication index')
+            for name, members, row, archive, source, size, download_ns in downloaded_shards(
+                    index, selected, kind, remote, temporary):
                 seed_members = lake_seeds.intersection(members)
                 options = {'lake_seeds': seed_members} if seed_members else {}
                 staged = candidates.intersection(members)
@@ -713,33 +756,18 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
                     options['report_candidates'] = staged
                 if report_candidates and kind == 'report':
                     options['projection_receipts'] = True
-                observed = observing_restore()
                 started = time.monotonic_ns()
-                source, fetched, download_ns, installed = None, None, None, False
                 try:
-                    source = remote.download(row, archive)
-                    download_ns = time.monotonic_ns() - started
-                    if observed:
-                        try:
-                            fetched = archive.stat().st_size
-                        except OSError:
-                            pass
-                    for member in members:
-                        observe_restore(kind, member, 'fetched')
                     added = restore_shard(archive, row, members, modules, destination, root=root, kind=kind, **options)
-                    installed = True
                 except REPORT_READ_ERRORS:
                     for member in members:
-                        observe_restore(kind, member, 'download-failed' if download_ns is None else 'restore-failed')
+                        observe_restore(kind, member, 'restore-failed')
+                    observe_transfer(kind, name, members, source, size, download_ns,
+                                     time.monotonic_ns() - started, 'failed')
                     raise
-                finally:
-                    if observed:
-                        elapsed = time.monotonic_ns() - started
-                        print('LEAN_CACHE_TRANSFER ' + json.dumps(dict(kind=kind, shard=name,
-                            selected=len(members), transport=source if source in ('actions-cache', 'github-release') else None,
-                            archive_bytes=fetched, download_ns=download_ns if download_ns is not None else elapsed,
-                            restore_ns=elapsed - download_ns if download_ns is not None else None,
-                            status='completed' if installed else 'failed'), sort_keys=True), file=sys.stderr)
+                observe_transfer(kind, name, members, source, size, download_ns,
+                                 time.monotonic_ns() - started, 'completed')
+                archive.unlink(missing_ok=True)
                 for member in staged:
                     observe_restore(kind, member, 'candidate-staged')
                 for member in set(members) - staged:
