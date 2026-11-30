@@ -8,6 +8,7 @@ import json
 import importlib
 import datetime
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -645,7 +646,7 @@ def restore_legacy(remote, index, names, destination):
 
 
 def restore_artifacts(root, modules, targets, index, names, remote, destination, kind, *, restored=None,
-                      seeded=None):
+                      seeded=None, component_target=None):
     if restored is None:
         restored = set()
     if not index:
@@ -679,6 +680,16 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
                 seed_members = lake_seeds.intersection(members)
                 options = {'lake_seeds': seed_members} if seed_members else {}
                 remote.download(row, archive)
+                if component_target:
+                    directory, target = component_target
+                    if target in members and target not in seed_members:
+                        published = checked_compiler_plan(index, remote)
+                        if published and published.get('compiler_dag'):
+                            adapter = runpy.run_path(str(directory / 'restore.py'))
+                            adapter['admit_staged'](
+                                root, target, modules[target].source, targets[target], index, published, archive,
+                                directory / 'chrono-cache', directory / 'trureturing-compiler-cache',
+                            )
                 added = restore_shard(archive, row, members, modules, destination, root=root, kind=kind, **options)
                 if seed_members:
                     seeded.update(added & seed_members)
@@ -996,7 +1007,7 @@ def finish(plan, remote, *, stage_only=False):
 
 
 def restore(root, index, requested, remote, destination, *, kind=None, report_index=None, report_remote=None,
-            load_reports=None, snapshot=None, lake_seed=False):
+            load_reports=None, snapshot=None, lake_seed=False, component_target=None):
     if lake_seed and (not requested or kind is not None or snapshot is not None):
         raise ValueError('Lake seeding requires a normal scoped restore')
     roots = set(requested or ())
@@ -1024,6 +1035,8 @@ def restore(root, index, requested, remote, destination, *, kind=None, report_in
     seeded = set()
     if kind != 'report':
         options = {'seeded': seeded} if lake_seed and seed_environment_matches(root, index, remote) else {}
+        if component_target:
+            options['component_target'] = component_target
         compiled = restore_artifacts(root, modules, targets, index, wanted | supporting, remote, destination,
                                      'compiler', **options)
     restored = set()
@@ -1146,8 +1159,12 @@ def restore_published(root, index, names, remote, destination, kind=None, *, exa
                 dag = saved.get('compiler_dag')
                 if dag and dag['environment'] == compiler_environment(root):
                     snapshot = saved
+    options = {}
+    component = os.environ.get('TRURETURING_COMPILER_CACHE_COMPONENT')
+    if component and kind != 'report' and index.get('kind') == 'compiler' and names and len(names) == 1:
+        options['component_target'] = (Path(component), next(iter(names)))
     return restore(root, index, names, remote, destination, kind=kind, load_reports=load_reports,
-                   snapshot=snapshot, lake_seed=lake_seed)
+                   snapshot=snapshot, lake_seed=lake_seed, **options)
 
 
 def fetch_published(root, names, deadline, *, refresh_stale, version=None):
