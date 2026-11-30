@@ -688,7 +688,6 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
                             adapter = runpy.run_path(str(directory / 'restore.py'))
                             adapter['admit_staged'](
                                 root, target, modules[target].source, targets[target], index, published, archive,
-                                directory / 'chrono-cache', directory / 'trureturing-compiler-cache',
                             )
                 added = restore_shard(archive, row, members, modules, destination, root=root, kind=kind, **options)
                 if seed_members:

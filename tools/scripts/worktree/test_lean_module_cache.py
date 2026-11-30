@@ -183,6 +183,7 @@ class LakeSeedRestore(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'component rejected'):
                 cache.restore_published(self.root, index, [self.name], self.remote, destination, 'compiler')
             load.assert_called_once_with(str(directory / 'restore.py'))
+            self.assertEqual(len(guard.call_args.args), 7)
             self.assertEqual(guard.call_args.args[1:3], (self.name, self.modules[self.name].source))
             install.assert_not_called()
             guard.side_effect = None
