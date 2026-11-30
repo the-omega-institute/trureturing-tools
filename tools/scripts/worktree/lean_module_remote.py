@@ -270,6 +270,7 @@ class Remote:
         self.inventory = {}
         self.release_pages = {}
         self.assembly_origins = {}
+        self.unit_lookup_available = True
 
     def accepts_tag(self, tag):
         match = TAG.fullmatch(tag)
@@ -446,7 +447,9 @@ class Remote:
                'compiler-cache-' + operation, kind, *args]
         # Listing may need to wait for GitHub's rate-limit reset across pages.
         timeout = host.remaining(self.deadline)
-        if operation != 'list':
+        if operation == 'lookup':
+            timeout = min(timeout, 8)
+        elif operation != 'list':
             timeout = min(timeout, 1800, 120 + int(args[2]) / 524288)
         if operation == 'get' and (runner_temp := os.environ.get('RUNNER_TEMP')):
             # A killed Node process cannot remove its SDK download/extraction files.
@@ -459,10 +462,28 @@ class Remote:
                                         env=dict(os.environ, RUNNER_TEMP=scratch, TMPDIR=scratch))
         else:
             result = subprocess.run(cmd, cwd=self.root, timeout=timeout)
-        if result.returncode == 4 and operation == 'get':
+        if result.returncode == 4 and operation in ('get', 'lookup'):
             return False
         result.check_returncode()
         return True
+
+    def lookup_compiler_unit(self, cache_id):
+        if not self.unit_lookup_available:
+            return None
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'address.json'
+            try:
+                if not self.compiler_cache('lookup', 'unit', cache_id, path):
+                    return None
+            except subprocess.SubprocessError as error:
+                self.unit_lookup_available = False
+                print(f'Continuing this worker without compiler checkpoint lookups: {error}', file=sys.stderr)
+                return None
+            address = read(path)
+        if (not isinstance(address, dict) or not valid_digest(address.get('sha256'))
+                or type(address.get('bytes')) is not int or address['bytes'] <= 0):
+            raise ValueError('invalid compiler cache address')
+        return dict(version=ACTIONS_CACHE, sha256=address['sha256'], bytes=address['bytes'])
 
     def cache_entries(self, kind):
         with tempfile.TemporaryDirectory() as temp:
