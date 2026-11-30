@@ -620,7 +620,8 @@ class VersionedShards(unittest.TestCase):
         original_api = report.api
         def api(path, *args, **kwargs):
             if path.startswith('compare/'):
-                return {'merge_base_commit': {'sha': path.split('/')[1].split('...')[0]}}
+                base, head = path.split('/')[1].partition('?')[0].split('...')
+                return {'merge_base_commit': {'sha': min(base, head)}, 'status': 'ahead' if base < head else 'behind'}
             return original_api(path, *args, **kwargs)
         report.api = api
         a = 'a' * 40
@@ -671,6 +672,12 @@ class VersionedShards(unittest.TestCase):
             report.promote(first['version'])
         self.assertEqual(report.latest(), second)
         self.assertIsNone(self.service.ref)
+        older = index('0' * 40)
+        with verify(older):
+            report.publish(older)
+        self.assertEqual(report.published(older['version']), older)
+        self.assertEqual(report.latest(), second)
+
 
     def marker(self, version, filename, contents):
         path = self.root / filename

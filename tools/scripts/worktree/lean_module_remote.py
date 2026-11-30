@@ -1026,9 +1026,7 @@ class Remote:
         if current and current != source:
             comparison = self.api(f'compare/{current}...{source}?per_page=1')
             ancestor = comparison['merge_base_commit']['sha']
-            if ancestor == source and comparison.get('status') == 'behind':
-                return 'superseded'
-            if ancestor != current:
+            if ancestor not in (current, source):
                 raise ValueError('divergent report publication')
         if index.get('compiler_version') != PREFIX + source:
             raise ValueError('report index differs from its compiler source')
