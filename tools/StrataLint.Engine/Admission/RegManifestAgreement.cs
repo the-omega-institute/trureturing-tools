@@ -66,7 +66,7 @@ internal static class RegManifestAgreement
             var verifier = Environment.GetEnvironmentVariable("TRURETURING_REG_MANIFEST");
             if (string.IsNullOrEmpty(verifier)) verifier = "trureturing-reg-manifest";
             var result = BoundedProcessRunner.Run(verifier, [], AppContext.BaseDirectory,
-                TimeSpan.FromSeconds(30), 64 * 1024, snapshot);
+                BoundedProcessRunner.HangDetectionBudget, 64 * 1024, snapshot);
             if (result.ExitCode == 0) return null;
             var message = Encoding.UTF8.GetString(result.StandardError).Trim();
             return message.StartsWith("REG-MANIFEST-", StringComparison.Ordinal)
