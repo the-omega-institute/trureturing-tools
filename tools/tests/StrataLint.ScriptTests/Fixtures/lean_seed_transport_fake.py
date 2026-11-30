@@ -43,6 +43,9 @@ if args[:2] == ["api", "--include"]:
     sys.exit(0)
 if args[:2] == ["release", "list"] and "FAKE_LIST_JSON" in os.environ:
     print(os.environ["FAKE_LIST_JSON"]); sys.exit(0)
+if args[0] == "api" and "/git/matching-refs/tags/lean-modules-" in args[1]:
+    assert args[2:] == ["--paginate", "--slurp"]
+    print("[[]]"); sys.exit(0)
 if args[0] == "api" and args[1].endswith("/branches/dev"):
     print(os.environ["FAKE_DEV_BRANCH"]); sys.exit(0)
 if args[0] == "api" and "/compare/" in args[1] and "FAKE_VERIFICATION_API" not in os.environ:

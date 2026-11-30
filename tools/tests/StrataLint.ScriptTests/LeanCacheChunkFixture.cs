@@ -305,7 +305,11 @@ internal sealed class LeanCacheChunkFixture : IDisposable
             print(json.dumps(dict(nodes=rows, pageInfo=dict(hasNextPage=False))))
             sys.exit(0)
         if args[0] == "api":
-            if args[1].endswith(("/git/ref/heads/lean-cache-published", "/git/ref/heads/lean-modules-published")):
+            if "/git/matching-refs/tags/lean-modules-" in args[1]:
+                assert args[2:] == ["--paginate", "--slurp"]
+                print("[[]]")
+                sys.exit(0)
+            if args[1].endswith("/git/ref/heads/lean-cache-published"):
                 print(json.dumps({"status": "404", "message": "Not Found"}))
                 sys.exit(1)
             if args[1].endswith("/branches/dev"):
