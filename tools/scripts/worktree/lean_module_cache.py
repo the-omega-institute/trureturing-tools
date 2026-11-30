@@ -671,6 +671,29 @@ def restore_artifacts(root, modules, targets, index, names, remote, destination,
     if selected:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+            if kind == 'report' and 1 < len(selected) and sum(index['shards'][name]['bytes']
+                    for name in selected) <= 4 * DEFAULT_CAPACITY:
+                # Stage a bounded set of archives before material validation spends
+                # the shared Release read window.
+                downloaded = []
+                download_error = None
+                for position, (name, members) in enumerate(selected.items()):
+                    row = index['shards'][name]
+                    archive = Path(temporary) / f'{position}.tar.gz'
+                    try:
+                        if not set(members) <= set(row['members']) or row.get('artifact_kind') != index.get('kind'):
+                            raise ValueError('shard content differs from publication index')
+                        remote.download(row, archive)
+                    except REPORT_READ_ERRORS as error:
+                        download_error = error
+                        break
+                    downloaded.append((archive, row, members))
+                for archive, row, members in downloaded:
+                    restored.update(restore_shard(archive, row, members, modules, destination, root=root, kind=kind))
+                    archive.unlink()
+                if download_error is not None:
+                    raise download_error
+                return restored
             archive = Path(temporary) / 'shard.tar.gz'
             for name, members in selected.items():
                 row = index['shards'][name]
