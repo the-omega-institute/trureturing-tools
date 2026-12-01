@@ -7,8 +7,6 @@ permissions:
 jobs:
   upload:
     runs-on: ubuntu-24.04-arm
-    env:
-      SHARD_FIXTURE_INPUTS: ${{ runner.temp }}/released-inputs
     steps:
       - uses: actions/checkout@v5
         with:
@@ -16,6 +14,8 @@ jobs:
       - name: Download the fixed tools, Linux publisher, index and physical shard
         run: |
           set -euo pipefail
+          SHARD_FIXTURE_INPUTS="$RUNNER_TEMP/released-inputs"
+          echo "SHARD_FIXTURE_INPUTS=$SHARD_FIXTURE_INPUTS" >> "$GITHUB_ENV"
           mkdir -p "$SHARD_FIXTURE_INPUTS" "$RUNNER_TEMP/baseline" "$RUNNER_TEMP/candidate"
           cd "$SHARD_FIXTURE_INPUTS"
           origin=https://github.com/the-omega-institute/trureturing-tools/releases/download
