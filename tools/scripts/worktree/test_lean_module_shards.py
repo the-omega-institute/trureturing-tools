@@ -5,6 +5,7 @@ from dataclasses import replace
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,7 +16,7 @@ from unittest.mock import patch
 import zipfile
 
 from lean_artifact_inventory import Module, PROJECT_BUILD, compiler_path, plugin_outputs
-from lean_module_shards import (ARTIFACT_HASH_READER, DEFAULT_CAPACITY, archive_imports, mismatched_imports,
+from lean_module_shards import (ARTIFACT_HASH_READER, DEFAULT_CAPACITY, archive_imports, artifact_hash_reader, mismatched_imports,
                                 inspector_publication, lookup_shard, pack_shard,
                                 plan_shards, report_paths, restore_shard)
 
@@ -341,6 +342,65 @@ module_facet report (mod : Module) : System.FilePath := withCurrPackage mod.pkg 
         self.assertEqual((conflict / archive).read_bytes(), b'local report')
         self.assertFalse((conflict / 'lib/lean/Demo/A.olean').exists())
 
+    def test_cross_key_reports_are_scoped_authenticated_candidates(self):
+        import lean_module_cache as cache
+
+        names = set(self.modules)
+        for name in names:
+            self.prepare_report(name)
+        proof_dir = self.build / 'lean-inspector/judge-inputs'
+        proof_dir.mkdir(parents=True)
+        def proof(name):
+            projection = dict(module=name, schema='stratalint-judge-input-projection-v1', inputs=[])
+            return dict(algorithm='stratalint-judge-input-types-v2', module=name, compiler_inputs='1' * 16,
+                        projection=projection)
+        for name in names:
+            (proof_dir / (name + '.json.classification.json')).write_text(json.dumps(proof(name)))
+        descriptor = pack_shard(self.root, self.modules, names, self.archive, 'a' * 64, kind='report')
+        index = dict(kind='report', schema=cache.SCHEMA, source='revision', shards={'Demo': descriptor},
+                     targets={n: dict(key='old', shard='Demo') for n in names})
+        targets = {name: dict(key='old' if name == 'Demo.A' else 'new', deps=[], report_inputs=[name])
+                   for name in names}
+        dest = self.root / 'consumer'
+        downloads = []
+
+        class Reader:
+            def download(_, row, archive):
+                downloads.append(row['sha256'])
+                shutil.copyfile(self.archive, archive)
+
+        def restore(driver, roots):
+            with patch.dict(os.environ, STRATALINT_SCOPED_REPORT_DRIVER=driver), \
+                    patch.object(cache, 'checkout_targets', return_value=(self.modules, targets)):
+                return cache.restore(self.root, index, roots, None, dest, kind='report',
+                                     report_index=index, report_remote=Reader())
+
+        canonical = dest / report_paths('Demo.B')[0]
+        canonical.parent.mkdir(parents=True)
+        canonical.write_bytes(b'previous hot report')
+        candidate = dest / 'lean-inspector/report-candidates/Demo.B.zip'
+        self.assertEqual(restore('lake', ['Demo.B'])['restored'], 0)
+        self.assertFalse(downloads)
+        self.assertFalse(candidate.exists())
+        result = restore('direct', sorted(names))
+        self.assertEqual(result, dict(requested=2, restored=1, reports_requested=2,
+                                      reports_restored=1, source='revision'))
+        self.assertEqual(downloads, [descriptor['sha256']])
+        self.assertEqual(candidate.read_bytes(), (self.build / report_paths('Demo.B')[0]).read_bytes())
+        for suffix in ('.hash', '.trace'):
+            self.assertTrue(Path(str(candidate) + suffix).is_file())
+        self.assertEqual(canonical.read_bytes(), b'previous hot report')
+        self.assertFalse(candidate.with_name('Demo.A.zip').exists())
+        for name in names:
+            evidence = candidate.with_name(name + '.classification.json')
+            self.assertEqual(json.loads(evidence.read_bytes()), proof(name))
+        snapshot = candidate.read_bytes()
+        descriptor['sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            restore('direct', ['Demo.B'])
+        self.assertEqual(candidate.read_bytes(), snapshot)
+        self.assertEqual(canonical.read_bytes(), b'previous hot report')
+
     def test_compiler_only_restore_leaves_stale_reports_out_of_the_requested_outputs(self):
         names = ['Demo.A', 'Demo.B']
         for name in names:
@@ -405,6 +465,19 @@ module_facet report (mod : Module) : System.FilePath := withCurrPackage mod.pkg 
                                            root=self.root, kind=kind), {name})
         self.assertTrue((dest / 'lib/lean/Demo/A.olean').is_file())
         self.assertTrue(all((dest / p).is_file() for p in reports))
+
+    def test_shared_reader_recovers_after_rejecting_a_trace(self):
+        self.prepare_report('Demo.A')
+        archive, sidecar, trace = (self.build / path for path in report_paths('Demo.A'))
+        damaged = self.root / 'damaged.trace'
+        damaged.write_text('{')
+        request = dict(files=[str(archive)], traces=[str(trace)], localTraces=[str(damaged), str(trace)])
+        expected = [sidecar.read_text(), 'invalid', 'valid']
+        with artifact_hash_reader(self.root) as read:
+            self.assertEqual(read(request), expected)
+            with self.assertRaisesRegex(ValueError, 'trace verification failed'):
+                read(dict(request, traces=[str(damaged)]))
+            self.assertEqual(read(request), expected)
 
     def test_report_only_transport_requires_verified_report_without_compiler_files(self):
         name = 'Demo.A'
