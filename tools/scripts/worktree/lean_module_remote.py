@@ -562,16 +562,17 @@ class Remote:
             if not UNIT_ASSET.fullmatch(row['asset']) or row['asset'] != f'compiler-unit-{row["fingerprint"]}.tar.gz':
                 raise ValueError('invalid compiler cache unit identity')
             self.get_compiler_cache('unit', row.get('cache_id', row['fingerprint']), row, path)
-            return
+            return 'actions-cache'
         if (self.actions('get', row['key'], digest, path) and path.is_file()
                 and path.stat().st_size == row['bytes'] and host.archive_sha(path, self.deadline) == digest):
-            return
+            return 'actions-cache'
         entry = self.catalog(row['version'])
         asset = entry[1].get(row['asset']) if entry else None
         if (not asset or asset['size'] != row['bytes'] or asset['digest'] != 'sha256:' + digest
                 or asset.get('state') != 'uploaded'):
             raise ValueError('versioned shard metadata differs from index: ' + row['asset'])
         self.fetch(row['version'], asset, path)
+        return 'github-release'
 
     def compiler_evidence(self, rows, modules):
         """Load import traces once per selected archive, including sources with no published evidence."""

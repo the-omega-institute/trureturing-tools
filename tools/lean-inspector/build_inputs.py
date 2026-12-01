@@ -15,7 +15,8 @@ import publication
 
 ROOT = Path(__file__).resolve().parents[2]
 PRODUCER = ROOT / 'tools/StrataLint.Lean/bin/Release/net10.0/StrataLint.Lean.dll'
-TOOLS = ['leanInspector/inputDiscovery', 'leanInspector/reportInspector']
+FACET_PROGRAMS = ['leanInspector/inputDiscovery', 'leanInspector/reportInspector']
+TOOLS = [*FACET_PROGRAMS, 'leanInspector/reportWorkspace']
 
 
 def selected_programs():
@@ -88,8 +89,9 @@ class SparseFallback(Exception):
 
 def sparse_programs():
     """Resolve concrete program obligations; the installer covers library compiler modules."""
-    executables = {'leanInspector/reportInspector': 'Inspector',
-                   'leanInspector/inputDiscovery': 'LeanInformationAudit.Contract.InputDiscovery'}
+    from program_inputs import PROGRAMS
+
+    executables = {'leanInspector/' + name: module for name, module in PROGRAMS.items()}
     directories = ('tools/lean-inspector-reg', 'tools/lean-inspector-interface', 'Reg')
     inherited_libraries = {'leanInspector/LeanInformationAudit'}
     for directory in directories:
@@ -122,7 +124,7 @@ def prepare_sparse_inputs(logs, plan, regenerate):
                              'LeanInformationAudit.TemplateEnrollment'}):
         raise SparseFallback('shared inspector inputs changed')
     prepare_producer()
-    entry = scoped.Entry(ROOT, logs, logs)
+    entry = scoped.Entry(ROOT, logs, logs, driver='lake')
     entry.provision()
     programs = [name for name, module in sparse_programs().items() if module in changed]
     if programs:
@@ -198,21 +200,32 @@ def compile_scope(roots):
     roots = scoped.parse_targets(roots)
     with tempfile.TemporaryDirectory(prefix='lean-scope-prepare.') as directory:
         temporary = Path(directory)
-        entry = scoped.Entry(ROOT, temporary, temporary)
+        entry = scoped.Entry(ROOT, temporary, temporary, driver='lake')
         entry.provision()
         scope, _ = entry.discover(roots, writer_owned=True)
         subprocess.run(entry.lake_workspace('--log-level=error', 'build', *TOOLS, *scoped.preparation_targets(scope)),
                        cwd=ROOT, env=entry.environment, check=True)
+        prepare_server(environment=entry.environment)
+
+
+def prepare_server(*, environment=None):
+    """Record the report programs after a successful explicit report build."""
+    from program_inputs import record_prepared
+    record_prepared(ROOT, environment=environment)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['prepare', 'prepare-cache', 'compile-scope-with-writer'])
+    parser.add_argument('action', choices=['prepare', 'prepare-cache', 'compile-scope-with-writer',
+                                           'prepare-server'])
     parser.add_argument('--targets', default='')
     parser.add_argument('--regenerate', action='store_true')
     args = parser.parse_args()
     if args.action == 'compile-scope-with-writer':
         compile_scope(args.targets)
+        return
+    if args.action == 'prepare-server':
+        prepare_server()
         return
     if args.action == 'prepare-cache' and (args.targets or os.environ.get('FULL_BUILD') != '1'):
         parser.error('preparing the project cache requires FULL_BUILD=1')
