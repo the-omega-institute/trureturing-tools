@@ -78,8 +78,13 @@ def check(args):
         scribe_inputs = []
         if any(path.endswith(".scribe.cs") for path in paths):
             run(["make", "emit", "BASE=" + base, "PATHS=" + str(manifest)], root, env=environment)
-            scribe_dll = root / "tools/StrataLint.Scribe/bin/Release/net10.0/StrataLint.Scribe.dll"
-            scribe_inputs = run([dotnet, str(scribe_dll), "lean-inputs", "--paths-from", str(manifest)],
+            component = root / "Meta/fork-scribe-inputs"
+            if (component / "mise.toml").is_file():
+                reader = ["mise", "-C", str(component), "exec", "http:trureturing-scribe-lean-inputs",
+                          "--", "trureturing-scribe"]
+            else:
+                reader = [dotnet, str(root / "tools/StrataLint.Scribe/bin/Release/net10.0/StrataLint.Scribe.dll")]
+            scribe_inputs = run([*reader, "lean-inputs", "--paths-from", str(manifest)],
                                 root, env=environment, capture=True).stdout.splitlines()
         roots = sorted(set(roots) | {lean_path(module) for module in scribe_inputs})
         targets = " ".join(path.removesuffix(".lean").replace("/", ".") for path in roots)
