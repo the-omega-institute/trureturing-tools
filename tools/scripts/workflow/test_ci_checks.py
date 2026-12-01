@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent))
 import ci_checks as checks
 import ci_contract as contract
+import ci_pr_lean
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -36,6 +37,30 @@ class CheckTests(unittest.TestCase):
                 if plan["hits"].get("omega"):
                     self.assertIn(["omega", "D5/changed.lean"], calls)
                 self.assertFalse(any(call[:2] == ["make", "lean-report"] for call in calls))
+
+    def test_report_cache_selection_excludes_compiler_roots_and_keeps_utility_members(self):
+        with patch.object(sys, "path", [str(ROOT / "tools/scripts/worktree"), *sys.path]):
+            import lean_ci_cache_scope
+
+        scope = dict(targets=["D5.Root"], programs=["Audit"], cache_suites=[])
+        def select_compilers(root, plan, entries, report_inputs):
+            self.assertEqual(set(entries), {"D5.Root", "Audit"})
+            members = report_inputs(set(plan["targets"]))
+            return sorted(set(entries) | set(members) | {"D5.CompilerOnly"})
+
+        with tempfile.TemporaryDirectory() as directory:
+            selected = Path(directory) / "reports.json"
+            with (patch.object(lean_ci_cache_scope, "cache_modules", side_effect=select_compilers),
+                  patch.object(ci_pr_lean, "report_cache_inputs",
+                               return_value=["D5.Utility", "D5.Root", "D5.Parent"]) as discover):
+                compiled = ci_pr_lean.cache_targets(scope, selected)
+            self.assertIn("D5.CompilerOnly", compiled)
+            discover.assert_called_once_with({"D5.Root"})
+            self.assertEqual(json.loads(selected.read_text()), {
+                "roots": ["D5.Root"], "members": ["D5.Parent", "D5.Root", "D5.Utility"]})
+
+            self.assertEqual(ci_pr_lean.cache_targets(dict(targets=[], programs=[]), selected), [])
+            self.assertEqual(json.loads(selected.read_text()), {"roots": [], "members": []})
 
     def test_hosted_setup_uses_actual_targets_and_programs(self):
         data, _ = contract.load(ROOT)
