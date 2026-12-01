@@ -155,11 +155,14 @@ class GitHubHTTP:
                 return self.request(self.signed[asset_id], headers=headers, accept='application/octet-stream',
                                     authenticate=False)
             except host.GitHubCommandError as error:
-                if not re.match(r'HTTP (401|403|404|618):', error.stderr or ''):
+                rejected = re.match(r'HTTP (401|403|404|618):', error.stderr or '')
+                if not rejected:
                     raise
                 self.signed.pop(asset_id, None)
                 if attempt:
                     raise
+                print(f'Refreshing Release asset {asset_id} redirect after HTTP {rejected[1]}',
+                      file=sys.stderr, flush=True)
 
     def asset(self, asset, tag, offset=0, length=None):
         asset_id, size = asset['id'], asset['size']
