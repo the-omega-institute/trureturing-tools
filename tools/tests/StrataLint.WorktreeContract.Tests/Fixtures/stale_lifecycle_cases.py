@@ -1060,7 +1060,9 @@ raise SystemExit(cleanup.main(arguments[1:]))
                 self.assertIn("http:chrono-worktree@1.2.3", command)
                 return subprocess.CompletedProcess(command, 0, stdout=str(binary) + "\n")
             return native_run(command, *args, **kwargs)
-        with patch.object(maintenance.Path, "home", return_value=self.root / "service home"), \
+        machine = "arm64" if sys.platform == "darwin" else "x86_64"
+        with patch.object(maintenance.platform, "machine", return_value=machine), \
+                patch.object(maintenance.Path, "home", return_value=self.root / "service home"), \
                 patch.object(maintenance.subprocess, "run", side_effect=host):
             result = maintenance.install(self.main)
             self.assertEqual("chrono-worktree", result["provider"])
@@ -1073,6 +1075,10 @@ raise SystemExit(cleanup.main(arguments[1:]))
                 self.assertEqual([str(projected), "host-maintenance", "--host-root", str(self.main)], args)
             else:
                 self.assertIn(str(projected), original_service.decode())
+            with patch.object(maintenance.platform, "machine", return_value="unavailable"), \
+                    self.assertRaisesRegex(ValueError, "unsupported maintenance worker platform"):
+                maintenance.install(self.main)
+            self.assertEqual(original_service, service_file.read_bytes())
             binary.write_bytes(b"unapproved replacement")
             with self.assertRaisesRegex(ValueError, "differ from the committed pin"):
                 maintenance.install(self.main)
