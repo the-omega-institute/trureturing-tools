@@ -608,12 +608,13 @@ class Remote:
                 complete.update(loaded)
         return complete
 
-    def stage(self, version, name, path, digest):
+    def stage(self, version, name, path, digest, *, compiler_shard=False):
         if UNIT_ASSET.fullmatch(name) or UNIT_CATALOG.fullmatch(name):
             raise ValueError('temporary compiler units belong in Actions cache')
         primary_metadata = name in (INDEX, CANDIDATE, LAYOUT, PROMOTED, COMPILER_PLAN)
         worker_asset = self.kind == 'compiler' and self.lane is not None and not primary_metadata
         publisher('compiler-worker' if worker_asset else self.kind)
+        stager = os.environ.get('TRURETURING_COMPILER_SHARD_STAGER') if compiler_shard else None
         # The planner owns the shared Release. Each worker alone creates its overflow parts.
         first_overflow = 2 + (self.lane or 0)
         stop = min(first_overflow + 9998 * self.lanes, UNIT_PART_START)
@@ -628,17 +629,27 @@ class Remote:
             if not existing and not primary_metadata and len(assets) >= CAPACITY:
                 continue
             if not existing:
-                params = urlencode(dict(name=name, label=self.verified_label) if name == INDEX
-                                   else dict(name=name))
-                url = f'https://uploads.github.com/repos/{host.REPO}/releases/{release}/assets?{params}'
                 try:
-                    with self.http.request(url, method='POST', path=path) as response:
-                        existing = json.load(response)
+                    if stager:
+                        result = host.checked_run([stager, 'stage-release-asset', host.REPO,
+                                                   str(release), name, digest, str(path)], self.deadline)
+                        existing = json.loads(result.stdout)
+                    else:
+                        params = urlencode(dict(name=name, label=self.verified_label) if name == INDEX
+                                           else dict(name=name))
+                        url = f'https://uploads.github.com/repos/{host.REPO}/releases/{release}/assets?{params}'
+                        with self.http.request(url, method='POST', path=path) as response:
+                            existing = json.load(response)
                 except host.GitHubCommandError:
                     _, assets = self.catalog(tag, refresh=True)
                     existing = assets.get(name)
                     if not existing and not primary_metadata and len(assets) >= CAPACITY:
                         continue
+                    if stager:
+                        # The component already reconciled this write. Only the planner can select another part.
+                        if existing and existing['state'] == 'starter':
+                            continue
+                        raise
                     if not existing:
                         raise
             if existing['state'] == 'starter':
@@ -768,7 +779,8 @@ class Remote:
             cache_id = row.get('cache_id', name)
             self.compiler_cache('put', 'unit', cache_id, row['sha256'], str(row['bytes']), path.resolve())
             return dict(row, version=ACTIONS_CACHE)
-        tag, _ = self.stage(plan['version'], row['asset'], path, row['sha256'])
+        tag, _ = self.stage(plan['version'], row['asset'], path, row['sha256'],
+                            compiler_shard=self.kind == 'compiler')
         self.actions('put', row['key'], row['sha256'], path)
         return {**row, 'version': tag}
 
