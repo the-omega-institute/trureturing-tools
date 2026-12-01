@@ -1033,6 +1033,61 @@ raise SystemExit(cleanup.main(arguments[1:]))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("succeeded", json.loads(result.stdout)["status"])
 
+    def test_committed_worker_pin_selects_verified_service_and_restores_legacy(self):
+        import hashlib
+        import plistlib
+        binary = self.root / "worker"
+        binary.write_bytes(b"fixture worker with known checksum")
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        config = self.main / maintenance.PROVIDER_CONFIG
+        config.parent.mkdir()
+        config.write_text(json.dumps({"provider": "chrono-worktree", "pin": maintenance.WORKTREE_PIN}))
+        pin = self.main / maintenance.WORKTREE_PIN
+        pin.parent.mkdir(parents=True)
+        pin.write_text('[tools."http:chrono-worktree"]\nversion = "1.2.3"\nbin = "chrono-worktree"\n'
+                       + ''.join(f'[tools."http:chrono-worktree".platforms.{platform}]\n'
+                                 f'checksum = "sha256:{digest}"\n' for platform in ("linux-x64", "macos-arm64")))
+        run(self.main, "add", ".")
+        run(self.main, "commit", "-m", "Select pinned worker")
+        native_run = subprocess.run
+        def host(command, *args, **kwargs):
+            if command[0] in ("launchctl", "systemctl"):
+                return subprocess.CompletedProcess(command, 0)
+            if command[:2] == ["mise", "install"]:
+                self.assertEqual(["http:chrono-worktree@1.2.3"], command[2:])
+                return subprocess.CompletedProcess(command, 0)
+            if command[:2] == ["mise", "which"]:
+                self.assertIn("http:chrono-worktree@1.2.3", command)
+                return subprocess.CompletedProcess(command, 0, stdout=str(binary) + "\n")
+            return native_run(command, *args, **kwargs)
+        machine = "arm64" if sys.platform == "darwin" else "x86_64"
+        with patch.object(maintenance.platform, "machine", return_value=machine), \
+                patch.object(maintenance.Path, "home", return_value=self.root / "service home"), \
+                patch.object(maintenance.subprocess, "run", side_effect=host):
+            result = maintenance.install(self.main)
+            self.assertEqual("chrono-worktree", result["provider"])
+            projected = maintenance.directory(self.main) / "runtime" / ("chrono-worktree-" + digest)
+            self.assertEqual(binary.read_bytes(), projected.read_bytes())
+            service_file = Path(result["files"][0])
+            original_service = service_file.read_bytes()
+            if sys.platform == "darwin":
+                args = plistlib.loads(original_service)["ProgramArguments"]
+                self.assertEqual([str(projected), "host-maintenance", "--host-root", str(self.main)], args)
+            else:
+                self.assertIn(str(projected), original_service.decode())
+            with patch.object(maintenance.platform, "machine", return_value="unavailable"), \
+                    self.assertRaisesRegex(ValueError, "unsupported maintenance worker platform"):
+                maintenance.install(self.main)
+            self.assertEqual(original_service, service_file.read_bytes())
+            binary.write_bytes(b"unapproved replacement")
+            with self.assertRaisesRegex(ValueError, "differ from the committed pin"):
+                maintenance.install(self.main)
+            self.assertEqual(original_service, service_file.read_bytes())
+            with patch.dict(os.environ, {"WORKTREE_CLEANUP": "legacy"}):
+                restored = maintenance.install(self.main)
+            self.assertEqual("legacy", restored["provider"])
+            self.assertIn(b"run-installed-legacy", service_file.read_bytes())
+
     def test_unwritable_maintenance_storage_does_not_block_new_destination(self):
         root = maintenance.directory(self.main)
         root.chmod(0o500)
