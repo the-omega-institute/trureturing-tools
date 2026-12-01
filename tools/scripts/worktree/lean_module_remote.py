@@ -533,6 +533,18 @@ class Remote:
             raise ValueError('Release asset readback differs from metadata')
 
     def confirmed(self, rows):
+        config = os.environ.get('TRURETURING_CACHE_INVENTORY_ROOT')
+        if config and (Path(config) / '.config/mise/conf.d/cache-inventory.toml').is_file():
+            catalogs = {}
+            for tag in sorted({row['version'] for row in rows.values()}):
+                entry = self.catalog(tag)
+                catalogs[tag] = list(entry[1].values()) if entry else []
+            result = subprocess.run(
+                ['mise', '-C', config, 'exec', 'http:trureturing-cache-inventory',
+                 'http:chrono-host-release', '--', 'trureturing-cache-inventory'],
+                input=json_body({'rows': rows, 'catalogs': catalogs}), stdout=subprocess.PIPE,
+                check=True, timeout=None if self.deadline is None else host.remaining(self.deadline))
+            return json.loads(result.stdout)
         confirmed = {}
         for name, row in rows.items():
             catalog = self.catalog(row['version'])
