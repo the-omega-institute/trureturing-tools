@@ -4,11 +4,13 @@
 Lake owns compilation. This reader only expands authored path sets; Lake owns dependency and invalidation semantics.
 """
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import subprocess
 import tempfile
@@ -39,7 +41,7 @@ def fields(value, expected, location):
 def validate_pattern(pattern, location):
     if (not isinstance(pattern, str) or not pattern or pattern != pattern.strip()
             or pattern.startswith('/') or '\\' in pattern or '?' in pattern
-            or any(ord(c) < 32 or ord(c) > 126 for c in pattern)
+            or not pattern.isascii() or not pattern.isprintable()
             or any(p in ('', '.', '..') for p in pattern.split('/'))):
         fail(location, f'unsafe path pattern {pattern!r}')
 
@@ -142,14 +144,69 @@ class Selection:
 
     def safe_file(self, relative):
         validate_pattern(relative, 'path')
-        path = self.root
+        path = str(self.root)
         for part in relative.split('/'):
-            path = path / part
-            if path.is_symlink():
+            path = os.path.join(path, part)
+            if os.path.islink(path):
                 fail(relative, 'registered input must not traverse a symlink')
-        if not path.is_file():
+        if not os.path.isfile(path):
             fail(relative, 'required registered file is absent or not a regular file')
-        return path
+        return Path(path)
+
+    def _walk_prefix(self, prefix, onerror):
+        if not hasattr(os, 'fwalk'):
+            for directory, dirs, files in os.walk(self.root / prefix, onerror=onerror, followlinks=False):
+                yield Path(directory).relative_to(self.root), dirs, files, None
+            return
+        # Pin the registered prefix one component at a time. fwalk then descends
+        # using directory handles and never follows a symlink.
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        with ExitStack() as stack:
+            fd = os.open(self.root, flags)
+            stack.callback(os.close, fd)
+            for part in prefix.parts:
+                fd = os.open(part, flags, dir_fd=fd)
+                stack.callback(os.close, fd)
+            for directory, dirs, files, parent_fd in os.fwalk('.', dir_fd=fd, onerror=onerror):
+                yield prefix / directory, dirs, files, parent_fd
+
+    def _glob_files(self, pattern, matcher, excluded, name):
+        prefix = Path(pattern.split('*', 1)[0].rpartition('/')[0])
+        start = self.root
+        for part in prefix.parts:
+            start = start / part
+            if start.is_symlink():
+                fail(name, f'{pattern}: registered glob root is a symlink')
+
+        def traversal_error(error):
+            if not isinstance(error, FileNotFoundError):
+                fail(name, f'{pattern}: registered source traversal failed: {error.strerror or error}')
+
+        try:
+            for directory, dirs, files, fd in self._walk_prefix(prefix, traversal_error):
+                parent = directory.as_posix() + '/' if directory.parts else ''
+                if excluded:
+                    dirs[:] = [d for d in dirs if not any(
+                        e.fullmatch(parent + d + '/') for e in excluded)]
+                for filename in files:
+                    path = parent + filename
+                    if not matcher.fullmatch(path) or any(e.fullmatch(path) for e in excluded):
+                        continue
+                    if fd is None:
+                        self.safe_file(path)
+                    else:
+                        validate_pattern(path, 'path')
+                        try:
+                            mode = os.stat(filename, dir_fd=fd, follow_symlinks=False).st_mode
+                        except FileNotFoundError:
+                            fail(path, 'required registered file is absent or not a regular file')
+                        if stat.S_ISLNK(mode):
+                            fail(path, 'registered input must not traverse a symlink')
+                        if not stat.S_ISREG(mode):
+                            fail(path, 'required registered file is absent or not a regular file')
+                    yield path
+        except OSError as error:
+            traversal_error(error)
 
     def expand(self, name):
         if name in self._expanded:
@@ -160,38 +217,17 @@ class Selection:
         for item in value['include']:
             pattern = item['pattern']
             matcher = compile_glob(pattern, name)
-            if '*' not in pattern:
-                matches = [pattern] if (self.root / pattern).exists() or (self.root / pattern).is_symlink() else []
+            if '*' in pattern:
+                matches = sorted(self._glob_files(pattern, matcher, excluded, name))
             else:
-                # Walk only the literal prefix of this registered glob. Nothing
-                # outside these prefixes can enter the selected population.
-                prefix = pattern.split('*', 1)[0].rsplit('/', 1)[0] if '/' in pattern.split('*', 1)[0] else ''
-                start = self.root / prefix
-                if start.is_symlink():
-                    fail(name, f'{pattern}: registered glob root is a symlink')
+                path = self.root / pattern
                 matches = []
-                def traversal_error(error):
-                    if isinstance(error, FileNotFoundError):
-                        return
-                    detail = error.strerror or str(error)
-                    fail(name, f'{pattern}: registered source traversal failed: {detail}')
-
-                for directory, dirs, files in os.walk(start, onerror=traversal_error,
-                                                      followlinks=False):
-                    # Excluded build trees need not be traversed.
-                    dirs[:] = [d for d in dirs if not any(
-                        e.fullmatch((Path(directory) / d).relative_to(self.root).as_posix() + '/')
-                        for e in excluded)]
-                    for filename in files:
-                        path = (Path(directory) / filename).relative_to(self.root).as_posix()
-                        if matcher.fullmatch(path):
-                            matches.append(path)
-            matches = sorted(p for p in matches if not any(e.fullmatch(p) for e in excluded))
+                if not any(e.fullmatch(pattern) for e in excluded) and (path.exists() or path.is_symlink()):
+                    self.safe_file(pattern)
+                    matches.append(pattern)
             if not matches and not item['optional']:
                 fail(name, f'{pattern}: required registration has no files after exclusions')
-            for path in matches:
-                self.safe_file(path)
-                result[path] = None
+            result.update(dict.fromkeys(matches))
         self._expanded[name] = list(result)
         return self._expanded[name]
 

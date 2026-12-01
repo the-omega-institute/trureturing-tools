@@ -13,13 +13,13 @@ from lean_artifact_inventory import (
 
 TOOLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOLS / "lean-inspector"))
+from build_inputs import TOOLS as REPORT_PROGRAMS
 from scoped import runtime_targets
 
 COMPILED_SUITES = {
     "compiled-audit": "compiled-judge-test.sh",
 }
 SOURCE_INPUTS = TOOLS / "tests/StrataLint.DeclaredTemplate.Tests/FourierBridgeSourceInputs.json"
-REPORT_PROGRAMS = {"leanInspector/inputDiscovery", "leanInspector/reportInspector"}
 
 
 def inspector_program_root(config, target):

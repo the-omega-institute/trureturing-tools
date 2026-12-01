@@ -257,12 +257,13 @@ def writeMaterial (writer : MaterialWriter) (info : ConstantInfo) : IO Unit := d
   unless (← writer.stdout.getLine) == "ok\n" do
     throw <| IO.userError "statement spool writer did not acknowledge the material"
 
-def inspectData (moduleData : ModuleData) (find : Name → Option ConstantInfo)
+private def inspectDataUsing (moduleData : ModuleData) (find : Name → Option ConstantInfo)
     (refute : UtilityInput → IO Bool) (reportConstant? : Name → Option ConstantInfo)
     (writer : MaterialWriter) (materialCounter : IO.Ref Nat)
     (utilities : Array UtilityInput)
     (generatedNames : Array Name) (informationTemplates : Json)
-    (input : ModuleInput) : IO ModuleReport := do
+    (input : ModuleInput) (direct : ConstantInfo → IO (Array Name))
+    (shared : Option (Name → IO (Option (Array Name)))) : IO ModuleReport := do
   let profiling := (← IO.getEnv "STRATALINT_INSPECTOR_PROFILE") == some "1"
   let enumerationStart ← if profiling then IO.monoNanosNow else pure 0
   let allNames := moduleData.constNames ++
@@ -288,7 +289,7 @@ def inspectData (moduleData : ModuleData) (find : Name → Option ConstantInfo)
     let some info := find name
       | throw <| IO.userError s!"declaration missing: {name}"
     let sccStart ← if profiling then IO.monoNanosNow else pure 0
-    let axioms ← collectAxiomsShared reportConstant? cache name
+    let axioms ← collectAxiomsUsing direct reportConstant? cache name shared
     let encodeStart ← if profiling then IO.monoNanosNow else pure 0
     sccNanos.modify (· + (encodeStart - sccStart))
     let materialIndex ← materialCounter.get
@@ -305,7 +306,7 @@ def inspectData (moduleData : ModuleData) (find : Name → Option ConstantInfo)
       nameKey := encodeName name
     }
   if profiling then
-    (← IO.getStderr).putStrLn s!"LEAN_INSPECTOR_PROFILE module={input.moduleName} declarations={names.size} enumeration_ns={enumerationEnd - enumerationStart} scc_ns={← sccNanos.get} statement_encoding_ns={← encodingNanos.get} scc_constants={(← cache.get).counter}"
+    (← IO.getStderr).putStrLn s!"LEAN_INSPECTOR_PROFILE module={input.moduleName} declarations={names.size} enumeration_ns={enumerationEnd - enumerationStart} scc_ns={← sccNanos.get} statement_encoding_ns={← encodingNanos.get} scc_constants={(← cache.get).counter} scc_reuse={shared.isSome}"
   let obligations := utilities.filter (·.modulePath == input.sourcePath)
   if obligations.size > 1 then
     throw <| IO.userError s!"duplicate utility obligation: {input.sourcePath}"
@@ -330,6 +331,14 @@ def inspectData (moduleData : ModuleData) (find : Name → Option ConstantInfo)
     sourceSha256 := input.sourceSha256
     refutation
   }
+
+def inspectData (moduleData : ModuleData) (find : Name → Option ConstantInfo)
+    (refute : UtilityInput → IO Bool) (reportConstant? : Name → Option ConstantInfo)
+    (writer : MaterialWriter) (materialCounter : IO.Ref Nat) (utilities : Array UtilityInput)
+    (generatedNames : Array Name) (informationTemplates : Json)
+    (input : ModuleInput) (direct : ConstantInfo → IO (Array Name)) : IO ModuleReport :=
+  inspectDataUsing moduleData find refute reportConstant? writer materialCounter utilities
+    generatedNames informationTemplates input direct none
 
 def hexDigit (value : Nat) : Char :=
   Char.ofNat <| if value < 10 then '0'.toNat + value else 'A'.toNat + value - 10
@@ -453,12 +462,62 @@ private def withReportWriter (reportOutput materialSpool : System.FilePath)
   RawArtifacts.checkBatchConstants base store seen
   return store
 
+/-- Cache direct edges from the immutable batch store. Keys and edges are taken from
+its original constant, whose region outlives every target. Target-specific selections
+use their own resolved term. -/
+private unsafe def batchDependencies (base : RawArtifacts.Store) (excluded : Name → Bool)
+    (memo : IO.Ref (Std.HashMap Name (Array Name))) (info : ConstantInfo) : IO (Array Name) := do
+  unless excluded info.name do
+    if let some original := base.constants.find? info.name then
+      if ptrEq original info then
+        if let some edges := (← memo.get)[original.name]? then return edges
+        let edges := declarationDependencies original
+        memo.modify (·.insert original.name edges)
+        return edges
+  return declarationDependencies info
+
+-- Fork keeps the stage-one table, and raw loads and generated insertions write
+-- stage two. Check the final overlay and report overrides, including entries
+-- generated for imported owners. The base traversal excludes all duplicated
+-- base names, so only changes outside that set invalidate its results.
+private unsafe def preservesBaseConstants (base current : RawArtifacts.Store)
+    (duplicates : NameSet) (overrides : NameMap ConstantInfo) : Bool :=
+  base.constants.stage₁ && !current.constants.stage₁ &&
+    ptrEq base.constants.map₁ current.constants.map₁ &&
+    current.constants.foldStage2 (fun unchanged name _ =>
+      unchanged && !base.constants.contains name) true &&
+    overrides.foldl (fun unchanged name info =>
+      unchanged && (duplicates.contains name || (base.constants.find? name).all (ptrEq · info))) true
+
+private unsafe def batchAxioms (base : RawArtifacts.Store)
+    (memo : IO.Ref (Std.HashMap Name (Array Name))) (cache : IO.Ref AxiomClosureState)
+    (duplicates : NameSet) (incomplete : IO.Ref NameSet) (name : Name) : IO (Option (Array Name)) := do
+  let some original := base.constants.find? name | return none
+  let blocked ← incomplete.get
+  if duplicates.contains original.name || blocked.contains original.name then return none
+  let find := fun name =>
+    if duplicates.contains name || blocked.contains name then none else base.constants.find? name
+  try
+    -- Enter Tarjan with the base-owned name. All recursive edges and axioms
+    -- also come from the base, so the memo survives target region release.
+    return some (← collectAxiomsWith (batchDependencies base (fun _ => false) memo)
+      find cache original.name)
+  catch _ =>
+    -- A blocked or missing dependency needs target resolution. Keep finalized
+    -- SCCs and conservatively leave every unfinished member to the target.
+    let stack ← cache.modifyGet fun state => (state.stack, { closure := state.closure })
+    incomplete.modify fun names => stack.foldl (fun names member => names.insert member.1)
+      (names.insert original.name)
+    return none
+
 -- No target store, assessment, expression cache or report row escapes this frame.
 @[noinline] private unsafe def produceTarget (base : RawArtifacts.Store)
     (state : IO.Ref RawArtifacts.Store) (statementOnly profiling : Bool)
     (input : ModuleInput) (utilities : Array UtilityInput)
     (generated : IO.Ref (Std.HashMap String String))
     (seen : IO.Ref (NameMap Name))
+    (memo : IO.Ref (Std.HashMap Name (Array Name)))
+    (baseClosure : IO.Ref AxiomClosureState) (duplicates : NameSet) (incomplete : IO.Ref NameSet)
     (writer : MaterialWriter) (out : IO.FS.Handle) (counter : IO.Ref Nat) : IO Unit := do
   let store ← loadTarget base state statementOnly input utilities seen
   let target := input.moduleName.toName
@@ -495,11 +554,17 @@ private def withReportWriter (reportOutput materialSpool : System.FilePath)
         ← ArtifactRegistration.targetJson target assessment, assessment.enrollmentErrors)
     else pure (store, #[], empty, #[])
   let overrides := current.reportOverrides #[target]
-  let row ← inspectData data (current.constants.find?)
-    (closedNegation (fun name => current.modules.find? name.toName)
+  let excluded := fun n => overrides.contains n || current.selectedOwnerOverrides.contains n || generatedNames.contains n
+  let direct := if base.moduleOrder.isEmpty then pure ∘ declarationDependencies
+    else batchDependencies base excluded memo
+  let shared := if !base.moduleOrder.isEmpty && preservesBaseConstants base current duplicates overrides then
+    some (batchAxioms base memo baseClosure duplicates incomplete)
+    else none
+  let row ← inspectDataUsing data (current.constants.find?)
+    (closedNegation (fun name => (current.modules.find? name.toName).map (·.toModuleData))
       (current.constants.find?) input)
     (fun name => (overrides.find? name).orElse fun _ => current.constants.find? name)
-    writer counter utilities generatedNames binding input
+    writer counter utilities generatedNames binding input direct shared
   let row := { row with
     informationRegistrationErrors := sortedUnique (row.informationRegistrationErrors ++ enrollmentErrors) }
   out.putStr (renderModule row)
@@ -550,13 +615,19 @@ private unsafe def produceCompiled (reportOutput materialSpool : System.FilePath
         unless resident.exitCode == 0 do throw <| IO.userError "raw.profile_rss_failed"
         (← IO.getStderr).putStrLn s!"LEAN_INSPECTOR_COMPATIBILITY_RELEASE module={input.moduleName} rss_kib={resident.stdout.trimAscii.toString}"
     return
+  let memo ← IO.mkRef ({} : Std.HashMap Name (Array Name))
+  let baseClosure ← IO.mkRef ({} : AxiomClosureState)
+  let duplicates : NameSet := base.duplicateDefinitions.foldl (fun names _ definitions =>
+    definitions.foldl (fun names name _ => names.insert name) names) {}
+  let incomplete ← IO.mkRef ({} : NameSet)
   withReportWriter reportOutput materialSpool statementOnly fun writer out => do
     for h : index in [:inputs.size] do
       let input := inputs[index]
       let selected := utilities.filter (·.modulePath == input.sourcePath)
       if index > 0 then out.putStr ", "
       try
-        produceTarget base targetState statementOnly profiling input selected generated seen writer out counter
+        produceTarget base targetState statementOnly profiling input selected generated seen memo
+          baseClosure duplicates incomplete writer out counter
       finally
         RawArtifacts.release targetState
       if profiling then
@@ -566,6 +637,8 @@ private unsafe def produceCompiled (reportOutput materialSpool : System.FilePath
         unless resident.exitCode == 0 do
           throw <| IO.userError "raw.profile_rss_failed"
         (← IO.getStderr).putStrLn s!"LEAN_INSPECTOR_TARGET_RELEASE completed={index + 1} module={input.moduleName} target_constants={RawArtifacts.mapSize released.constants} target_modules={released.modules.toList.length} target_regions={released.regions.size} target_metadata={released.metadata.axioms.toList.length} rss_kib={resident.stdout.trimAscii.toString}"
+  if profiling then
+    (← IO.getStderr).putStrLn s!"LEAN_INSPECTOR_PROFILE base_scc_constants={(← baseClosure.get).closure.toList.length} base_scc_incomplete={(← incomplete.get).toArray.size}"
   if let some path := generatedIndex then
     IO.FS.writeFile path (toJson (← generated.get).toArray).compress
 

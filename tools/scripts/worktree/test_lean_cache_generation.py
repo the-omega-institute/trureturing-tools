@@ -261,6 +261,43 @@ class Generations(unittest.TestCase):
         with patch.object(client.opener, 'open', return_value=body), self.assertRaisesRegex(ValueError, 'HTTP 200'):
             list(client.asset(asset, BUCKET, 0, 1))
 
+    def test_expired_release_redirect_is_revalidated_at_the_origin(self):
+        import urllib.error
+        from email.message import Message
+        from urllib.parse import parse_qs, urlsplit
+        import lean_generation_objects as http
+
+        asset = {'id': 42, 'size': 8, 'name': sha(b'material')}
+        for private in (False, True):
+            with self.subTest(private=private):
+                client = http.GitHubHTTP(None)
+                client.token = 'test-token'
+                attempts = []
+
+                def serve(request, timeout):
+                    url = urlsplit(request.full_url)
+                    headers = Message()
+                    auth = request.get_header('Authorization')
+                    self.assertEqual(auth, 'Bearer test-token' if url.hostname == 'api.github.com' else None)
+                    self.assertEqual(request.get_header('Range'), 'bytes=3-4')
+                    if url.hostname == 'release-assets.githubusercontent.com':
+                        if url.path == '/fresh':
+                            response = io.BytesIO(b'er')
+                            response.status, response.headers = 206, {'Content-Range': 'bytes 3-4/8'}
+                            return response
+                        raise urllib.error.HTTPError(request.full_url, 618, 'expired', headers, io.BytesIO())
+                    if private and url.hostname == 'github.com':
+                        raise urllib.error.HTTPError(request.full_url, 404, 'private', headers, io.BytesIO())
+                    fresh = bool(parse_qs(url.query).get('retry')) and request.get_header('Cache-control') == 'no-cache'
+                    attempts.append(fresh)
+                    address = 'fresh' if fresh else 'expired'
+                    headers['Location'] = 'https://release-assets.githubusercontent.com/' + address
+                    raise urllib.error.HTTPError(request.full_url, 302, 'redirect', headers, io.BytesIO())
+
+                with patch.object(client.opener, 'open', side_effect=serve):
+                    self.assertEqual(b''.join(client.asset(asset, BUCKET, 3, 2)), b'er')
+                self.assertEqual(attempts, [False, True])
+
     def test_release_socket_eof_resumes_range_and_whole_index(self):
         from http.client import HTTPResponse
         import socket

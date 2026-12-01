@@ -163,12 +163,17 @@ class CheckTests(unittest.TestCase):
             contract.write_paths(changed, ["D5/A.lean"])
             scope_file.write_text(json.dumps({"programs": [], "targets": ["D5.A"], "paths": [], "definitions": {}}))
             command = ["make", "lean-report-prepare", "LEAN_TARGETS=D5.A"]
-            with patch.dict(os.environ, STRATALINT_LEAN_PRODUCER_DLL="/caller/producer.dll"), \
+            with contextlib.redirect_stdout(io.StringIO()) as output, \
+                    patch.dict(os.environ, STRATALINT_LEAN_PRODUCER_DLL="/caller/producer.dll"), \
                     patch.object(ci_pr_lean.subprocess, "run", side_effect=subprocess.CalledProcessError(7, command)) as run:
                 with self.assertRaises(subprocess.CalledProcessError) as error:
                     ci_pr_lean.check(changed, "a" * 40, scope_file)
                 self.assertEqual(error.exception.returncode, 7)
                 self.assertEqual([call.args[0] for call in run.call_args_list], [command])
+            stage = json.loads(next(line.split(' ', 1)[1] for line in output.getvalue().splitlines()
+                                    if line.startswith('LEAN_INSPECTOR_STAGE ')))
+            self.assertEqual((stage['phase'], stage['status'], stage['batch']), ('prepare', 'failed', 0))
+            self.assertGreaterEqual(stage['elapsed_ns'], 0)
 
     def test_real_process_exits_are_preserved(self):
         for raw in (0, 1, 2, 3, 124, 143):
@@ -458,9 +463,12 @@ lean_exe reportInspector where
 
 lean_exe inputDiscovery where
   root := `Producer.Discover
+
+lean_exe reportWorkspace where
+  root := `Producer.Workspace
 """)
             for source in ("Audit", "Audit/Main", "Audit/Deep/Case", "AuditOnly", "AuditOther",
-                           "Producer", "Producer/Discover", "Program", "reportInspector"):
+                           "Producer", "Producer/Discover", "Producer/Workspace", "Program", "reportInspector"):
                 write(f"tools/lean-inspector/{source}.lean")
             for source in ("D5/S3/Fourier/IntegerCharacterCoercivity",
                            "D5/S3/TotalVariation/PrimitiveBridgeCancellation"):
@@ -504,8 +512,9 @@ print(json.dumps(roots + (["D5.NamedExample"] if "D5.Scoped" in roots else [])))
                 self.assertEqual(modules, sorted(set(modules)))
                 return set(modules)
 
-            report_programs = {"Producer", "Producer.Discover"}
-            audit = report_programs | {"Audit", "Audit.Main", "Audit.Deep.Case", "AuditOnly"}
+            facet_programs = {"Producer", "Producer.Discover"}
+            report_programs = facet_programs | {"Producer.Workspace"}
+            audit = facet_programs | {"Audit", "Audit.Main", "Audit.Deep.Case", "AuditOnly"}
             evidence = report_programs | {
                 "D5.S3.Fourier.IntegerCharacterCoercivity", "Reg.D5.S3.Fourier.IntegerCharacterCoercivity",
                 "D5.S3.TotalVariation.PrimitiveBridgeCancellation", "Reg.D5.S3.TotalVariation.PrimitiveBridgeCancellation",

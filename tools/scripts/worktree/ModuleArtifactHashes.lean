@@ -22,15 +22,31 @@ private def checkTrace (path : String) : IO Unit := do
   else if metadata.inputs.isEmpty || (← IO.ofExcept <| inputHash metadata.inputs) != metadata.depHash then
     throw <| IO.userError s!"Lake input trace differs from its dependency hash: {path}"
 
-def main : IO Unit := do
-  let request ← IO.ofExcept <| Json.parse (← (← IO.getStdin).readToEnd)
+private def readings (request : Json) : IO (Array String) := do
   let files : Array String ← IO.ofExcept <| request.getObjValAs? _ "files"
   let traces : Array String ← IO.ofExcept <| request.getObjValAs? _ "traces"
   let localTraces : Array String ← IO.ofExcept <| request.getObjValAs? _ "localTraces"
   for path in traces do checkTrace path
-  for path in files do IO.println (← computeBinFileHash path).hex
+  let mut result := #[]
+  for path in files do result := result.push (← computeBinFileHash path).hex
   for path in localTraces do
-    try
-      checkTrace path
-      IO.println "valid"
-    catch _ => IO.println "invalid"
+    let valid ← (checkTrace path).toBaseIO
+    result := result.push (if valid.isOk then "valid" else "invalid")
+  return result
+
+def main (args : List String) : IO Unit := do
+  let stdin ← IO.getStdin
+  let stdout ← IO.getStdout
+  if args == ["--stream"] then
+    repeat
+      let line ← stdin.getLine
+      if line.isEmpty then break
+      let response ← try
+        pure <| Json.arr ((← readings (← IO.ofExcept (Json.parse line))).map toJson)
+      catch error =>
+        pure <| Json.str error.toString
+      stdout.putStrLn response.compress
+      stdout.flush
+  else
+    for value in ← readings (← IO.ofExcept (Json.parse (← stdin.readToEnd))) do
+      stdout.putStrLn value
