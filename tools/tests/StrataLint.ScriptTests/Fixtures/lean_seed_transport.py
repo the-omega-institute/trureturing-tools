@@ -40,6 +40,12 @@ fi
 exit "${FAKE_BUILD_EXIT:-0}"
 ''')
         write(self.bin / "gh", FAKE_GH)
+        write(self.bin / "git", f'''#!/bin/sh
+if [ "$*" = '-c protocol.version=2 ls-remote --tags https://github.com/fixture/cache.git refs/tags/lean-modules-*' ]; then
+    exit 0
+fi
+exec {shlex.quote(shutil.which("git"))} "$@"
+''')
         helper_dir = self.root / "tools/scripts/worktree"
         helper_dir.mkdir(parents=True, exist_ok=True)
         # The transport fixture records the Release compiler invocation and its exit code.
@@ -471,6 +477,10 @@ def run(args, *rest, **kwargs):
                  ("status", "--porcelain", "--untracked-files=no"): "FAKE_NATIVE_TRACKED_STATUS"}.get(tuple(args[3:]))
         if field:
             return subprocess.CompletedProcess(args, 0, os.environ[field], "")
+    if args[:4] == ["git", "-c", "protocol.version=2", "ls-remote"]:
+        with (pathlib.Path(root) / "module-tag-budgets").open("a") as log:
+            log.write(json.dumps(kwargs.get("timeout")) + "\\n")
+        return original(args, *rest, **kwargs)
     if args[0] != "gh": return original(args, *rest, **kwargs)
     with (pathlib.Path(os.environ["FAKE_REMOTE"]).parent / "gh-budgets").open("a") as log:
         log.write(json.dumps({"args": args[1:], "timeout": kwargs.get("timeout")}) + "\\n")
@@ -510,6 +520,7 @@ subprocess.run = run
 ''' + ('os.environ.pop("STRATALINT_LEAN_CACHE_RELEASE_TIMEOUT_SECONDS", None)\n'
        if seconds is None else ""))
         (self.root / "gh-budgets").unlink(missing_ok=True)
+        (self.root / "module-tag-budgets").unlink(missing_ok=True)
         environment = {"PYTHONPATH": str(self.bin), "FAKE_CLOCK_STEP": str(step)}
         if seconds is not None:
             environment["STRATALINT_LEAN_CACHE_RELEASE_TIMEOUT_SECONDS"] = str(seconds)
@@ -517,6 +528,9 @@ subprocess.run = run
 
     def gh_budgets(self):
         return [json.loads(line) for line in (self.root / "gh-budgets").read_text().splitlines()]
+
+    def module_tag_budgets(self):
+        return [json.loads(line) for line in (self.root / "module-tag-budgets").read_text().splitlines()]
 
     def installation_probe(self, failure=""):
         # A runner can hold one unpacked build but not a second whole-tree copy.
@@ -829,7 +843,8 @@ subprocess.run = transfer_run
         self.assertIn('"status":"unpacked"', result.stdout)
         self.assertEqual([None, None], [call["timeout"] for call in self.asset_calls()])
         metadata = [call for call in self.gh_budgets() if call not in self.asset_calls()]
-        self.assertEqual([10, 10, 10, 9, 8, 7, 6], [call["timeout"] for call in metadata])
+        self.assertEqual([10], self.module_tag_budgets())
+        self.assertEqual([10, 10, 9, 8, 7, 6], [call["timeout"] for call in metadata])
         self.assertEqual("locally-produced-olean", (self.root / ".lake/build/lib/lean/D5/A.olean").read_text())
 
     def test_failed_long_transfers_stop_after_five_of_seven_actual_candidates(self):
@@ -941,7 +956,8 @@ pathlib.Path.open, tarfile.copyfileobj = open_path, copy
         result = self.fetch_then_build(**self.deadline_probe(3, step=1), FAKE_FAIL="download")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn("deadline exhausted", result.stdout)
-        self.assertEqual([3, 3, 3, 2, 1], [call["timeout"] for call in self.gh_budgets()])
+        self.assertEqual([3], self.module_tag_budgets())
+        self.assertEqual([3, 3, 2, 1], [call["timeout"] for call in self.gh_budgets()])
         snapshots = [call for call in self.gh_budgets() if call["args"][0] == "api" and "/releases/tags/" in call["args"][1]]
         self.assertEqual(1, len(snapshots))
         self.assertIn("502-1", snapshots[0]["args"][1])
@@ -951,14 +967,14 @@ pathlib.Path.open, tarfile.copyfileobj = open_path, copy
         for run in (503, 504):
             self.assertEqual(0, self.transport("publish", str(run)).returncode)
         shutil.rmtree(self.root / ".lake/build")
-        for configured, step, expected in ((None, 1000, [1800, 1800, 1800, 800]),
-                                           (21600, 10000, [21600, 21600, 21600, 11600, 1600])):
+        for configured, step, expected in ((None, 1000, [1800, 1800, 800]),
+                                           (21600, 10000, [21600, 21600, 11600, 1600])):
             with self.subTest(configured=configured):
-                (self.root / "gh-budgets").unlink(missing_ok=True)
                 result = self.fetch_then_build(**self.deadline_probe(configured, step=step),
                     FAKE_FAIL="download")
                 self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                 self.assertIn("deadline exhausted", result.stdout)
+                self.assertEqual(expected[:1], self.module_tag_budgets())
                 self.assertEqual(expected, [call["timeout"] for call in self.gh_budgets()])
 
     def test_hanging_publication_and_prune_are_optional_after_real_build(self):
