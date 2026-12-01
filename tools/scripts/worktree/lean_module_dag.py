@@ -434,6 +434,8 @@ class SeedShardArchives:
         self.directory = Path(directory)
         self.entries = OrderedDict()
         self.bytes = 0
+        self.hits = 0
+        self.reused_bytes = 0
 
     def evict_to(self, limit):
         while self.entries and self.bytes > limit:
@@ -451,6 +453,8 @@ class SeedShardArchives:
         self.trim()
         if identity in self.entries:
             self.entries.move_to_end(identity)
+            self.hits += 1
+            self.reused_bytes += self.entries[identity]
             return archive
         size = row['bytes']
         self.trim(size)
@@ -682,6 +686,9 @@ def assigned_units(root, plan, assignment, receipts, remote, modules, output):
                     for path in cache.inventory.lean_artifact_paths(n, modules[n]):
                         (destination / path).unlink(missing_ok=True)
                 installed.clear()
+    if archives is not None and archives.hits:
+        print(f'Reused {archives.hits} seed shard reads ({archives.reused_bytes} compressed bytes) in this assignment',
+              file=sys.stderr, flush=True)
     # The assembler can call install after the unit assignment has returned.
     archives = None
     return install, installed, compiled, completed

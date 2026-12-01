@@ -466,6 +466,7 @@ class SeedArchiveBudget(unittest.TestCase):
                 self.assertEqual(fetch('c', 16).read_bytes(), b'c' * 16)
                 self.assertFalse(second.exists())
                 self.assertEqual(first.read_bytes(), b'a' * 16)
+                self.assertEqual((retained.hits, retained.reused_bytes), (1, 16))
             with patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=0)):
                 self.assertEqual(fetch('a', 16), scratch)
                 self.assertFalse(first.exists())
