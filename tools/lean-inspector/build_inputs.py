@@ -201,7 +201,13 @@ def compile_scope(roots):
         entry = scoped.Entry(ROOT, temporary, temporary)
         entry.provision()
         scope, _ = entry.discover(roots, writer_owned=True)
-        subprocess.run(entry.lake_workspace('--log-level=error', 'build', *TOOLS, *scoped.preparation_targets(scope)),
+        selector = os.environ.get('STRATALINT_LEAN_SCOPE_SELECTOR')
+        if selector:
+            targets = json.loads(subprocess.check_output(
+                [selector, '--preparation-targets'], input=json.dumps(scope).encode()))
+        else:
+            targets = scoped.preparation_targets(scope)
+        subprocess.run(entry.lake_workspace('--log-level=error', 'build', *TOOLS, *targets),
                        cwd=ROOT, env=entry.environment, check=True)
 
 
