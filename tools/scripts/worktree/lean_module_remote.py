@@ -281,16 +281,19 @@ class Remote:
 
     def publication_sources(self):
         """Yield matching publication sources in protected dev first-parent order."""
-        refs = host.gh(self.deadline, 'api', 'repos/' + host.REPO + '/git/matching-refs/tags/' + PREFIX + '?per_page=100',
-                       '--paginate', '--slurp')
+        endpoint = 'https://github.com/' + host.REPO + '.git'
+        prefix = 'refs/tags/' + PREFIX
+        refs = host.checked_run(['git', '-c', 'protocol.version=2', 'ls-remote', '--tags',
+                                 endpoint, prefix + '*'], self.deadline).stdout
         sources = set()
-        for page in json.loads(refs):
-            for row in page:
-                match = re.fullmatch('refs/tags/' + PREFIX + '([0-9a-f]{40})' + self.suffix, row['ref'])
-                if match:
-                    if row['object']['type'] != 'commit' or row['object']['sha'] != match[1]:
-                        raise ValueError('module tag differs from its claimed source')
-                    sources.add(match[1])
+        for line in refs.split('\n'):
+            target, _, ref = line.partition('\t')
+            match = re.fullmatch(prefix + '([0-9a-f]{40})' + self.suffix + r'(\^\{\})?', ref)
+            if match:
+                # A peeled ref identifies an annotated tag, even if the tag object's ID matches the name.
+                if match[2] or target != match[1]:
+                    raise ValueError('module tag differs from its claimed source')
+                sources.add(target)
         if not sources:
             return
         branch = json.loads(host.gh(self.deadline, 'api', 'repos/' + host.REPO + '/branches/dev'))
@@ -303,8 +306,7 @@ class Remote:
             git('init', '--bare', '--quiet')
             depth = 128
             while sources:
-                git('fetch', '--quiet', '--no-tags', '--filter=tree:0', f'--depth={depth}',
-                    'https://github.com/' + host.REPO + '.git', tip)
+                git('fetch', '--quiet', '--no-tags', '--filter=tree:0', f'--depth={depth}', endpoint, tip)
                 parents = git('rev-list', '--first-parent', tip).splitlines()
                 for source in parents:
                     if source in sources:

@@ -18,6 +18,95 @@ import lean_module_cache as cache
 import lean_module_remote as transport
 
 
+class PublicationDiscovery(unittest.TestCase):
+    def setUp(self):
+        origin = tempfile.TemporaryDirectory()
+        self.addCleanup(origin.cleanup)
+        self.origin = Path(origin.name)
+        self.git('init', '--bare', '--quiet')
+        tree = self.git('mktree', input='')
+        self.base = self.git('commit-tree', tree, '-m', 'base')
+        self.main = self.git('commit-tree', tree, '-p', self.base, '-m', 'main')
+        self.side = self.git('commit-tree', tree, '-p', self.base, '-m', 'side')
+        self.tip = self.git('commit-tree', tree, '-p', self.main, '-p', self.side, '-m', 'merge')
+        self.git('update-ref', 'refs/heads/dev', self.tip)
+        self.deadline = transport.host.operation_deadline()
+        self.endpoint = 'https://github.com/fixture/cache.git'
+        self.query = ['git', '-c', 'protocol.version=2', 'ls-remote', '--tags',
+                      self.endpoint, 'refs/tags/lean-modules-*']
+        checked_run = transport.host.checked_run
+
+        def local_git(command, deadline):
+            self.assertIs(deadline, self.deadline)
+            return checked_run([self.origin.as_uri() if arg == self.endpoint else arg for arg in command], deadline)
+
+        self.enterContext(patch.object(transport.host, 'REPO', 'fixture/cache'))
+        self.run_git = self.enterContext(patch.object(transport.host, 'checked_run', side_effect=local_git))
+        self.gh = self.enterContext(patch.object(transport.host, 'gh', return_value=json.dumps(
+            dict(protected=True, commit=dict(sha=self.tip)))))
+
+    def git(self, *args, input=None):
+        return subprocess.run(['git', '-C', self.origin, '-c', 'user.name=Fixture',
+                               '-c', 'user.email=fixture@example.invalid', *args],
+                              input=input, text=True, check=True, capture_output=True).stdout.strip()
+
+    def tag(self, source, suffix='', target=None):
+        self.git('update-ref', 'refs/tags/lean-modules-' + source + suffix, target or source)
+
+    def assert_one_tag_query(self):
+        self.assertEqual([(self.query, self.deadline)], [call.args for call in self.run_git.call_args_list
+                                                       if 'ls-remote' in call.args[0]])
+
+    def test_empty_and_other_names_skip_dev_lookup(self):
+        remote = transport.Remote(self.origin, self.deadline)
+        self.assertIsNone(remote.current())
+        self.assert_one_tag_query()
+        self.run_git.reset_mock()
+
+        self.tag(self.tip, '-report', self.base)
+        self.tag(self.tip, '-part-2', self.base)
+        self.git('update-ref', 'refs/tags/unrelated', self.tip)
+        self.assertIsNone(remote.current())
+        self.assert_one_tag_query()
+        self.gh.assert_not_called()
+
+    def test_current_checks_compiler_and_report_tags_in_dev_first_parent_order(self):
+        for source in (self.tip, self.side, self.main, self.base):
+            self.tag(source)
+        for source in (self.tip, self.side, self.base):
+            self.tag(source, '-report')
+
+        for kind, accepted, checked in (('compiler', self.main, [self.tip, self.main]),
+                                        ('report', self.base, [self.tip, self.base])):
+            with self.subTest(kind=kind):
+                self.run_git.reset_mock()
+                self.gh.reset_mock()
+                remote = transport.Remote(self.origin, self.deadline, kind=kind)
+                with patch.object(remote, 'index_accepted', side_effect=lambda tag: tag == remote.version(accepted)) as index:
+                    self.assertEqual(accepted, remote.current())
+                self.assertEqual([remote.version(sha) for sha in checked],
+                                 [call.args[0] for call in index.call_args_list])
+                self.assert_one_tag_query()
+                self.gh.assert_called_once_with(self.deadline, 'api', 'repos/fixture/cache/branches/dev')
+
+    def test_matching_tag_with_wrong_target_is_rejected(self):
+        self.tag(self.tip, target=self.base)
+        remote = transport.Remote(self.origin, self.deadline)
+        with self.assertRaisesRegex(ValueError, 'module tag differs from its claimed source'):
+            remote.current()
+        self.assert_one_tag_query()
+        self.gh.assert_not_called()
+
+    def test_annotated_tag_is_rejected_even_when_its_object_id_matches_the_name(self):
+        self.git('-c', 'tag.gpgSign=false', 'tag', '-am', 'annotation', 'annotated', self.tip)
+        self.tag(self.git('rev-parse', 'refs/tags/annotated'), '-report')
+        remote = transport.Remote(self.origin, self.deadline, kind='report')
+        with self.assertRaisesRegex(ValueError, 'module tag differs from its claimed source'):
+            remote.current()
+        self.assert_one_tag_query()
+        self.gh.assert_not_called()
+
+
 class Service:
     def __init__(self):
         self.releases = {}

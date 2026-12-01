@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -101,9 +102,6 @@ elif a[:2] == ['release', 'download']:
             matches = list((root / a[2]).glob(a[index + 1]))
             if not matches: raise SystemExit(1)
             for item in matches: shutil.copyfile(item, destination / item.name)
-elif a[:2] == ['api', 'repos/fixture/cache/git/matching-refs/tags/lean-modules-?per_page=100']:
-    assert a[2:] == ['--paginate', '--slurp']
-    print('[[]]')
 elif a[:2] == ['api', 'repos/fixture/cache/git/ref/heads/lean-cache-published']:
     print(json.dumps(dict(message='Not Found', status='404')))
     raise SystemExit(1)
@@ -125,6 +123,13 @@ else:
     raise SystemExit('unexpected transport call: ' + repr(a))
 ''')
         (self.root / 'bin/gh').chmod(0o755)
+        self.write('bin/git', f'''#!/bin/sh
+if [ "$*" = '-c protocol.version=2 ls-remote --tags https://github.com/fixture/cache.git refs/tags/lean-modules-*' ]; then
+    exit 0
+fi
+exec {shlex.quote(shutil.which('git', path=self.env['PATH']))} "$@"
+''')
+        (self.root / 'bin/git').chmod(0o755)
         self.write('.gitignore', '.lake/\nbuild/\n__pycache__/\nfixture-mathlib/\nactivity.jsonl\nutility-calls\n'
             'tmp/\ninput-memo/\nsupervisor/\nreleases/\ngh-calls.jsonl\n')
         self.commit_release_source('native Release source')
@@ -558,8 +563,7 @@ class NativePackageConsumerTests(NativeReleaseSupport):
         missed = self.release_run('fetch', success=False)
         self.assertIn('"status":"miss"', missed.stdout)
         self.assertFalse((self.root / '.lake/build').exists())
-        self.assertEqual([['api', 'repos/fixture/cache/git/matching-refs/tags/lean-modules-?per_page=100'],
-                          ['api', 'repos/fixture/cache/git/ref/heads/lean-cache-published'], ['api', 'graphql']],
+        self.assertEqual([['api', 'repos/fixture/cache/git/ref/heads/lean-cache-published'], ['api', 'graphql']],
             [json.loads(line)[:2] for line in (self.root / 'gh-calls.jsonl').read_text().splitlines()])
         first = self.guarded_command(['make', 'lean-cache-to-github-without-mathlib'],
             env=dict(self.env, STRATALINT_ACCEPT_COLD_BUILD='1'))
