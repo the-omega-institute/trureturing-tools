@@ -74,6 +74,22 @@ public sealed class LeanUtilityInputTests
     }
 
     [Fact]
+    public void CombinedScopedRequestReturnsBothCanonicalDocumentsFromOneSnapshot()
+    {
+        var raw = UtilityAdmissionTestSupport.Raw(UtilityAdmissionTestSupport.RefutationFixture().Files);
+        string[] targets = ["--targets", "D5.S0.Carrier.Ring"];
+        var utility = LeanUtilityInputCommand.Run(() => raw, targets);
+        var scope = LeanUtilityInputCommand.Run(() => raw, ["--scope", .. targets]);
+        var reads = 0;
+        var combined = LeanUtilityInputCommand.Run(() => { reads++; return raw; }, ["--with-scope", .. targets]);
+        Assert.Equal(0, utility.ExitCode);
+        Assert.Equal(0, scope.ExitCode);
+        Assert.Equal(0, combined.ExitCode);
+        Assert.Equal(1, reads);
+        Assert.Equal(utility.Output + scope.Output, combined.Output);
+    }
+
+    [Fact]
     public void CurrentUtilityInputTracksClaimEditsAndUntrackedModulesWithoutReadingUnrelatedBodies()
     {
         using var repository = new TemporaryDirectory();
