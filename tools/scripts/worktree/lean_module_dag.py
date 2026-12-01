@@ -1,12 +1,13 @@
 """Schedule cold compiler modules separately from published namespace shards."""
 
 import base64
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from dataclasses import replace
 from graphlib import TopologicalSorter
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -423,10 +424,50 @@ def trace_identity(path):
 
 
 
+class SeedShardArchives:
+    """Retain downloaded seed archives while the current assignment has disk headroom."""
+
+    capacity = 2 * 1024**3
+    reserve = 6 * 1024**3
+
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.entries = OrderedDict()
+        self.bytes = 0
+
+    def evict_to(self, limit):
+        while self.entries and self.bytes > limit:
+            identity, size = self.entries.popitem(last=False)
+            (self.directory / identity).unlink()
+            self.bytes -= size
+
+    def trim(self, incoming=0):
+        free = shutil.disk_usage(self.directory).free
+        self.evict_to(self.bytes + free - self.reserve - incoming)
+
+    def get(self, row, download, scratch):
+        identity = digest([row['version'], row['asset'], row['key'], row['sha256'], row['bytes']])
+        archive = self.directory / identity
+        self.trim()
+        if identity in self.entries:
+            self.entries.move_to_end(identity)
+            return archive
+        size = row['bytes']
+        self.trim(size)
+        download(row, scratch)
+        if size > self.capacity or shutil.disk_usage(self.directory).free < self.reserve:
+            return scratch
+        self.evict_to(self.capacity - size)
+        scratch.replace(archive)
+        self.entries[identity] = size
+        self.bytes += size
+        return archive
+
+
 def assigned_units(root, plan, assignment, receipts, remote, modules, output):
     import lean_module_cache as cache
     from lean_cache_release import has_unsafe_parent
-    from lean_module_remote import CompilerCacheMiss
+    from lean_module_remote import ACTIONS_CACHE, CompilerCacheMiss
     from lean_module_shards import checked_shard_files, pack_shard, restore_shard
     dag = plan['compiler_dag']
     units = dag['units']
@@ -491,6 +532,8 @@ def assigned_units(root, plan, assignment, receipts, remote, modules, output):
                     raise ValueError('unsafe local compiler artifact: ' + str(relative))
                 live.unlink(missing_ok=True)
 
+    archives = None
+
     def install(names, *, candidates=False, addresses=owners):
         nonlocal common_prepared
         rebuild = set()
@@ -500,15 +543,20 @@ def assigned_units(root, plan, assignment, receipts, remote, modules, output):
         for n in names - installed:
             needed[addresses[n]].add(n)
         with tempfile.TemporaryDirectory(dir=output) as stage:
-            path = Path(stage) / 'compiler.tar.gz'
+            scratch = Path(stage) / 'compiler.tar.gz'
             for key, wanted in needed.items():
                 row = rows[key]
                 # A warm physical shard may serve many small DAG units. Install its
                 # other matching members during this download while space permits.
                 if not coherent and cache.shutil.disk_usage(root).free > 6 * 1024**3:
                     wanted.update(seed_members[key] - installed)
+                path = scratch
                 try:
-                    remote.download(row, path)
+                    if (archives is not None and key in dag['seeds']['rows']
+                            and row['version'] != ACTIONS_CACHE and not row['asset'].startswith('compiler-unit-')):
+                        path = archives.get(row, remote.download, scratch)
+                    else:
+                        remote.download(row, path)
                 except CompilerCacheMiss:
                     if coherent:
                         if not candidates:
@@ -611,20 +659,29 @@ def assigned_units(root, plan, assignment, receipts, remote, modules, output):
             rows[key] = remote.save(task_plan, key, archive, row)
 
     completed = {}
-    for key in assignment:
-        if key in received:
-            completed[key] = received[key]
-            continue
-        members = set(units[key]['members'])
-        prepare_unit(key, members)
-        completed[key] = rows[key]
-        owners.update(dict.fromkeys(members, key))
-        seed_members[key].update(members)
-        installed.update(members)
-        remember(members)
-        if cache.shutil.disk_usage(root).free < 4 * 1024**3:
-            for n in installed:
-                for path in cache.inventory.lean_artifact_paths(n, modules[n]):
-                    (destination / path).unlink(missing_ok=True)
-            installed.clear()
+    if not assignment:
+        return install, installed, compiled, completed
+    with tempfile.TemporaryDirectory(dir=output) as directory:
+        if coherent and len(assignment) > 1:
+            archives = SeedShardArchives(directory)
+        for key in assignment:
+            if key in received:
+                completed[key] = received[key]
+                continue
+            members = set(units[key]['members'])
+            prepare_unit(key, members)
+            completed[key] = rows[key]
+            owners.update(dict.fromkeys(members, key))
+            seed_members[key].update(members)
+            installed.update(members)
+            remember(members)
+            if archives is not None:
+                archives.trim()
+            if cache.shutil.disk_usage(root).free < 4 * 1024**3:
+                for n in installed:
+                    for path in cache.inventory.lean_artifact_paths(n, modules[n]):
+                        (destination / path).unlink(missing_ok=True)
+                installed.clear()
+    # The assembler can call install after the unit assignment has returned.
+    archives = None
     return install, installed, compiled, completed

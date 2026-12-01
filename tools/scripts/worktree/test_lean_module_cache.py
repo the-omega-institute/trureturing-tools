@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import lean_module_cache as cache
-from lean_module_dag import assigned_units, group_units, worker_modules
+from lean_module_dag import SeedShardArchives, assigned_units, group_units, worker_modules
 from lean_artifact_inventory import Module, PROJECT_BUILD
 from lean_module_shards import pack_shard, restore_shard
 
@@ -441,6 +441,37 @@ class ColdReportShards(unittest.TestCase):
             self.assertEqual(plan('later', current, finished)['lanes'], [])
 
 
+class SeedArchiveBudget(unittest.TestCase):
+    def test_eviction_preserves_hot_archives_and_handles_scratch_downloads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            retained = SeedShardArchives(directory)
+            retained.capacity = 32
+            retained.reserve = 64
+            scratch = directory / 'download'
+            def fetch(name, size, *, failure=False):
+                row = dict(key=name, asset=name, version='v1', sha256=name, bytes=size)
+                def download(_, output):
+                    if failure:
+                        raise FileNotFoundError(name)
+                    output.write_bytes(name.encode() * size)
+                return retained.get(row, download, scratch)
+            with patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=4096)):
+                first = fetch('a', 16)
+                second = fetch('b', 16)
+                self.assertEqual(fetch('a', 16, failure=True), first)
+                with self.assertRaises(FileNotFoundError):
+                    fetch('d', 33, failure=True)
+                self.assertEqual(fetch('d', 33), scratch)
+                self.assertEqual(fetch('c', 16).read_bytes(), b'c' * 16)
+                self.assertFalse(second.exists())
+                self.assertEqual(first.read_bytes(), b'a' * 16)
+            with patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=0)):
+                self.assertEqual(fetch('a', 16), scratch)
+                self.assertFalse(first.exists())
+                self.assertEqual(retained.bytes, 0)
+
+
 class ModuleReleases(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -548,6 +579,30 @@ class ModuleReleases(unittest.TestCase):
         return cache.make_plan(self.source, self.pin, targets, base, self.remote, cache.DEFAULT_CAPACITY,
                                workers, mathlib_version=self.version, kind='compiler', compiler_dag=True,
                                prepare_release=True, modules=modules, root=self.root)
+
+    def test_assignment_reuses_seed_archive_for_different_prerequisites(self):
+        previous = self.plan()
+        self.workers(previous)
+        base = cache.finish(previous, self.remote)
+        self.source = 'b' * 40
+        for parent in ('A', 'B'):
+            path = Path('D5') / f'Use{parent}.lean'
+            self.modules[f'D5.Use{parent}'] = Module('trureturing', path, Path('.'))
+            (self.root / path).write_text(f'import D5.{parent}\ndef use{parent} := value{parent}\n')
+        plan = self.dag_plan(workers=8, base=base)
+        dag = plan['compiler_dag']
+        self.assertEqual(len(dag['units']), 2)
+        result = []
+        output = self.root / 'units'
+        for free, calls in ((5 * 1024**3, 2), (8 * 1024**3, 1)):
+            shutil.rmtree(self.root / PROJECT_BUILD)
+            with patch.object(cache.shutil, 'disk_usage', return_value=shutil._ntuple_diskusage(0, 0, free)), \
+                    patch.object(self.remote, 'download', wraps=self.remote.download) as download:
+                result.append(assigned_units(self.root, plan, list(dag['units']), {}, self.remote,
+                                             worker_modules(self.root, dag), output)[3])
+                self.assertEqual(download.call_count, calls)
+            self.assertEqual(list(output.iterdir()), [])
+        self.assertEqual(result[0], result[1])
 
     def test_static_plan_checks_a_recovered_intermediary_after_its_ancestor(self):
         from lean_module_dag import decode_scope
