@@ -286,15 +286,15 @@ class NativeCompilerConsumerTests:
         paths = ['.lake/build/lib/lean/' + module.replace('.', '/') + '.olean'
                  for module in sorted(compiler_modules)]
         reader_source = reader.read_text()
-        entry = '    let mut paths := #[]'
-        self.assertEqual(reader_source.count(entry), 1)
+        entry = '      let mut paths := #[]\n'
+        self.assertEqual(reader_source.splitlines(keepends=True).count(entry), 1)
         reader.write_text(reader_source.replace(entry,
-            f'    for file in #{json.dumps(paths)} do\n'
-            '      unless ← (System.FilePath.mk file).pathExists do\n'
-            '        throw <| IO.userError s!"{moduleName} classified before compiling {file}"\n'
-            '    if moduleName == "D5.A" then\n'
-            '      IO.FS.writeBinFile "classified-External.olean"\n'
-            '        (← IO.FS.readBinFile ".lake/build/lib/lean/External.olean")\n'
+            f'      for file in #{json.dumps(paths)} do\n'
+            '        unless ← (System.FilePath.mk file).pathExists do\n'
+            '          throw <| IO.userError s!"{moduleName} classified before compiling {file}"\n'
+            '      if moduleName == "D5.A" then\n'
+            '        IO.FS.writeBinFile "classified-External.olean"\n'
+            '          (← IO.FS.readBinFile ".lake/build/lib/lean/External.olean")\n'
             + entry))
         built = self.build()
         for module in compiler_modules:
