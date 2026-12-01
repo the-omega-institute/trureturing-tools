@@ -244,6 +244,32 @@ class NativeBatchCompatibilityConsumerTests:
                     report_sha256=hashlib.sha256(report[1]).hexdigest(),
                     materials_sha256=hashlib.sha256(report[2]).hexdigest()))
 
+    def test_shared_transitive_closure_obeys_target_duplicate_selection(self):
+        proposition = '∀ (p : Prop), p → p'
+        for side, proof in [('Direct', 'fun _ h => h'), ('Choice', 'Classical.choice ⟨fun _ h => h⟩')]:
+            self.write(f'D5/Closure{side}.lean',
+                f'module\npublic theorem closureSelected : {proposition} := {proof}\n')
+        self.write('D5/ClosureBridge.lean', 'module\nimport all D5.ClosureDirect\n'
+            'private theorem closureHidden : True := closureSelected True trivial\n'
+            'public theorem closureBridge : True := closureHidden\n')
+        for target, imports in [('A', ''), ('B', 'import all D5.ClosureChoice\n')]:
+            self.write(f'D5/ClosureTarget{target}.lean', f'module\n{imports}import all D5.ClosureBridge\n'
+                f'public theorem closureWitness{target} : True := closureBridge\n')
+
+        batched = None
+        for size in (100, 1):
+            with self.subTest(size=size):
+                self._capacity_report(size)
+                report = self.report()
+                for target, expected in [('A', []), ('B', ['Classical.choice'])]:
+                    row, = [row for row in report[0] if row['module'] == f'D5.ClosureTarget{target}']
+                    witness, = [decl for decl in row['declarations'] if decl['name'] == f'closureWitness{target}']
+                    self.assertEqual(witness['axioms'], expected)
+                if batched is None:
+                    batched = report
+                else:
+                    self.assertEqual(report, batched)
+
 class NativeBatchCapacityConsumerTests:
     def test_cache_preparation_uses_module_reports_and_records_warm_work(self):
         self.ensure()

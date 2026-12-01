@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import lean_module_cache as cache
-from lean_module_dag import assigned_units, group_units, worker_modules
+from lean_module_dag import SeedShardArchives, assigned_units, group_units, worker_modules
 from lean_artifact_inventory import Module, PROJECT_BUILD
 from lean_module_shards import pack_shard, restore_shard
 
@@ -229,8 +229,12 @@ class LakeSeedRestore(unittest.TestCase):
             exact: dict(key='new', shard='D5'), self.name: dict(key='old', shard='D5')},
             shards={'D5': {'artifact_kind': 'report', 'members': [self.name, exact]}})
 
-        with patch.object(cache, 'checkout_targets', return_value=(modules, current)), \
-             patch.object(cache, 'restore_shard', side_effect=lambda archive, row, members, *args, **kw: set(members)) as shard:
+        def installed_members(archive, row, members, *args, **kwargs):
+            return set(members) - set(kwargs.get('report_candidates', ()))
+
+        with patch.dict(os.environ, STRATALINT_SCOPED_REPORT_DRIVER='direct'), \
+             patch.object(cache, 'checkout_targets', return_value=(modules, current)), \
+             patch.object(cache, 'restore_shard', side_effect=installed_members) as shard:
             for report_key, expected in [('old', [exact]), ('new', [self.name, exact])]:
                 shard.reset_mock()
                 reports['targets'][self.name]['key'] = report_key
@@ -240,7 +244,9 @@ class LakeSeedRestore(unittest.TestCase):
                                              compiler_restored=1, reports_requested=2, reports_restored=len(expected)))
                 self.assertEqual(shard.call_args_list[0].args[2], [self.name, exact])
                 self.assertEqual(shard.call_args_list[0].kwargs['lake_seeds'], {self.name})
-                self.assertEqual(shard.call_args_list[1].args[2], expected)
+                self.assertEqual(shard.call_args_list[1].args[2], [self.name, exact])
+                staged = shard.call_args_list[1].kwargs.get('report_candidates', set())
+                self.assertEqual(staged, {self.name} if report_key == 'old' else set())
 
     def test_cli_only_passes_the_opt_in_for_scoped_published_compiler_reads(self):
         import lean_module_remote
@@ -441,6 +447,38 @@ class ColdReportShards(unittest.TestCase):
             self.assertEqual(plan('later', current, finished)['lanes'], [])
 
 
+class SeedArchiveBudget(unittest.TestCase):
+    def test_eviction_preserves_hot_archives_and_handles_scratch_downloads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            retained = SeedShardArchives(directory)
+            retained.capacity = 32
+            retained.reserve = 64
+            scratch = directory / 'download'
+            def fetch(name, size, *, failure=False):
+                row = dict(key=name, asset=name, version='v1', sha256=name, bytes=size)
+                def download(_, output):
+                    if failure:
+                        raise FileNotFoundError(name)
+                    output.write_bytes(name.encode() * size)
+                return retained.get(row, download, scratch)
+            with patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=4096)):
+                first = fetch('a', 16)
+                second = fetch('b', 16)
+                self.assertEqual(fetch('a', 16, failure=True), first)
+                with self.assertRaises(FileNotFoundError):
+                    fetch('d', 33, failure=True)
+                self.assertEqual(fetch('d', 33), scratch)
+                self.assertEqual(fetch('c', 16).read_bytes(), b'c' * 16)
+                self.assertFalse(second.exists())
+                self.assertEqual(first.read_bytes(), b'a' * 16)
+                self.assertEqual((retained.hits, retained.reused_bytes), (1, 16))
+            with patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=0)):
+                self.assertEqual(fetch('a', 16), scratch)
+                self.assertFalse(first.exists())
+                self.assertEqual(retained.bytes, 0)
+
+
 class ModuleReleases(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -548,6 +586,30 @@ class ModuleReleases(unittest.TestCase):
         return cache.make_plan(self.source, self.pin, targets, base, self.remote, cache.DEFAULT_CAPACITY,
                                workers, mathlib_version=self.version, kind='compiler', compiler_dag=True,
                                prepare_release=True, modules=modules, root=self.root)
+
+    def test_assignment_reuses_seed_archive_for_different_prerequisites(self):
+        previous = self.plan()
+        self.workers(previous)
+        base = cache.finish(previous, self.remote)
+        self.source = 'b' * 40
+        for parent in ('A', 'B'):
+            path = Path('D5') / f'Use{parent}.lean'
+            self.modules[f'D5.Use{parent}'] = Module('trureturing', path, Path('.'))
+            (self.root / path).write_text(f'import D5.{parent}\ndef use{parent} := value{parent}\n')
+        plan = self.dag_plan(workers=8, base=base)
+        dag = plan['compiler_dag']
+        self.assertEqual(len(dag['units']), 2)
+        result = []
+        output = self.root / 'units'
+        for free, calls in ((5 * 1024**3, 2), (8 * 1024**3, 1)):
+            shutil.rmtree(self.root / PROJECT_BUILD)
+            with patch.object(cache.shutil, 'disk_usage', return_value=shutil._ntuple_diskusage(0, 0, free)), \
+                    patch.object(self.remote, 'download', wraps=self.remote.download) as download:
+                result.append(assigned_units(self.root, plan, list(dag['units']), {}, self.remote,
+                                             worker_modules(self.root, dag), output)[3])
+                self.assertEqual(download.call_count, calls)
+            self.assertEqual(list(output.iterdir()), [])
+        self.assertEqual(result[0], result[1])
 
     def test_static_plan_checks_a_recovered_intermediary_after_its_ancestor(self):
         from lean_module_dag import decode_scope
@@ -988,6 +1050,8 @@ class ModuleReleases(unittest.TestCase):
         targets = {name: {'key': name, 'shard': name} for name in names}
         shards = {name: {'members': [name], 'artifact_kind': 'report', 'bytes': 64} for name in names}
         index = {'schema': cache.SCHEMA, 'kind': 'report', 'targets': targets, 'shards': shards}
+        current = dict(targets)
+        current['D5.A'] = {'key': 'changed'}
         destination = self.root / 'restored'
 
         for broken in (None, 'D5.C'):
@@ -1005,17 +1069,20 @@ class ModuleReleases(unittest.TestCase):
                 def verify(archive, row, members, *args, **kwargs):
                     self.assertEqual(downloads, names)
                     self.assertEqual([archive.read_text()], members)
-                    return set(members)
+                    self.assertTrue(kwargs['projection_receipts'])
+                    candidates = kwargs.get('report_candidates', set())
+                    self.assertEqual(candidates, set(members) & {'D5.A'})
+                    return set(members) - candidates
 
                 with patch.object(cache, 'restore_shard', side_effect=verify):
-                    args = (self.root, {}, targets, index, set(names), SimpleNamespace(download=download),
+                    args = (self.root, {}, current, index, set(names), SimpleNamespace(download=download),
                             destination, 'report')
                     if broken is None:
-                        cache.restore_artifacts(*args, restored=restored)
+                        cache.restore_artifacts(*args, restored=restored, report_candidates=True)
                     else:
                         with self.assertRaisesRegex(TimeoutError, 'transfer deadline'):
-                            cache.restore_artifacts(*args, restored=restored)
-                self.assertEqual(restored, set(names) - {broken})
+                            cache.restore_artifacts(*args, restored=restored, report_candidates=True)
+                self.assertEqual(restored, set(names) - {broken, 'D5.A'})
 
     def test_compiler_and_report_inputs_restore_independently(self):
         from lean_cache_release import report_selection

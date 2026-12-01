@@ -4,6 +4,7 @@ public sealed class InspectorNativeRecoveryTests(InspectorCompilerFixture compil
 {
     // Each recovery case retains a private cold project and its supervisor guard.
     [Theory]
+    [InlineData("test_native.NativeBatchCompatibilityTests.test_shared_transitive_closure_obeys_target_duplicate_selection")]
     [InlineData("test_native.NativeRecoveryTests.test_compatibility_call_uses_raw_reader_without_publishing_rows")]
     [InlineData("test_native.NativeRecoveryTests.test_completed_chunk_survives_later_cancellation")]
     [InlineData("test_native.NativeRecoveryTests.test_completed_chunk_survives_later_failure")]
