@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import tarfile
 import shutil
 import tomllib
@@ -645,74 +646,143 @@ def restore_legacy(remote, index, names, destination):
     return set(rows) if report['restored'] == len(rows) else set()
 
 
+def observing_restore():
+    normal_ci = os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('GITHUB_JOB') == 'current'
+    return os.environ.get('LEAN_CACHE_OBSERVE', '1' if normal_ci else '0') == '1'
+
+
+def observe_restore(kind, name, reason):
+    """Optional diagnostics never alter machine-readable stdout receipts."""
+    if observing_restore():
+        print('LEAN_CACHE_OBSERVATION ' + json.dumps(
+            dict(kind=kind, module=name, reason=reason), sort_keys=True), file=sys.stderr)
+
+
+def observe_transfer(kind, name, members, source, size, download_ns, restore_ns, status):
+    if observing_restore():
+        print('LEAN_CACHE_TRANSFER ' + json.dumps(dict(
+            kind=kind, shard=name, selected=len(members),
+            transport=source if source in ('actions-cache', 'github-release') else None,
+            archive_bytes=size, download_ns=download_ns, restore_ns=restore_ns, status=status),
+            sort_keys=True), file=sys.stderr)
+
+
+def downloaded_shards(index, selected, kind, remote, temporary):
+    limit = 4 * DEFAULT_CAPACITY
+    prefetch = (kind == 'report' and len(selected) > 1
+                and sum(index['shards'][name].get('bytes', limit + 1) for name in selected) <= limit)
+    # Read bounded report archives before local verification spends the shared Release window.
+    pending = []
+    for position, (name, members) in enumerate(selected.items()):
+        row = index['shards'][name]
+        archive = Path(temporary) / f'{position}.tar.gz'
+        started = time.monotonic_ns()
+        try:
+            if not set(members) <= set(row['members']) or row.get('artifact_kind') != index.get('kind'):
+                raise ValueError('shard content differs from publication index')
+            source = remote.download(row, archive)
+        except REPORT_READ_ERRORS:
+            for member in members:
+                observe_restore(kind, member, 'download-failed')
+            observe_transfer(kind, name, members, None, None, time.monotonic_ns() - started, None, 'failed')
+            yield from pending
+            raise
+        download_ns = time.monotonic_ns() - started
+        size = None
+        if observing_restore():
+            try:
+                size = archive.stat().st_size
+            except OSError:
+                pass
+        for member in members:
+            observe_restore(kind, member, 'fetched')
+        record = (name, members, row, archive, source, size, download_ns)
+        if prefetch:
+            pending.append(record)
+        else:
+            yield record
+    yield from pending
+
+
 def restore_artifacts(root, modules, targets, index, names, remote, destination, kind, *, restored=None,
-                      seeded=None, component_target=None):
+                      seeded=None, report_candidates=False, component_target=None):
     if restored is None:
         restored = set()
     if not index:
+        for name in sorted(names):
+            observe_restore(kind, name, "publication-unavailable")
         return restored
     if index['schema'] != SCHEMA or index.get('kind') not in (None, kind):
         raise ValueError('unexpected ' + kind + ' publication schema')
     selected = defaultdict(list)
+    candidates = set()
+    for name in sorted(names - index["targets"].keys()):
+        observe_restore(kind, name, "published-target-unavailable")
+    for name in sorted((names & index['targets'].keys()) - targets.keys()):
+        observe_restore(kind, name, 'missing-key')
     lake_seeds = set()
     for name in sorted(names & targets.keys() & index['targets'].keys()):
         row = index['targets'][name]
         expected = targets[name]
         if kind == 'compiler':
-            previous_key, current_key = row.get('compiler_input', row['key']), expected.get('compiler_input', expected['key'])
+            previous_key = row.get('compiler_input', row['key'])
+            current_key = expected.get('compiler_input', expected.get('key'))
+            if not current_key:
+                observe_restore(kind, name, 'missing-key')
+                continue
         else:
             if not expected.get('key') or (index.get('kind') is None and 'report_inputs' not in row):
+                observe_restore(kind, name, 'missing-key')
                 continue
             previous_key, current_key = row['key'], expected['key']
         if previous_key != current_key:
-            if kind != 'compiler' or seeded is None or not lake_seed_module(modules[name]):
-                continue
-            lake_seeds.add(name)
+            observe_restore(kind, name, kind + '-key-mismatch')
+            if kind == 'compiler' and seeded is not None and lake_seed_module(modules[name]):
+                lake_seeds.add(name)
+            else:
+                if kind == 'report' and report_candidates and index.get('kind') == 'report':
+                    candidates.add(name)
+                else:
+                    continue
         selected[row['shard']].append(name)
     if selected:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
-            if kind == 'report' and 1 < len(selected) and sum(index['shards'][name]['bytes']
-                    for name in selected) <= 4 * DEFAULT_CAPACITY:
-                # Stage a bounded set of archives before material validation spends
-                # the shared Release read window.
-                downloaded = []
-                download_error = None
-                for position, (name, members) in enumerate(selected.items()):
-                    row = index['shards'][name]
-                    archive = Path(temporary) / f'{position}.tar.gz'
-                    try:
-                        if not set(members) <= set(row['members']) or row.get('artifact_kind') != index.get('kind'):
-                            raise ValueError('shard content differs from publication index')
-                        remote.download(row, archive)
-                    except REPORT_READ_ERRORS as error:
-                        download_error = error
-                        break
-                    downloaded.append((archive, row, members))
-                for archive, row, members in downloaded:
-                    restored.update(restore_shard(archive, row, members, modules, destination, root=root, kind=kind))
-                    archive.unlink()
-                if download_error is not None:
-                    raise download_error
-                return restored
-            archive = Path(temporary) / 'shard.tar.gz'
-            for name, members in selected.items():
-                row = index['shards'][name]
-                if not set(members) <= set(row['members']) or row.get('artifact_kind') != index.get('kind'):
-                    raise ValueError('shard content differs from publication index')
+            for name, members, row, archive, source, size, download_ns in downloaded_shards(
+                    index, selected, kind, remote, temporary):
                 seed_members = lake_seeds.intersection(members)
                 options = {'lake_seeds': seed_members} if seed_members else {}
-                remote.download(row, archive)
-                if component_target:
-                    directory, target = component_target
-                    if target in members and target not in seed_members:
-                        published = checked_compiler_plan(index, remote)
-                        if published and published.get('compiler_dag'):
-                            adapter = runpy.run_path(str(directory / 'restore.py'))
-                            adapter['admit_staged'](
-                                root, target, modules[target].source, targets[target], index, published, archive,
-                            )
-                added = restore_shard(archive, row, members, modules, destination, root=root, kind=kind, **options)
+                staged = candidates.intersection(members)
+                if staged:
+                    options['report_candidates'] = staged
+                if report_candidates and kind == 'report':
+                    options['projection_receipts'] = True
+                started = time.monotonic_ns()
+                try:
+                    if component_target:
+                        directory, target = component_target
+                        if target in members and target not in seed_members:
+                            published = checked_compiler_plan(index, remote)
+                            if published and published.get('compiler_dag'):
+                                adapter = runpy.run_path(str(directory / 'restore.py'))
+                                adapter['admit_staged'](
+                                    root, target, modules[target].source, targets[target], index, published, archive,
+                                )
+                    added = restore_shard(archive, row, members, modules, destination, root=root, kind=kind, **options)
+                except REPORT_READ_ERRORS:
+                    for member in members:
+                        observe_restore(kind, member, 'restore-failed')
+                    observe_transfer(kind, name, members, source, size, download_ns,
+                                     time.monotonic_ns() - started, 'failed')
+                    raise
+                observe_transfer(kind, name, members, source, size, download_ns,
+                                 time.monotonic_ns() - started, 'completed')
+                archive.unlink(missing_ok=True)
+                for member in staged:
+                    observe_restore(kind, member, 'candidate-staged')
+                for member in set(members) - staged:
+                    observe_restore(kind, member, ('seeded' if member in seed_members else 'installed')
+                                    if member in added else 'conflict')
                 if seed_members:
                     seeded.update(added & seed_members)
                     added -= seed_members
@@ -1066,8 +1136,10 @@ def restore(root, index, requested, remote, destination, *, kind=None, report_in
         try:
             if load_reports is not None:
                 report_index, report_remote = load_reports()
+            stage_candidates = (requested is not None and snapshot is None and
+                                os.environ.get('STRATALINT_SCOPED_REPORT_DRIVER', 'direct') == 'direct')
             restore_artifacts(root, modules, targets, report_index, reports, report_remote, destination, 'report',
-                              restored=restored)
+                              restored=restored, report_candidates=stage_candidates)
             if index.get('kind') is None:
                 restore_artifacts(root, modules, targets, index, reports - restored, remote, destination, 'report',
                                   restored=restored)
@@ -1395,6 +1467,8 @@ def run():
             else:
                 reports = report_remote.published(args.version) if args.version else report_remote.latest()
             if reports is None:
+                for name in sorted(set(roots or [])):
+                    observe_restore('report', name, 'publication-unavailable')
                 return 3
             index = remote.published(reports['compiler_version'])
         else:
@@ -1403,6 +1477,8 @@ def run():
             else:
                 index = remote.published(args.version) if args.version else remote.latest()
         if index is None:
+            for name in sorted(set(roots or [])):
+                observe_restore('compiler', name, 'publication-unavailable')
             return 3
         options = {'lake_seed': True} if args.lake_seed else {}
         stats = restore_published(root, index, roots, remote, args.destination or root / inventory.PROJECT_BUILD,

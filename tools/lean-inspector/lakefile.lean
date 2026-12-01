@@ -22,6 +22,11 @@ lean_exe reportInspector where
   root := `Inspector
   supportInterpreter := true
 
+lean_exe reportWorkspace where
+  root := `ReportWorkspace
+  supportInterpreter := true
+  moreLinkArgs := #["-lLake_shared", "-lleanshared"]
+
 lean_exe inputDiscovery where
   root := `LeanInformationAudit.Contract.InputDiscovery
 
@@ -216,6 +221,7 @@ module_facet judgeInputs (mod : Module) : FilePath := withCurrPackage mod.pkg do
     -- artifacts keep tracing their own compiler exports and source files.
     addTrace (BuildTrace.ofHash (Hash.ofString "stratalint-judge-input-types-v2"))
     let file := root / ".lake/build/lean-inspector" / "judge-inputs" / s!"{mod.name}.json"
+    let classifierInputs := (← getTrace).hash.hex
     buildFileUnlessUpToDate' file do
       observePhase "lake-input-discovery" "start"
       IO.FS.createDirAll file.parent.get!
@@ -224,6 +230,12 @@ module_facet judgeInputs (mod : Module) : FilePath := withCurrPackage mod.pkg do
         args := #[mod.name.toString, mod.oleanFile.toString, file.toString],
         cwd := some root,
         env := (← getWorkspace).augmentedEnvVars }
+      -- Bind the result at classification time. Report-only releases may carry
+      -- this optional evidence without modifying the module ZIP or its trace.
+      let proof := Json.mkObj [("algorithm", Lean.toJson "stratalint-judge-input-types-v2"),
+        ("compiler_inputs", Lean.toJson classifierInputs), ("module", Lean.toJson mod.name.toString),
+        ("projection", ← readJson file)]
+      writeBinFileIfChanged (file.addExtension "classification.json") proof.compress.toUTF8
       observePhase "lake-input-discovery" "finish"
       pure PUnit.unit
     return file

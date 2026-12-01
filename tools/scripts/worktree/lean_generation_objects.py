@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from uuid import uuid4
 
 import lean_cache_release as host
 from lean_release_index import valid_digest
@@ -132,12 +133,16 @@ class GitHubHTTP:
         public = f'https://github.com/{host.REPO}/releases/download/{tag}/{asset["name"]}'
         for attempt in range(2):
             if asset_id not in self.signed:
+                # An intermediary can retain the redirect beyond the signed URL's lifetime.
+                refresh = f'?retry={uuid4().hex}' if attempt else ''
+                origin_headers = {**headers, 'Cache-Control': 'no-cache'} if attempt else headers
                 try:
-                    response = self.request(public, headers=headers, redirect=True, authenticate=False)
+                    response = self.request(public + refresh, headers=origin_headers, redirect=True, authenticate=False)
                 except host.GitHubCommandError as error:
                     if not re.match(r'HTTP (401|403|404):', error.stderr or ''):
                         raise
-                    response = self.request(api, headers=headers, accept='application/octet-stream', redirect=True)
+                    response = self.request(api + refresh, headers=origin_headers, accept='application/octet-stream',
+                                            redirect=True)
                 if response.status != 302:
                     return response
                 with response:
@@ -150,11 +155,14 @@ class GitHubHTTP:
                 return self.request(self.signed[asset_id], headers=headers, accept='application/octet-stream',
                                     authenticate=False)
             except host.GitHubCommandError as error:
-                if not re.match(r'HTTP (401|403|404|618):', error.stderr or ''):
+                rejected = re.match(r'HTTP (401|403|404|618):', error.stderr or '')
+                if not rejected:
                     raise
                 self.signed.pop(asset_id, None)
                 if attempt:
                     raise
+                print(f'Refreshing Release asset {asset_id} redirect after HTTP {rejected[1]}',
+                      file=sys.stderr, flush=True)
 
     def asset(self, asset, tag, offset=0, length=None):
         asset_id, size = asset['id'], asset['size']
