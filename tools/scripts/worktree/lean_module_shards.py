@@ -1,6 +1,7 @@
 """Plan stable namespace shards and transport their modules' compiler and report outputs."""
 
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import replace
 import gzip
 import io
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -99,12 +101,11 @@ def read_trace(path):
     return json.loads(path.read_bytes(), object_pairs_hook=report_selection.unique_object)
 
 
-def inspector_publication():
+def inspector_publication(module="publication"):
     # Compiler-only consumers can run from a reduced transport-tools installation.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'lean-inspector'))
     try:
-        import publication
-        return publication
+        return __import__(module)
     finally:
         sys.path.pop(0)
 
@@ -156,8 +157,38 @@ def verify_report(root, build, name, module, hashes):
     return build / trace
 
 
+def read_artifact_hashes(root, request):
+    observed = subprocess.run(['lean', '--run', str(ARTIFACT_HASH_READER)], cwd=root, text=True,
+                              input=json.dumps(request), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if observed.returncode:
+        raise ValueError('Lake artifact or report trace verification failed: ' + observed.stderr + observed.stdout)
+    return observed.stdout.splitlines()
+
+
+@contextmanager
+def artifact_hash_reader(root):
+    """Share one verifier across the independently authenticated archives in a restore."""
+    with subprocess.Popen(['lean', '--run', str(ARTIFACT_HASH_READER), '--stream'], cwd=root,
+                          text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        def read(request):
+            process.stdin.write(json.dumps(request) + '\n')
+            process.stdin.flush()
+            line = process.stdout.readline()
+            if not line:
+                raise ValueError('artifact hash reader exited before answering')
+            result = json.loads(line)
+            if not isinstance(result, list):
+                raise ValueError(f'Lake artifact or report trace verification failed: {result}')
+            return result
+
+        try:
+            yield read
+        finally:
+            process.stdin.close()
+
+
 def verify_backend_hashes(root, build, modules, grouped, *, destination=None, reports_only=False, all_compilers=False,
-                          lake_seeds=()):
+                          lake_seeds=(), hash_reader=None):
     """Verify reports and selected compiler outputs against their Lake traces."""
     hashes = {}
     local_traces = []
@@ -220,11 +251,7 @@ def verify_backend_hashes(root, build, modules, grouped, *, destination=None, re
     if hashes:
         request = dict(files=[str(path.absolute()) for path in hashes], traces=traces,
                        localTraces=[str(path.absolute()) for path in local_traces])
-        observed = subprocess.run(['lean', '--run', str(ARTIFACT_HASH_READER)], cwd=root, text=True,
-                                  input=json.dumps(request), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if observed.returncode:
-            raise ValueError('Lake artifact or report trace verification failed: ' + observed.stderr + observed.stdout)
-        readings = observed.stdout.splitlines()
+        readings = hash_reader(request) if hash_reader is not None else read_artifact_hashes(root, request)
         for (path, digest), actual in zip(hashes.items(), readings[:len(hashes)], strict=True):
             if actual != digest:
                 raise ValueError(f'artifact differs from its Lake trace: {path}')
@@ -290,7 +317,12 @@ def pack_shard(root, modules, members, output, fingerprint, *, kind='combined', 
     grouped, verified_files = checked_shard_files(root, selected, kind, verify_compilers)
     index = {n: {'build': selected[n].build.as_posix(), 'paths': sorted(map(str, grouped[n]))}
              for n in sorted(selected)}
+    projection_cache = inspector_publication('projection_cache') if kind == 'report' else None
     for name, row in index.items():
+        if projection_cache:
+            proof = projection_cache.publication_evidence(build, name, build / report_paths(name)[0])
+            if proof is not None:
+                row['classification'] = proof
         if kind != 'report' and selected[name].plugin_input:
             row['plugin_input'] = True
         if selected[name].report:
@@ -341,8 +373,37 @@ def lake_seed_module(module):
             and not module.conditional_backends and not module.shared_builds)
 
 
+def stage_report_candidates(stage, destination, names, proofs):
+    """Expose authenticated archive bytes to the independent verifier outside Lake's live cache."""
+    import fcntl
+    area = Path('lean-inspector/report-candidates')
+    lock_path = area.parent / 'report-candidates.lock'
+    if has_unsafe_parent(destination, area / 'member'):
+        raise ValueError('unsafe report candidate directory')
+    (destination / area).mkdir(parents=True, exist_ok=True)
+    fd = os.open(destination / lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, 'w') as lock:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('unsafe report candidate lock')
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for name in sorted(names):
+            zip_path, sidecar, trace = report_paths(name)
+            # Readers take the shared lock. After an uncatchable interruption, an
+            # absent ZIP is a miss; a later restore can replace the partial triplet.
+            (destination / area / zip_path.name).unlink(missing_ok=True)
+            for path in (trace, sidecar, zip_path):
+                os.replace(stage / path, destination / area / path.name)
+        for name, proof in proofs.items():
+            target = area / (name + '.classification.json')
+            temporary = stage / target
+            temporary.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_bytes(json.dumps(proof, separators=(',', ':')).encode('utf-8'))
+            os.replace(temporary, destination / target)
+
+
 def restore_shard(archive, descriptor, members, modules, destination, *, root=Path('.'), kind='combined',
-                  compiler_only=(), compiler_hits=None, candidate_layouts=False, lake_seeds=()):
+                  compiler_only=(), compiler_hits=None, candidate_layouts=False, lake_seeds=(), report_candidates=(), projection_receipts=False,
+                  hash_reader=None):
     """Install the requested material from a matching shard or a historical combined shard."""
     if candidate_layouts and kind != 'compiler':
         raise ValueError('optional module candidates require a compiler restore')
@@ -350,6 +411,9 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
     if kind not in ('combined', 'compiler', 'report') or archived_kind not in ('combined', kind):
         raise ValueError(f'cannot restore {kind} from a {archived_kind} module shard')
     wanted = set(members)
+    candidates = set(report_candidates)
+    if candidates and (kind != 'report' or archived_kind != 'report' or not candidates <= wanted):
+        raise ValueError('report candidates require a report-only archive and selected members')
     seeds = wanted if kind == 'compiler' else set(compiler_only)
     lake_seeds = set(lake_seeds)
     if lake_seeds and (kind != 'compiler' or not lake_seeds <= wanted):
@@ -466,8 +530,13 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
                         del selected[name]
         elif kind != 'report':
             check_outputs(stage, selected, grouped)
+        # Candidate rows may refer to old sources, claims or exports. Keep them
+        # out of the exact restore and let the report driver validate them using
+        # its current compiler snapshot and the current input projection.
+        for name in candidates:
+            del selected[name]
         invalid_local = verify_backend_hashes(root, stage, selected, grouped, destination=destination,
-                                              reports_only=kind == 'report', lake_seeds=lake_seeds)
+                                              reports_only=kind == 'report', lake_seeds=lake_seeds, hash_reader=hash_reader)
         install = set()
         restored = set()
         partial = set()
@@ -495,6 +564,10 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
                 install.update(missing - reports)
                 partial.add(name)
         install_scoped(destination, stage, install, None)
+        proofs = ({n: manifest[n]['classification'] for n in wanted if 'classification' in manifest[n]}
+                  if kind == 'report' and archived_kind == 'report' and projection_receipts else {})
+        if candidates or proofs:
+            stage_report_candidates(stage, destination, candidates, proofs)
         # A compiler-only seed can omit the report this checkout still needs.
         # Retain that obligation while adopting the authenticated backend layout.
         if kind != 'report':
