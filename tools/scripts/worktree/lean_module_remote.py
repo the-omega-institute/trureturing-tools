@@ -281,16 +281,19 @@ class Remote:
 
     def publication_sources(self):
         """Yield matching publication sources in protected dev first-parent order."""
-        refs = host.gh(self.deadline, 'api', 'repos/' + host.REPO + '/git/matching-refs/tags/' + PREFIX + '?per_page=100',
-                       '--paginate', '--slurp')
+        endpoint = 'https://github.com/' + host.REPO + '.git'
+        prefix = 'refs/tags/' + PREFIX
+        refs = host.checked_run(['git', '-c', 'protocol.version=2', 'ls-remote', '--tags',
+                                 endpoint, prefix + '*'], self.deadline).stdout
         sources = set()
-        for page in json.loads(refs):
-            for row in page:
-                match = re.fullmatch('refs/tags/' + PREFIX + '([0-9a-f]{40})' + self.suffix, row['ref'])
-                if match:
-                    if row['object']['type'] != 'commit' or row['object']['sha'] != match[1]:
-                        raise ValueError('module tag differs from its claimed source')
-                    sources.add(match[1])
+        for line in refs.split('\n'):
+            target, _, ref = line.partition('\t')
+            match = re.fullmatch(prefix + '([0-9a-f]{40})' + self.suffix + r'(\^\{\})?', ref)
+            if match:
+                # A peeled ref identifies an annotated tag, even if the tag object's ID matches the name.
+                if match[2] or target != match[1]:
+                    raise ValueError('module tag differs from its claimed source')
+                sources.add(target)
         if not sources:
             return
         branch = json.loads(host.gh(self.deadline, 'api', 'repos/' + host.REPO + '/branches/dev'))
@@ -303,8 +306,7 @@ class Remote:
             git('init', '--bare', '--quiet')
             depth = 128
             while sources:
-                git('fetch', '--quiet', '--no-tags', '--filter=tree:0', f'--depth={depth}',
-                    'https://github.com/' + host.REPO + '.git', tip)
+                git('fetch', '--quiet', '--no-tags', '--filter=tree:0', f'--depth={depth}', endpoint, tip)
                 parents = git('rev-list', '--first-parent', tip).splitlines()
                 for source in parents:
                     if source in sources:
@@ -548,16 +550,17 @@ class Remote:
             if not UNIT_ASSET.fullmatch(row['asset']) or row['asset'] != f'compiler-unit-{row["fingerprint"]}.tar.gz':
                 raise ValueError('invalid compiler cache unit identity')
             self.get_compiler_cache('unit', row.get('cache_id', row['fingerprint']), row, path)
-            return
+            return 'actions-cache'
         if (self.actions('get', row['key'], digest, path) and path.is_file()
                 and path.stat().st_size == row['bytes'] and host.archive_sha(path, self.deadline) == digest):
-            return
+            return 'actions-cache'
         entry = self.catalog(row['version'])
         asset = entry[1].get(row['asset']) if entry else None
         if (not asset or asset['size'] != row['bytes'] or asset['digest'] != 'sha256:' + digest
                 or asset.get('state') != 'uploaded'):
             raise ValueError('versioned shard metadata differs from index: ' + row['asset'])
         self.fetch(row['version'], asset, path)
+        return 'github-release'
 
     def compiler_evidence(self, rows, modules):
         """Load import traces once per selected archive, including sources with no published evidence."""
