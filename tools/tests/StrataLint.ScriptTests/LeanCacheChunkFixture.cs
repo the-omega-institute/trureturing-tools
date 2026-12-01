@@ -53,6 +53,8 @@ internal sealed class LeanCacheChunkFixture : IDisposable
         // this fixture isolates multipart transport from those dependencies.
         WriteStub("git", """
             case "$*" in
+              '-c protocol.version=2 ls-remote --tags https://github.com/fixture/cache.git refs/tags/lean-modules-*')
+                printf '%s\n' "$*" >> "$CHUNK_FIXTURE/module-tag-queries" ;;
               *--absolute-git-dir*|*--git-common-dir*) printf '%s/.git\n' "$PWD" ;;
               *"worktree list --porcelain -z") printf 'worktree %s\000HEAD 0123456789abcdef0123456789abcdef01234567\000branch refs/heads/dev\000\000' "$PWD" ;;
               *rev-parse*) printf '%s\n' '0123456789abcdef0123456789abcdef01234567' ;;
@@ -106,6 +108,7 @@ internal sealed class LeanCacheChunkFixture : IDisposable
     internal string? UnpackedReport => ReadInstalled("build/lean-inspector/modules/Trureturing.zip");
     internal string[] DownloadPatterns => ScriptHarnessScratch.ReadRecordedCalls(Path.Combine(temporary.Path, "download-patterns"));
     internal string[] DownloadTags => ScriptHarnessScratch.ReadRecordedCalls(Path.Combine(temporary.Path, "download-tags"));
+    internal string[] ModuleTagQueries => ScriptHarnessScratch.ReadRecordedCalls(Path.Combine(temporary.Path, "module-tag-queries"));
     internal string[][] GhCalls => ScriptHarnessScratch.ReadRecordedCalls(Path.Combine(temporary.Path, "gh-calls"))
         .Select(line => JsonSerializer.Deserialize<string[]>(line)!).ToArray();
     internal string[] BuildRuns => ScriptHarnessScratch.ReadRecordedCalls(Path.Combine(temporary.Path, "build-runs"));
@@ -305,10 +308,6 @@ internal sealed class LeanCacheChunkFixture : IDisposable
             print(json.dumps(dict(nodes=rows, pageInfo=dict(hasNextPage=False))))
             sys.exit(0)
         if args[0] == "api":
-            if "/git/matching-refs/tags/lean-modules-" in args[1]:
-                assert args[2:] == ["--paginate", "--slurp"]
-                print("[[]]")
-                sys.exit(0)
             if args[1].endswith("/git/ref/heads/lean-cache-published"):
                 print(json.dumps({"status": "404", "message": "Not Found"}))
                 sys.exit(1)
