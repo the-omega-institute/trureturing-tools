@@ -202,7 +202,7 @@ class GitHubHTTP:
             except (EOFError, ConnectionError, TimeoutError, ssl.SSLEOFError,
                     http.client.HTTPException, host.GitHubCommandError) as error:
                 if isinstance(error, host.GitHubCommandError) and not (
-                        error.stderr == 'GitHub connection interrupted' or re.match(r'HTTP (502|503|504):', error.stderr or '')):
+                        error.stderr == 'GitHub connection interrupted' or re.match(r'HTTP (500|502|503|504):', error.stderr or '')):
                     raise
                 delay = 2 ** attempt
                 if attempt == 4:

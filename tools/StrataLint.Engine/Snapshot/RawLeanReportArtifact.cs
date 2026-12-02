@@ -13,6 +13,7 @@ internal static partial class RawLeanReportArtifact
 {
     internal const string Schema = "stratalint-raw-lean-report-v4";
     internal const string ScopedSchema = "stratalint-scoped-lean-report-v2";
+    internal const string ScopedFactSchema = "stratalint-scoped-lean-report-facts-v1";
     internal static readonly AsyncLocal<Action?> Reading = new();
 
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
@@ -112,7 +113,10 @@ internal static partial class RawLeanReportArtifact
         var root = document.RootElement;
         RequireProperties(root, ["modules", "schema"], scope is null ? "raw Lean report" : "scoped Lean report");
         var expectedSchema = scope is null ? Schema : ScopedSchema;
-        if (RequiredString(root, "schema") != expectedSchema)
+        var schema = RequiredString(root, "schema");
+        var protectedRows = scope is not null && schema == ScopedFactSchema ? ReadProtectedRows() : null;
+        var verifiedPaths = new HashSet<string>(StringComparer.Ordinal);
+        if (schema != expectedSchema && protectedRows is null)
         {
             throw new FormatException($"Lean report schema must be {expectedSchema}.");
         }
@@ -128,7 +132,10 @@ internal static partial class RawLeanReportArtifact
                 materialPath,
                 () => reports.Values
                     .SelectMany(static report => report.Declarations)
-                    .Select(static declaration => declaration.StatementTypeAddress));
+                    .Select(static declaration => declaration.StatementTypeAddress),
+                protectedRows is null ? null : () => reports
+                    .Where(entry => !verifiedPaths.Contains(entry.Key) || scope!.Targets.Contains(RepoPath.CreateKnown(entry.Key)))
+                    .SelectMany(entry => entry.Value.Declarations).Select(decl => decl.StatementTypeAddress));
         string? previousModule = null;
         foreach (var moduleElement in RequiredArray(root, "modules").EnumerateArray())
         {
@@ -158,6 +165,15 @@ internal static partial class RawLeanReportArtifact
                 throw new FormatException($"Raw Lean report source hash does not match {sourcePath}.");
             }
 
+            if (protectedRows is not null && protectedRows.TryGetValue(module, out var digest))
+            {
+                // Origin.report_sha256 binds the canonical singleton including its final LF.
+                var singleton = "{\"modules\": [" + moduleElement.GetRawText()
+                    + "], \"schema\": \"" + Schema + "\"}\n";
+                if (!StringComparer.Ordinal.Equals(digest, Convert.ToHexStringLower(SHA256.HashData(StrictUtf8.GetBytes(singleton)))))
+                    throw new FormatException("Scoped report differs from protected module: " + module);
+                verifiedPaths.Add(sourcePath);
+            }
             var imports = ReadSortedStrings(RequiredArray(moduleElement, "imports"), "imports");
             if (scope is not null) ValidateScopedImports(source.File, imports);
             var declarations = ReadDeclarations(
@@ -191,11 +207,25 @@ internal static partial class RawLeanReportArtifact
         if (validateMaterials)
         {
             if (scope is null) materialArchive!.ValidateAll();
-            else materialArchive!.ValidateScopedStatementIdentities(reports);
+            else materialArchive!.ValidateScopedStatementIdentities(reports.Where(row => !verifiedPaths.Contains(row.Key)));
         }
         return scope is null
             ? LeanAxiomReport.Create(reports)
             : LeanAxiomReport.CreateScoped(reports);
+    }
+
+    private static Dictionary<string, string>? ReadProtectedRows()
+    {
+        var path = Environment.GetEnvironmentVariable("STRATALINT_REPORT_FACT_SELECTION");
+        if (string.IsNullOrEmpty(path)) return null;
+        using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+        var root = document.RootElement;
+        if (root.GetProperty("schema").GetString() != "lean-report-fact-selection-v1")
+            throw new FormatException("Invalid protected report selection.");
+        return root.GetProperty("rows").EnumerateObject().ToDictionary(
+            property => property.Name,
+            property => property.Value.GetString() ?? throw new FormatException("Missing protected report digest."),
+            StringComparer.Ordinal);
     }
 
     private static void ValidateScopedImports(RepositoryFile source, ImmutableArray<string> imports)
@@ -435,7 +465,7 @@ internal static partial class RawLeanReportArtifact
         private readonly Lazy<bool> addressesValidated;
         private readonly ConcurrentDictionary<string, Lazy<string>> material = new(StringComparer.Ordinal);
 
-        private StatementMaterialArchive(string path, Func<IEnumerable<string>> expectedAddresses)
+        private StatementMaterialArchive(string path, Func<IEnumerable<string>> expectedAddresses, Func<IEnumerable<string>>? requiredAddresses = null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(path);
             ArgumentNullException.ThrowIfNull(expectedAddresses);
@@ -446,7 +476,7 @@ internal static partial class RawLeanReportArtifact
             addressesValidated = new Lazy<bool>(
                 () =>
                 {
-                    ValidateAddresses(expectedAddresses(), contents.Value);
+                    ValidateAddresses(expectedAddresses(), requiredAddresses?.Invoke(), contents.Value);
                     return true;
                 },
                 LazyThreadSafetyMode.ExecutionAndPublication);
@@ -462,8 +492,8 @@ internal static partial class RawLeanReportArtifact
 
         internal static StatementMaterialArchive Open(
             string path,
-            Func<IEnumerable<string>> expectedAddresses) =>
-            new(path, expectedAddresses);
+            Func<IEnumerable<string>> expectedAddresses, Func<IEnumerable<string>>? requiredAddresses = null) =>
+            new(path, expectedAddresses, requiredAddresses);
 
         private static ArchiveContents Load(string path)
         {
@@ -520,13 +550,13 @@ internal static partial class RawLeanReportArtifact
         internal static string EntryName(string address) => EntryPrefix + address[7..];
 
         private static void ValidateAddresses(
-            IEnumerable<string> addresses,
+            IEnumerable<string> addresses, IEnumerable<string>? required,
             ArchiveContents archive)
         {
             var expected = addresses
                 .Select(EntryName)
                 .ToImmutableHashSet(StringComparer.Ordinal);
-            var missing = expected
+            var missing = (required?.Select(EntryName) ?? expected)
                 .Except(archive.Entries.Keys, StringComparer.Ordinal)
                 .Order(StringComparer.Ordinal)
                 .FirstOrDefault();
