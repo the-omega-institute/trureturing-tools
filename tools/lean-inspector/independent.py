@@ -162,9 +162,10 @@ def extract(root, workspace, modules, scope, scratch, environment):
                 proc.stdin.close()
 
 
-def produce_modules(root, scope, utilities, workspace, snapshot, *, environment):
+def produce_modules(root, scope, utilities, workspace, snapshot, *, environment, wanted=None):
     root = Path(root)
-    modules = module_inputs(root, scope, utilities)
+    own_scope = scope if wanted is None else dict(scope, modules=[r for r in scope['modules'] if r['module'] in wanted])
+    modules = module_inputs(root, own_scope, utilities)
     base = native.state(root)
     fmt = base / 'report-format'
     native.write_if_changed(fmt, (public.selection.REPORT_FORMAT + '\n').encode('ascii'))
