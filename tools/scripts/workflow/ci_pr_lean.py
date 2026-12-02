@@ -50,6 +50,16 @@ def report_batches(scope, limit=60_000):
         yield sorted(targets), documents
 
 
+def scoped_report_batches(scope):
+    if not scope["targets"]:
+        return []
+    command = ["mise", "-C", "Meta/scoped-report-batches", "exec", "http:trureturing-scoped-report",
+               "--", "trureturing-scoped-report", "--report-batches"]
+    output = subprocess.check_output(command, input=json.dumps(scope), text=True,
+                                     env=dict(os.environ, MISE_ACTIVATE_AGGRESSIVE="1"))
+    return json.loads(output)
+
+
 def plan_scope(manifest, base=None):
     planned = subprocess.run([*SCRIBE, "lean-inputs", "--affected", "--paths-from", str(manifest),
                               *(["--base", base] if base else [])],
@@ -123,7 +133,7 @@ def check(manifest, protected_base=None, scope_file=None, base=None):
             subprocess.run(["bash", "tools/scripts/worktree/lean-cache-run.sh", "lake", "test", "--", *internal],
                            env=environment, check=True)
         reports = []
-        for index, (targets, selected_paths) in enumerate(report_batches(scope)):
+        for index, (targets, selected_paths) in enumerate(scoped_report_batches(scope)):
             batch = directory / str(index)
             batch.mkdir()
             report = batch / "scoped-lean-report.json"
