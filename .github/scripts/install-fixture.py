@@ -27,7 +27,9 @@ for owner, added in (
     declaration, = (line for line in lines if f'pattern = "{owner}"' in line)
     required = declaration.replace(f'pattern = "{owner}"', f'pattern = "{added}"')
     if required not in lines:
-        lines.insert(lines.index(declaration), required)
+        index = next(i for i, line in enumerate(lines)
+                     if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
+        lines.insert(index, required)
 filemap.write_text("".join(lines))
 subprocess.run(["git", "add", "--", lock, filemap], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
