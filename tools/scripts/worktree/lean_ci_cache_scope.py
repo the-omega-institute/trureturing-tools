@@ -14,6 +14,7 @@ from lean_artifact_inventory import (
 TOOLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOLS / "lean-inspector"))
 from build_inputs import TOOLS as REPORT_PROGRAMS
+from publication import selection
 from scoped import runtime_targets
 
 COMPILED_SUITES = {
@@ -42,8 +43,8 @@ def inspector_program_root(config, target):
     return quoted[1:]
 
 
-def cache_modules(root, scope, scoped_modules, report_inputs):
-    suites = set(scope["cache_suites"])
+def cache_modules(root, scope, scoped_modules, report_inputs, *, select_reports):
+    suites = set(scope.get("cache_suites", ()))
     unknown = suites - COMPILED_SUITES.keys() - {"source-evidence"}
     if unknown:
         raise ValueError("unknown Lean cache suites: " + ", ".join(sorted(unknown)))
@@ -64,12 +65,16 @@ def cache_modules(root, scope, scoped_modules, report_inputs):
             report_roots.update((name, "Reg." + name))
     report_modules = set(report_inputs(report_roots))
     selected.update(report_modules)
+    report_members = set()
     if report_modules:
         graph = project_imports(root, modules)
         # The report reader selects utility inputs. Lean supplies imports from
         # every local package, including the inspector contracts they reference.
         dependencies = import_closure(graph, report_modules & modules.keys())
         targets.update(runtime_targets(dependencies))
+        if select_reports:
+            # Registered reports can be reached through ordinary Lean packages.
+            report_members = dependencies & selection.Selection(root).modules().keys()
 
     if scope["targets"] or source_evidence:
         targets.update(REPORT_PROGRAMS)
@@ -98,4 +103,4 @@ def cache_modules(root, scope, scoped_modules, report_inputs):
     missing = selected - modules.keys()
     if missing:
         raise ValueError("Lean cache roots missing from the workspace: " + ", ".join(sorted(missing)))
-    return sorted(selected)
+    return sorted(selected), {"roots": sorted(report_roots), "members": sorted(report_members)}
