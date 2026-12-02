@@ -19,15 +19,15 @@ jobs:
           mkdir -p "$SHARD_FIXTURE_INPUTS" "$RUNNER_TEMP/baseline" "$RUNNER_TEMP/candidate"
           cd "$SHARD_FIXTURE_INPUTS"
           origin=https://github.com/the-omega-institute/trureturing-tools/releases/download
-          curl -fsSL "$origin/v0.1.1-pr.132.255.g68a67d607842/trureturing-tools.tar.gz" -o baseline.tgz
-          curl -fsSL "$origin/v0.1.1-pr.143.260.g2b97f8e51059/trureturing-tools.tar.gz" -o candidate.tgz
+          curl -fsSL "$origin/v0.1.1-pr.142.259.g808634a5f23b/trureturing-tools.tar.gz" -o baseline.tgz
+          curl -fsSL "$origin/v0.1.1-pr.143.282.gb4ea8dd6c343/trureturing-tools.tar.gz" -o candidate.tgz
           url=https://github.com/the-omega-institute/trureturing/releases/download/lean-modules-ad653c9183be609d7bd58c80280216b288550a80
           curl -fsSLO "$url/index.json"
           curl -fsSLO "$url/compiler-shard-ee1c5f36da165dc827f769ec56e17a9d7f841a286f0b0c6976882d62c6c9dcfd.tar.gz"
           curl -fsSLO https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v0.1.16-alpha.6/chrono-host-release-linux-aarch64
           sha256sum --check <<'SUMS'
-          538bdbb84ad6ecce4702e60860071d9a83c4629c3513e254a937d245637b0c34  baseline.tgz
-          e09822275cce83f5cbc0473252e86e4d95bf0535a3f97bcee76131496586b0db  candidate.tgz
+          0e889f28a60cf7cab8ab065d2e6f56743dcb4d46d36de09baa1a260aa82b4e22  baseline.tgz
+          715597399968b25d7b33a77b0cf221e747ac9dd8e346fd133b0f95b9701939df  candidate.tgz
           da9b18f88848482c3782748c800a523284630a94c9c1efc8c203189b0856c555  index.json
           29a7ee4bb3758b370ec6d32c5125a878187c829b155304d5d06cc679f6672f62  compiler-shard-ee1c5f36da165dc827f769ec56e17a9d7f841a286f0b0c6976882d62c6c9dcfd.tar.gz
           2db8bbec611900f43f52e756d57a3681c6befcf515537366251aa56d92a12ca7  chrono-host-release-linux-aarch64
