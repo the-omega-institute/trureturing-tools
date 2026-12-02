@@ -69,22 +69,60 @@ def split_filename(group, fingerprint, assembly=None):
     return 'split-' + identity + '.json'
 
 
-def truth_link():
-    return f'[下载最新 Truth 与 DAG](https://github.com/{host.REPO}/releases/latest)'
+PAGE_TEXT = {
+    'compiler': 'Lean compilation cache',
+    'report': 'Lean module report',
+    'truth': 'Download the latest Truth snapshot and DAG',
+    'index': 'Download the full index (index.json)',
+    'source': 'View source ({sha})',
+    'summary': '**{targets:,}** modules across **{shards:,}** shards. '
+               'This release publishes **{current:,}** and reuses **{historical:,}** from earlier releases.',
+    'downloads': '### Downloads for this release',
+    'files': '| File | Modules | Compressed size |',
+    'more_files': 'See the [full index]({url}) for the remaining {count:,} shards.',
+    'sources': '### Sources of reused shards',
+    'reused': '| Release | Reused shards |',
+    'more_sources': 'See the [full index]({url}) for the remaining {count:,} source releases.',
+    'usage': 'To download a module, find `targets[module].shard` in the index. '
+             'Use `shards[shard].version` and `.asset` to locate its file.',
+}
+
+# Used only for an exact comparison when retrying a previously completed release.
+LEGACY_PAGE_TEXT = {
+    'compiler': 'Lean 编译缓存',
+    'report': 'Lean 模块报告',
+    'truth': '下载最新 Truth 与 DAG',
+    'index': '下载完整索引（index.json）',
+    'source': '查看源码（{sha}）',
+    'summary': '覆盖 **{targets:,}** 个模块，共 **{shards:,}** 个分片。'
+               '本版发布 **{current:,}** 个，复用历史分片 **{historical:,}** 个。',
+    'downloads': '### 本版下载',
+    'files': '| 文件 | 模块数 | 压缩大小 |',
+    'more_files': '其余 {count:,} 个本版分片可通过[完整索引]({url})定位。',
+    'sources': '### 历史分片来源',
+    'reused': '| Release | 复用分片数 |',
+    'more_sources': '其余 {count:,} 个来源见[完整索引]({url})。',
+    'usage': '按模块下载时，在索引中查 `targets[模块].shard`，再用 `shards[分片].version` 和 `.asset` 定位文件。',
+}
+
+
+def truth_link(text=PAGE_TEXT):
+    return f'[{text["truth"]}](https://github.com/{host.REPO}/releases/latest)'
 
 
 def initial_release_page(tag):
     source, report, part = TAG.fullmatch(tag).groups()
-    product = 'Lean 模块报告' if report else 'Lean 编译缓存'
+    product = PAGE_TEXT['report' if report else 'compiler']
     if part:
         root = tag.removesuffix('-part-' + part)
-        body = f'在[所属{product}](https://github.com/{host.REPO}/releases/tag/{root})的完整索引中查找模块和附件。'
-        return f'{product} · 分片 {part} · {source[:8]}', body + ' ' + truth_link()
-    purpose = '这份报告供工具按模块读取核验结果。' if report else '这份缓存供 CI 按模块恢复编译结果。'
-    return f'{product} · {source[:8]}', purpose + '索引验收后可用。 ' + truth_link()
+        body = f'Find modules and shard downloads in the [root release](https://github.com/{host.REPO}/releases/tag/{root}).'
+        return f'{product} · Part {part} · {source[:8]}', body + ' ' + truth_link()
+    purpose = ('Tools use this report to read verification results by module.' if report else
+               'CI uses this cache to restore compiled Lean modules.')
+    return f'{product} · {source[:8]}', purpose + ' Available after index verification. ' + truth_link()
 
 
-def release_page(index, checkout_version=None):
+def release_page(index, checkout_version=None, *, text=PAGE_TEXT):
     source = index['source']
     tag = index['version']
     repo = 'https://github.com/' + host.REPO
@@ -104,30 +142,30 @@ def release_page(index, checkout_version=None):
         if re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?', prefix):
             version = prefix
 
-    product = 'Lean 模块报告' if index.get('kind') == 'report' else 'Lean 编译缓存'
+    product = text['report' if index.get('kind') == 'report' else 'compiler']
     title = product + (f' · mathlib {version}' if version else '') + ' · ' + source[:8]
     index_url = f'{repo}/releases/download/{tag}/{INDEX}'
-    lines = [f'{truth_link()} · [下载完整索引（index.json）]({index_url}) · [查看源码（{source[:8]}）]({repo}/tree/{source})', '',
-             f'覆盖 **{len(index["targets"]):,}** 个模块，共 **{len(shards):,}** 个分片。'
-             f'本版发布 **{len(current):,}** 个，复用历史分片 **{sum(historical.values()):,}** 个。']
+    source_link = f'[{text["source"].format(sha=source[:8])}]({repo}/tree/{source})'
+    lines = [f'{truth_link(text)} · [{text["index"]}]({index_url}) · {source_link}', '',
+             text['summary'].format(targets=len(index['targets']), shards=len(shards), current=len(current),
+                                    historical=sum(historical.values()))]
     if current:
-        lines.extend(['', '### 本版下载', '', '| 文件 | 模块数 | 压缩大小 |', '| --- | ---: | ---: |'])
+        lines.extend(['', text['downloads'], '', text['files'], '| --- | ---: | ---: |'])
         for row in current[:32]:
             asset = row['asset']
             url = f'{repo}/releases/download/{row["version"]}/{quote(asset)}'
             lines.append(f'| [{asset}]({url}) | {len(row["members"]):,} | {row["bytes"] / 1024**2:,.2f} MiB |')
         if len(current) > 32:
-            lines.extend(['', f'其余 {len(current) - 32:,} 个本版分片可通过[完整索引]({index_url})定位。'])
+            lines.extend(['', text['more_files'].format(count=len(current) - 32, url=index_url)])
     if historical:
-        lines.extend(['', '### 历史分片来源', '', '| Release | 复用分片数 |', '| --- | ---: |'])
+        lines.extend(['', text['sources'], '', text['reused'], '| --- | ---: |'])
         for owner, count in historical.most_common(16):
             parts = TAG.fullmatch(owner)
             label = parts[1][:8] + (f' / part {parts[3]}' if parts[3] else '')
             lines.append(f'| [{label}]({repo}/releases/tag/{owner}) | {count:,} |')
         if len(historical) > 16:
-            lines.extend(['', f'其余 {len(historical) - 16:,} 个来源见[完整索引]({index_url})。'])
-    lines.extend(['', '按模块下载时，在索引中查 `targets[模块].shard`，'
-                  '再用 `shards[分片].version` 和 `.asset` 定位文件。'])
+            lines.extend(['', text['more_sources'].format(count=len(historical) - 16, url=index_url)])
+    lines.extend(['', text['usage']])
     return title, '\n'.join(lines)
 
 
@@ -395,10 +433,14 @@ class Remote:
             revision, checkout_version = publication_mathlib(self.root)
             if revision == index['mathlib']:
                 version = checkout_version
+        stored = self.release_pages[tag]
+        if stored[0] and stored[0].startswith(('Lean 编译缓存 · ', 'Lean 模块报告 · ')):
+            legacy_title, legacy_body = release_page(index, version, text=LEGACY_PAGE_TEXT)
+            without_navigation = legacy_body.removeprefix(truth_link(LEGACY_PAGE_TEXT) + ' · ')
+            if stored in ((legacy_title, legacy_body), (legacy_title, without_navigation)):
+                return
         title, body = release_page(index, version)
-        # A retry of a completed page can encounter the earlier navigation format.
-        legacy_body = body.removeprefix(truth_link() + ' · ')
-        if self.release_pages[tag] not in ((title, body), (title, legacy_body)):
+        if stored != (title, body):
             updated = self.api(f'releases/{release}', 'PATCH', name=title, body=body)
             if (updated['name'], updated['body']) != (title, body):
                 raise ValueError('module Release page update failed: ' + tag)
