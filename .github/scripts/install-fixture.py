@@ -17,7 +17,21 @@ with archive.open("rb") as stream:
 pin = {"version": f"v0.0.0-ci.g{source}", "sha256": digest}
 lock = fixture / "Meta/tools-release.json"
 lock.write_text(json.dumps(pin, indent=2) + "\n")
-subprocess.run(["git", "add", "--", lock], cwd=fixture, check=True)
+# Register the paired release's new source paths with the pinned consumer's
+# Inspector program and test policies before running FILEMAP conformance.
+filemap = fixture / "Meta/FILEMAP.toml"
+lines = filemap.read_text().splitlines(keepends=True)
+for owner, added in (
+        ("tools/lean-inspector/scoped.py", "tools/lean-inspector/cached_roots.py"),
+        ("tools/lean-inspector/tests/test_streaming.py", "tools/lean-inspector/tests/test_cached_roots.py")):
+    declaration, = (line for line in lines if f'pattern = "{owner}"' in line)
+    required = declaration.replace(f'pattern = "{owner}"', f'pattern = "{added}"')
+    if required not in lines:
+        index = next(i for i, line in enumerate(lines)
+                     if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
+        lines.insert(index, required)
+filemap.write_text("".join(lines))
+subprocess.run(["git", "add", "--", lock, filemap], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
                 "commit", "--allow-empty", "-qm", "Test the candidate release"], cwd=fixture, check=True)
 subprocess.run([sys.executable, "-I", "-B", ".github/scripts/install-tools.py", "--archive",
