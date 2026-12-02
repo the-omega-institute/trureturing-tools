@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import quote, urlencode
 
 from lean_cache import publication_mathlib
@@ -337,13 +338,28 @@ class Remote:
         return self.http.api(path, method=method, payload=json_body(fields) if fields else None,
                              headers={'Content-Type': 'application/json'} if fields else None)
 
+    def catalog_release(self, tag):
+        path = 'releases/tags/' + tag
+        for attempt in range(4):
+            try:
+                return self.api(path)
+            except host.GitHubCommandError as error:
+                transient = re.match(r'HTTP (500|502|503|504):', error.stderr or '')
+                if self.kind != 'compiler' or not transient or attempt == 3:
+                    raise
+                delay = 2 ** attempt
+                if host.remaining(self.deadline) <= delay:
+                    raise
+                print(f'Retrying GET {path} in {delay}s after HTTP {transient[1]}.', file=sys.stderr, flush=True)
+                time.sleep(delay)
+
     def catalog(self, tag, *, refresh=False, create=False, published_only=False, writing=False):
         if not self.accepts_tag(tag):
             raise ValueError('invalid module cache release tag')
         if tag in self.inventory and not refresh and (self.inventory[tag] or not create):
             return self.inventory[tag]
         try:
-            release = self.api('releases/tags/' + tag)
+            release = self.catalog_release(tag)
         except host.GitHubCommandError as error:
             if not missing(error):
                 raise
@@ -353,8 +369,16 @@ class Remote:
             try:
                 release = self.api('releases', 'POST', tag_name=tag, name=tag, prerelease=False,
                                    target_commitish=TAG.fullmatch(tag)[1], make_latest='false')
-            except host.GitHubCommandError:
-                release = self.api('releases/tags/' + tag)
+            except host.GitHubCommandError as create_error:
+                # A concurrent publisher can win the create. If the tag still
+                # does not exist, preserve GitHub's reason for rejecting it.
+                try:
+                    release = self.catalog_release(tag)
+                except host.GitHubCommandError as read_error:
+                    if missing(read_error):
+                        create_error.add_note(f'No release for {tag} after the failed create request.')
+                        raise create_error from read_error
+                    raise
         if release['tag_name'] != tag:
             raise ValueError('unexpected module Release: ' + tag)
         regular = not release['draft'] and not release.get('prerelease')
