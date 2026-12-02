@@ -359,6 +359,32 @@ class Generations(unittest.TestCase):
                 generation.restore(remote, index, self.plan, ['B'], self.directory / 'corrupt')
             self.assertFalse((self.directory / 'corrupt/lib/lean/A.olean').exists())
 
+    def test_checkpoint_fingerprint_after_public_header_get_returns_500(self):
+        import urllib.error
+        from lean_module_remote import Remote
+
+        remote = Remote(self.directory, kind='report')
+        asset = {'id': 42, 'size': 1024, 'name': 'shard.tar.gz-report'}
+        fingerprint = sha(b'report inputs')
+        header = b'\x1f\x8b\x08\x08' + bytes(6) + fingerprint.encode('ascii') + b'\0'
+        tag = 'lean-modules-' + 'a' * 40 + '-report'
+        for wanted in (fingerprint, sha(b'other inputs')):
+            with self.subTest(wanted=wanted):
+                response = io.BytesIO(header)
+                response.status, response.headers = 206, {'Content-Range': 'bytes 0-74/1024'}
+                error = urllib.error.HTTPError('url', 500, 'Internal Server Error', {}, io.BytesIO())
+                with (patch.object(remote.http.opener, 'open', side_effect=[error, response]) as get,
+                      patch('lean_generation_objects.time.sleep') as sleep):
+                    self.assertEqual(remote.matches_checkpoint(tag, asset, wanted), wanted == fingerprint)
+                sleep.assert_called_once_with(1)
+                self.assertEqual(get.call_count, 2)
+                for call in get.call_args_list:
+                    request = call.args[0]
+                    self.assertEqual(request.full_url, f'https://github.com/{generation.host.REPO}/releases/download/{tag}/{asset["name"]}')
+                    self.assertEqual(request.get_method(), 'GET')
+                    self.assertEqual(request.get_header('Range'), 'bytes=0-74')
+                    self.assertIsNone(request.get_header('Authorization'))
+
     def test_asset_retries_only_transport_failures_and_validates_each_suffix(self):
         from unittest.mock import Mock
         import lean_generation_objects as http
