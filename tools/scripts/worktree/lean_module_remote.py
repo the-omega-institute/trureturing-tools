@@ -69,6 +69,21 @@ def split_filename(group, fingerprint, assembly=None):
     return 'split-' + identity + '.json'
 
 
+def truth_link():
+    return f'[下载最新 Truth 与 DAG](https://github.com/{host.REPO}/releases/latest)'
+
+
+def initial_release_page(tag):
+    source, report, part = TAG.fullmatch(tag).groups()
+    product = 'Lean 模块报告' if report else 'Lean 编译缓存'
+    if part:
+        root = tag.removesuffix('-part-' + part)
+        body = f'在[所属{product}](https://github.com/{host.REPO}/releases/tag/{root})的完整索引中查找模块和附件。'
+        return f'{product} · 分片 {part} · {source[:8]}', body + ' ' + truth_link()
+    purpose = '这份报告供工具按模块读取核验结果。' if report else '这份缓存供 CI 按模块恢复编译结果。'
+    return f'{product} · {source[:8]}', purpose + '索引验收后可用。 ' + truth_link()
+
+
 def release_page(index, checkout_version=None):
     source = index['source']
     tag = index['version']
@@ -92,7 +107,7 @@ def release_page(index, checkout_version=None):
     product = 'Lean 模块报告' if index.get('kind') == 'report' else 'Lean 编译缓存'
     title = product + (f' · mathlib {version}' if version else '') + ' · ' + source[:8]
     index_url = f'{repo}/releases/download/{tag}/{INDEX}'
-    lines = [f'[下载完整索引（index.json）]({index_url}) · [查看源码（{source[:8]}）]({repo}/tree/{source})', '',
+    lines = [f'{truth_link()} · [下载完整索引（index.json）]({index_url}) · [查看源码（{source[:8]}）]({repo}/tree/{source})', '',
              f'覆盖 **{len(index["targets"]):,}** 个模块，共 **{len(shards):,}** 个分片。'
              f'本版发布 **{len(current):,}** 个，复用历史分片 **{sum(historical.values()):,}** 个。']
     if current:
@@ -351,7 +366,8 @@ class Remote:
                 self.inventory[tag] = None
                 return None
             try:
-                release = self.api('releases', 'POST', tag_name=tag, name=tag, prerelease=False,
+                title, body = initial_release_page(tag)
+                release = self.api('releases', 'POST', tag_name=tag, name=title, body=body, prerelease=False,
                                    target_commitish=TAG.fullmatch(tag)[1], make_latest='false')
             except host.GitHubCommandError:
                 release = self.api('releases/tags/' + tag)
@@ -380,7 +396,9 @@ class Remote:
             if revision == index['mathlib']:
                 version = checkout_version
         title, body = release_page(index, version)
-        if self.release_pages[tag] != (title, body):
+        # A retry of a completed page can encounter the earlier navigation format.
+        legacy_body = body.removeprefix(truth_link() + ' · ')
+        if self.release_pages[tag] not in ((title, body), (title, legacy_body)):
             updated = self.api(f'releases/{release}', 'PATCH', name=title, body=body)
             if (updated['name'], updated['body']) != (title, body):
                 raise ValueError('module Release page update failed: ' + tag)

@@ -1251,6 +1251,47 @@ class VersionedShards(unittest.TestCase):
             self.remote.publish({**fresh, 'shards': {'Small': row}})
         self.assertIsNone(self.service.ref)
 
+    def test_release_page_requests_for_both_products(self):
+        source = 'a' * 40
+        for kind, product in [('compiler', 'Lean 编译缓存'), ('report', 'Lean 模块报告')]:
+            with self.subTest(kind=kind):
+                remote = transport.Remote(self.root, kind=kind)
+                remote.http = Service()
+                tag = remote.version(source)
+                part = tag + '-part-2'
+                repo = 'https://github.com/' + transport.host.REPO
+                latest = repo + '/releases/latest'
+                index = dict(kind=kind, version=tag, source=source, targets={}, shards={})
+                with patch.object(remote.http, 'api', wraps=remote.http.api) as api:
+                    for version, expected_title in [(tag, f'{product} · aaaaaaaa'),
+                                                    (part, f'{product} · 分片 2 · aaaaaaaa')]:
+                        remote.catalog(version, create=True)
+                        page = remote.http.releases[version]
+                        self.assertEqual(page['name'], expected_title)
+                        self.assertEqual(page['body'].count(latest), 1)
+                    self.assertIn('索引验收后可用', remote.http.releases[tag]['body'])
+                    self.assertIn(f'{repo}/releases/tag/{tag})', remote.http.releases[part]['body'])
+                    remote.present(index)
+                    remote.present(index)
+                    self.assertEqual(remote.http.releases[tag]['body'].splitlines()[0].count(latest), 1)
+
+                requests = []
+                for call in api.call_args_list:
+                    payload = json.loads(call.kwargs['payload'] or '{}')
+                    fields = {k: v for k, v in payload.items() if k not in ('name', 'body')}
+                    requests.append((call.args[0], call.kwargs['method'], fields))
+                common = dict(prerelease=False, target_commitish=source, make_latest='false')
+                self.assertEqual(requests, [
+                    ('releases/tags/' + tag, 'GET', {}), ('releases', 'POST', dict(common, tag_name=tag)),
+                    ('releases/tags/' + part, 'GET', {}), ('releases', 'POST', dict(common, tag_name=part)),
+                    ('releases/1', 'PATCH', {}),
+                ])
+                page = remote.http.releases[tag]
+                page['body'] = page['body'].split(' · ', 1)[1]
+                remote.catalog(tag, refresh=True)
+                remote.present(index)
+                self.assertEqual(remote.http.page_updates, [page['id']])
+
     def test_release_page_links_to_local_overflow_and_inherited_shards(self):
         source = 'a'*40
         tag = transport.PREFIX + source
