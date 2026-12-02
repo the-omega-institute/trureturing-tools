@@ -51,9 +51,15 @@ def report_batches(scope, limit=60_000):
 
 
 def plan_scope(manifest, base=None):
-    planned = subprocess.run([*SCRIBE, "lean-inputs", "--affected", "--paths-from", str(manifest),
-                              *(["--base", base] if base else [])],
-                             stdout=subprocess.PIPE, text=True, check=True)
+    command = [
+        "mise", "-C", "Meta/scribe-content", "exec", "http:trureturing-scribe-content",
+        "--", "/usr/bin/env", "-C", str(Path.cwd()), "trureturing-scribe",
+        "lean-inputs", "--affected", "--paths-from", str(manifest),
+    ]
+    if base:
+        command.extend(["--base", base])
+    planned = subprocess.run(command, stdout=subprocess.PIPE, text=True, check=True,
+                             env=dict(os.environ, MISE_ACTIVATE_AGGRESSIVE="1"))
     return json.loads(planned.stdout)
 
 
