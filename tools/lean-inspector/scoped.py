@@ -22,11 +22,13 @@ import tempfile
 import zipfile
 
 import build_work
+import cached_roots
 import materials
 import native
 import publication as public
 
 SCHEMA = 'stratalint-scoped-lean-report-v2'
+FACT_SCHEMA = 'stratalint-scoped-lean-report-facts-v1'
 PROVENANCE_SCHEMA = 'stratalint-scoped-lean-report-provenance-v1'
 ATTESTATION_SCHEMA = 'stratalint-scoped-lean-report-input-attestation-v1'
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*")
@@ -140,13 +142,14 @@ def input_sha(inputs):
     return hashlib.sha256(materials.canonical_json(inputs)).hexdigest()
 
 
-def write_sidecars(report, inputs, origins):
+def write_sidecars(report, inputs, origins, *, protected_facts=False):
     sha = public.digest(report)
     public.member(report, '.sha256').write_text(f'{sha}  {Path(report).name}\n', encoding='ascii')
     public.member(report, '.input.attestation').write_text(
         f'schema={ATTESTATION_SCHEMA}\ninput_sha256={input_sha(inputs)}\nreport_sha256={sha}\n', encoding='ascii')
     public.member(report, '.provenance.json').write_bytes(materials.canonical_json(dict(
-        schema=PROVENANCE_SCHEMA, inputs=inputs, report_sha256=sha, module_origins=origins)))
+        schema=PROVENANCE_SCHEMA, inputs=inputs, report_sha256=sha, module_origins=origins,
+        **({'protected_facts': True} if protected_facts else {}))))
 
 
 def validate_bundle(report, repository, scope, *, utilities=(), expected=None):
@@ -157,7 +160,9 @@ def validate_bundle(report, repository, scope, *, utilities=(), expected=None):
     if public.member(report, '.sha256').read_text(encoding='ascii') != f'{sha}  {report.name}\n':
         raise ValueError('scoped report SHA mismatch')
     provenance = public.read_json(public.member(report, '.provenance.json').read_bytes())
-    materials.require_keys(provenance, {'schema', 'inputs', 'report_sha256', 'module_origins'}, 'scoped provenance')
+    protected_facts = isinstance(provenance, dict) and provenance.get('protected_facts') is True
+    fields = {'schema', 'inputs', 'report_sha256', 'module_origins'}
+    materials.require_keys(provenance, fields | ({'protected_facts'} if protected_facts else set()), 'scoped provenance')
     current = capture(repository, scope, utilities)
     if (provenance['schema'] != PROVENANCE_SCHEMA or provenance['report_sha256'] != sha
             or provenance['inputs'] != current or expected is not None and expected != current):
@@ -171,7 +176,9 @@ def validate_bundle(report, repository, scope, *, utilities=(), expected=None):
     obligations = {entry['modulePath']: entry for entry in current['utilities']}
     seen = set()
     template_inputs = public.selection.Selection(repository)
-    for row in public.validated_rows(report, public.member(report, '.materials.zip'), schema=SCHEMA):
+    for row in public.validated_rows(report, public.member(report, '.materials.zip'),
+            schema=FACT_SCHEMA if protected_facts else SCHEMA,
+            trusted=cached_roots.selected_rows() if protected_facts else None, required=scope['roots']):
         name = row['module']
         source = wanted.get(name)
         if (source is None or row['source_path'] != source['source_path']
@@ -342,6 +349,19 @@ def produce(entry, output, scope, utilities):
     entry.environment.update(STRATALINT_INSPECTOR_MODULE_WORK=str(entry.logs / 'module-work.jsonl'),
         STRATALINT_INSPECTOR_ACTIVITY=str(entry.logs / 'native-work.jsonl'),
         STRATALINT_INSPECTOR_PHASES=str(entry.logs / 'native-phases.jsonl'))
+    keys = cached_roots.selected() if entry.workspace is not None else {}
+    facts = {}
+    explicit = set(scope['roots'])
+    if keys:
+        utility_inputs = public.read_json((entry.logs / 'utility-scope.stdout.log').read_bytes())
+        paths = {r['source_path']: r['module'] for r in scope['modules']}
+        for row in utility_inputs:
+            if paths.get(row['modulePath']) in scope['roots']:
+                explicit.update(row['inputModules'])
+        facts, hits = cached_roots.frontier(entry.root / '.lake/build', explicit, scope, utility_inputs, keys)
+        print(f'Protected Report facts: {len(hits)} selected hits cover {len(facts)} modules.', flush=True)
+    all_names = {r['module'] for r in scope['modules']}
+    missing = all_names - facts.keys()
     if entry.workspace is not None:
         from independent import produce_modules
         from report_trace import file_stamp
@@ -350,8 +370,11 @@ def produce(entry, output, scope, utilities):
             path = entry.workspace.olean_for(row['module'])
             artifacts_before[row['module']] = path, file_stamp(path)
         def read_modules():
+            if not missing:
+                return []
+            options = {'wanted': missing} if facts else {}
             return produce_modules(entry.root, scope, utilities, entry.workspace, entry.temporary / 'archives',
-                                   environment=entry.environment)
+                                   environment=entry.environment, **options)
         artifacts = []
         entry.phase('report', lambda: artifacts.extend(read_modules()))
     else:
@@ -362,11 +385,36 @@ def produce(entry, output, scope, utilities):
         raise ValueError('scoped inputs changed during report production')
     aggregate = entry.temporary / 'scoped-report.zip'
     phase_log = entry.environment['STRATALINT_INSPECTOR_PHASES']
-    with build_work.scoped_phase(phase_log, 'scoped-aggregation'):
-        native.aggregate(entry.root, aggregate, *artifacts, config=dict(
+    if facts:
+        build = entry.root / '.lake/build'
+        fresh = {Path(path).stem: Path(path) for path in artifacts}
+        for name, path in fresh.items():
+            facts[name] = cached_roots.own_fact(path, name)
+        required = cached_roots.named_materials(facts, explicit | missing)
+        paths = {name: fresh.get(name) or cached_roots.module_zip(build, name, facts[name]['origin']['report_sha256'])
+                 for name in required}
+        absent = {name for name, path in paths.items() if not path}
+        if absent:
+            named = produce_modules(entry.root, scope, utilities, entry.workspace,
+                entry.temporary / 'named-archives', environment=entry.environment, wanted=absent)
+            paths.update({Path(path).stem: Path(path) for path in named})
+        report = entry.temporary / public.RAW
+        with build_work.scoped_phase(phase_log, 'scoped-aggregation'):
+            with report.open('wb') as stream:
+                stream.write(b'{"modules": [')
+                for index, name in enumerate(sorted(facts)):
+                    if index:
+                        stream.write(b', ')
+                    stream.write(materials.canonical_json(cached_roots.expand(facts[name]))[:-1])
+                stream.write(b'], "schema": ' + materials.canonical_json(FACT_SCHEMA)[:-1] + b'}\n')
+            cached_roots.write_materials(public.member(report, '.materials.zip'), paths, facts, required)
+            write_sidecars(report, before, {n: f['origin'] for n, f in facts.items()}, protected_facts=True)
+    else:
+        with build_work.scoped_phase(phase_log, 'scoped-aggregation'):
+            native.aggregate(entry.root, aggregate, *artifacts, config=dict(
             modules=[row['module'] for row in scope['modules']], coordinates=before),
             schema=SCHEMA, write_sidecars=write_sidecars)
-    report = public.unpack(aggregate, entry.temporary)
+        report = public.unpack(aggregate, entry.temporary)
     def validator(staged):
         validate_bundle(staged, entry.root, scope, utilities=utilities, expected=before)
         if entry.workspace is not None:
