@@ -450,7 +450,10 @@ class ScopedReportTests(unittest.TestCase):
                     [], 0, stdout=json.dumps(selected))) as scribe:
                 plan.write_text(json.dumps(lean.plan_scope(changed, base)))
                 self.assertEqual(scribe.call_args.args[0],
-                    [*lean.SCRIBE, "lean-inputs", "--affected", "--paths-from", str(changed), "--base", base])
+                    ["mise", "-C", "Meta/scribe-content", "exec", "http:trureturing-scribe-content",
+                     "--", "/usr/bin/env", "-C", str(Path.cwd()), "trureturing-scribe",
+                     "lean-inputs", "--affected", "--paths-from", str(changed), "--base", base])
+                self.assertEqual(scribe.call_args.kwargs["env"]["MISE_ACTIVATE_AGGRESSIVE"], "1")
             command = [sys.executable, lean.__file__, str(changed), "--read-plan", str(plan), "--cache-targets"]
             result = subprocess.run(command, capture_output=True, text=True, check=True)
             self.assertEqual(result.stdout.split(), ["D5.Owner", "Inspector.Feature"])
