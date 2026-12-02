@@ -82,18 +82,15 @@ def cache_targets(scope, report_selection=None):
     modules = scope_modules(scope)
     selected = {"roots": [], "members": []}
 
-    def report_inputs(roots):
-        members = sorted(set(report_cache_inputs(roots)))
-        selected.update(roots=sorted(roots), members=members)
-        return members
-
-    if "cache_suites" in scope and (modules or scope["cache_suites"]):
+    select_compilers = "cache_suites" in scope and (modules or scope["cache_suites"])
+    if select_compilers or report_selection is not None and scope["targets"]:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worktree"))
         from lean_ci_cache_scope import cache_modules
 
-        modules = cache_modules(Path.cwd(), scope, modules, report_inputs)
-    elif report_selection is not None and scope["targets"]:
-        report_inputs(set(scope["targets"]))
+        compiled, selected = cache_modules(Path.cwd(), scope, modules, report_cache_inputs,
+                                           select_reports=report_selection is not None)
+        if select_compilers:
+            modules = compiled
     if report_selection is not None:
         report_selection.write_text(json.dumps(selected) + "\n")
     return modules

@@ -43,19 +43,24 @@ class CheckTests(unittest.TestCase):
             import lean_ci_cache_scope
 
         scope = dict(targets=["D5.Root"], programs=["Audit"], cache_suites=[])
-        def select_compilers(root, plan, entries, report_inputs):
-            self.assertEqual(set(entries), {"D5.Root", "Audit"})
-            members = report_inputs(set(plan["targets"]))
-            return sorted(set(entries) | set(members) | {"D5.CompilerOnly"})
+        from lean_artifact_inventory import Module
+        graph = {"D5.Root": {"Interface.Contract"}, "Interface.Contract": {"D5.Parent"},
+                 "D5.Parent": set(), "D5.Utility": set(), "Audit": {"D5.ProgramInput"}, "D5.ProgramInput": set()}
+        modules = {name: Module("test", Path(name), Path(".")) for name in graph}
+        registered = {"D5.Root", "D5.Parent", "D5.Utility", "D5.ProgramInput"}
 
         with tempfile.TemporaryDirectory() as directory:
             selected = Path(directory) / "reports.json"
-            with (patch.object(lean_ci_cache_scope, "cache_modules", side_effect=select_compilers),
-                  patch.object(ci_pr_lean, "report_cache_inputs",
-                               return_value=["D5.Utility", "D5.Root", "D5.Parent"]) as discover):
+            with (patch.object(lean_ci_cache_scope, "workspace_modules", return_value=modules),
+                  patch.object(lean_ci_cache_scope, "project_imports", return_value=graph) as parse,
+                  patch.object(lean_ci_cache_scope.selection, "Selection") as registry,
+                  patch.object(lean_ci_cache_scope, "REPORT_PROGRAMS", ()),
+                  patch.object(ci_pr_lean, "report_cache_inputs", return_value=["D5.Utility", "D5.Root"]) as discover):
+                registry.return_value.modules.return_value = dict.fromkeys(registered)
                 compiled = ci_pr_lean.cache_targets(scope, selected)
-            self.assertIn("D5.CompilerOnly", compiled)
+            self.assertEqual(compiled, ["Audit", "D5.Root", "D5.Utility"])
             discover.assert_called_once_with({"D5.Root"})
+            parse.assert_called_once()
             self.assertEqual(json.loads(selected.read_text()), {
                 "roots": ["D5.Root"], "members": ["D5.Parent", "D5.Root", "D5.Utility"]})
 
