@@ -97,6 +97,12 @@ def report_paths(name):
     return tuple(directory / (name + suffix) for suffix in ('.zip', '.zip.hash', '.zip.trace'))
 
 
+def report_fact_path(name):
+    if not NAME.fullmatch(name):
+        raise ValueError('invalid Report facts module: ' + name)
+    return Path('lean-inspector/report-facts') / (name + '.json.gz')
+
+
 def read_trace(path):
     return json.loads(path.read_bytes(), object_pairs_hook=report_selection.unique_object)
 
@@ -301,7 +307,7 @@ def checked_shard_files(root, selected, kind, verify_compilers):
 
 
 def pack_shard(root, modules, members, output, fingerprint, *, kind='combined', verify_compilers=False,
-               assembly=None):
+               assembly=None, report_facts=()):
     if kind not in ('combined', 'compiler', 'report'):
         raise ValueError('unknown module shard kind: ' + str(kind))
     if not valid_digest(fingerprint):
@@ -314,11 +320,23 @@ def pack_shard(root, modules, members, output, fingerprint, *, kind='combined', 
         selected = {name: replace(module, report=False) for name, module in selected.items()}
     if kind == 'report' and not all(module.report for module in selected.values()):
         raise ValueError('report-only archive includes a module without a report')
+    facts = set(report_facts)
+    if facts and (kind != 'report' or not facts <= selected.keys()):
+        raise ValueError('Report facts must belong to this Report unit')
     grouped, verified_files = checked_shard_files(root, selected, kind, verify_compilers)
+    for name in sorted(facts):
+        relative = report_fact_path(name)
+        path = build / relative
+        if path.is_symlink() or has_unsafe_parent(build, relative) or not path.is_file():
+            raise ValueError('missing or unsafe Report facts for ' + name)
+        grouped[name].add(relative)
+        verified_files[relative.as_posix()] = file_identity(path.stat())
     index = {n: {'build': selected[n].build.as_posix(), 'paths': sorted(map(str, grouped[n]))}
              for n in sorted(selected)}
     projection_cache = inspector_publication('projection_cache') if kind == 'report' else None
     for name, row in index.items():
+        if name in facts:
+            row['report_facts'] = True
         if projection_cache:
             proof = projection_cache.publication_evidence(build, name, build / report_paths(name)[0])
             if proof is not None:
@@ -403,13 +421,16 @@ def stage_report_candidates(stage, destination, names, proofs):
 
 def restore_shard(archive, descriptor, members, modules, destination, *, root=Path('.'), kind='combined',
                   compiler_only=(), compiler_hits=None, candidate_layouts=False, lake_seeds=(), report_candidates=(), projection_receipts=False,
-                  hash_reader=None):
+                  hash_reader=None, trusted_report_cache=False):
     """Install the requested material from a matching shard or a historical combined shard."""
     if candidate_layouts and kind != 'compiler':
         raise ValueError('optional module candidates require a compiler restore')
     archived_kind = descriptor.get('artifact_kind', 'combined')
     if kind not in ('combined', 'compiler', 'report') or archived_kind not in ('combined', kind):
         raise ValueError(f'cannot restore {kind} from a {archived_kind} module shard')
+    if trusted_report_cache and (kind != 'report' or archived_kind != 'report' or report_candidates
+                                 or not valid_digest(descriptor.get('sha256', ''))):
+        raise ValueError('trusted Report reads require an addressed exact Report archive')
     wanted = set(members)
     candidates = set(report_candidates)
     if candidates and (kind != 'report' or archived_kind != 'report' or not candidates <= wanted):
@@ -487,6 +508,10 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
                         allowed.update(plugin_paths(name, module, platform))
                 paths = {safe_path(p) for p in row['paths']}
                 reports = set(report_paths(name)) if has_report else set()
+                if 'report_facts' in row:
+                    if archived_kind != 'report' or row['report_facts'] is not True:
+                        raise ValueError('invalid optional Report facts: ' + name)
+                    reports.add(report_fact_path(name))
                 if (not paths or len(paths) != len(row['paths']) or not reports <= paths
                         or (archived_kind == 'report' and paths != reports)
                         or not paths <= allowed | reports
@@ -535,8 +560,25 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
         # its current compiler snapshot and the current input projection.
         for name in candidates:
             del selected[name]
-        invalid_local = verify_backend_hashes(root, stage, selected, grouped, destination=destination,
-                                              reports_only=kind == 'report', lake_seeds=lake_seeds, hash_reader=hash_reader)
+        # The caller authenticates the producer-verified unit against its exact input key.
+        # Local traces still need validation when reusing checkout-specific diagnostics.
+        invalid_local = set()
+        if not trusted_report_cache:
+            invalid_local = verify_backend_hashes(root, stage, selected, grouped, destination=destination,
+                                                  reports_only=kind == 'report', lake_seeds=lake_seeds,
+                                                  hash_reader=hash_reader)
+        else:
+            local_traces = []
+            for name in selected:
+                relative = report_paths(name)[2]
+                live = destination / relative
+                if (not has_unsafe_parent(destination, relative) and not live.is_symlink() and live.is_file()
+                        and live.read_bytes() != (stage / relative).read_bytes()):
+                    local_traces.append(live)
+            if local_traces:
+                request = dict(files=[], traces=[], localTraces=[str(path.absolute()) for path in local_traces])
+                readings = hash_reader(request) if hash_reader is not None else read_artifact_hashes(root, request)
+                invalid_local = {path for path, status in zip(local_traces, readings, strict=True) if status != 'valid'}
         install = set()
         restored = set()
         partial = set()
