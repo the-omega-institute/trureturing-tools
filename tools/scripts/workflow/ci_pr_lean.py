@@ -77,6 +77,25 @@ def report_cache_inputs(roots):
         yield from json.loads(output)
 
 
+def cache_targets(scope, report_selection=None):
+    """Select compiler inputs and retain the Report reader's own roots and members."""
+    modules = scope_modules(scope)
+    selected = {"roots": [], "members": []}
+
+    select_compilers = "cache_suites" in scope and (modules or scope["cache_suites"])
+    if select_compilers or report_selection is not None and scope["targets"]:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worktree"))
+        from lean_ci_cache_scope import cache_modules
+
+        compiled, selected = cache_modules(Path.cwd(), scope, modules, report_cache_inputs,
+                                           select_reports=report_selection is not None)
+        if select_compilers:
+            modules = compiled
+    if report_selection is not None:
+        report_selection.write_text(json.dumps(selected) + "\n")
+    return modules
+
+
 def check(manifest, protected_base=None, scope_file=None, base=None):
     base = base or protected_base
     changed = read_changed(manifest)
@@ -157,19 +176,17 @@ if __name__ == "__main__":
     modes.add_argument("--write-plan", type=Path)
     modes.add_argument("--read-plan", type=Path)
     parser.add_argument("--cache-targets", action="store_true")
+    parser.add_argument("--report-selection", type=Path, help="write the selected Report roots and legacy scope")
     args = parser.parse_args()
+    if args.report_selection and not args.cache_targets:
+        parser.error("--report-selection requires --cache-targets")
     try:
         if args.cache_targets:
             if args.write_plan:
                 parser.error("--cache-targets cannot write a build plan")
             scope = (json.loads(args.read_plan.read_text()) if args.read_plan
                      else plan_scope(args.manifest, args.base or args.protected_base))
-            modules = scope_modules(scope)
-            if "cache_suites" in scope and (modules or scope["cache_suites"]):
-                sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worktree"))
-                from lean_ci_cache_scope import cache_modules
-
-                modules = cache_modules(Path.cwd(), scope, modules, report_cache_inputs)
+            modules = cache_targets(scope, args.report_selection)
             if modules:
                 print(" ".join(modules))
             sys.exit(0)
