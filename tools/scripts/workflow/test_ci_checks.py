@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent))
 import ci_checks as checks
 import ci_contract as contract
+import ci_pr_lean
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -36,6 +37,35 @@ class CheckTests(unittest.TestCase):
                 if plan["hits"].get("omega"):
                     self.assertIn(["omega", "D5/changed.lean"], calls)
                 self.assertFalse(any(call[:2] == ["make", "lean-report"] for call in calls))
+
+    def test_report_cache_selection_excludes_compiler_roots_and_keeps_utility_members(self):
+        with patch.object(sys, "path", [str(ROOT / "tools/scripts/worktree"), *sys.path]):
+            import lean_ci_cache_scope
+
+        scope = dict(targets=["D5.Root"], programs=["Audit"], cache_suites=[])
+        from lean_artifact_inventory import Module
+        graph = {"D5.Root": {"Interface.Contract"}, "Interface.Contract": {"D5.Parent"},
+                 "D5.Parent": set(), "D5.Utility": set(), "Audit": {"D5.ProgramInput"}, "D5.ProgramInput": set()}
+        modules = {name: Module("test", Path(name), Path(".")) for name in graph}
+        registered = {"D5.Root", "D5.Parent", "D5.Utility", "D5.ProgramInput"}
+
+        with tempfile.TemporaryDirectory() as directory:
+            selected = Path(directory) / "reports.json"
+            with (patch.object(lean_ci_cache_scope, "workspace_modules", return_value=modules),
+                  patch.object(lean_ci_cache_scope, "project_imports", return_value=graph) as parse,
+                  patch.object(lean_ci_cache_scope.selection, "Selection") as registry,
+                  patch.object(lean_ci_cache_scope, "REPORT_PROGRAMS", ()),
+                  patch.object(ci_pr_lean, "report_cache_inputs", return_value=["D5.Utility", "D5.Root"]) as discover):
+                registry.return_value.modules.return_value = dict.fromkeys(registered)
+                compiled = ci_pr_lean.cache_targets(scope, selected)
+            self.assertEqual(compiled, ["Audit", "D5.Root", "D5.Utility"])
+            discover.assert_called_once_with({"D5.Root"})
+            parse.assert_called_once()
+            self.assertEqual(json.loads(selected.read_text()), {
+                "roots": ["D5.Root"], "members": ["D5.Parent", "D5.Root", "D5.Utility"]})
+
+            self.assertEqual(ci_pr_lean.cache_targets(dict(targets=[], programs=[]), selected), [])
+            self.assertEqual(json.loads(selected.read_text()), {"roots": [], "members": []})
 
     def test_hosted_setup_uses_actual_targets_and_programs(self):
         data, _ = contract.load(ROOT)
