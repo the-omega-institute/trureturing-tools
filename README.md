@@ -40,6 +40,8 @@ gh workflow run release.yml --ref dev -f source=my-feature
 gh workflow run release.yml --ref dev -f source=pr/123
 ```
 
+When the Test tools run ID is known, add `-f ci_run_id=RUN_ID` to select its verified archive for the requested source.
+
 To refresh an expired artifact, rerun all jobs in the pull request CI or use `gh workflow run ci.yml --ref my-feature` for a branch.
 
 PR and feature preview tags include the channel, workflow run number, and first 12 digits of the source SHA. A dev preview uses `v<series>-dev.g<full-commit-sha>`. Set the repository variable `TOOLS_RELEASE_SERIES` to choose the version under development (default `0.1.0`).
