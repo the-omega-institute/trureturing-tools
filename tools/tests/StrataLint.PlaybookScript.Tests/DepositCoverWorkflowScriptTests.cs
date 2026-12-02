@@ -9,25 +9,31 @@ namespace StrataLint.PlaybookScript.Tests;
 public sealed partial class DepositCoverWorkflowScriptTests
 {
     [Theory]
-    [InlineData("none")]
-    [InlineData(TransactionFixture.AtomId)]
-    [InlineData("")]
-    public void DepositUncoveredRejectsAtomIdAndFreezesNothing(string atomId)
+    [InlineData(false, "none")]
+    [InlineData(false, TransactionFixture.AtomId)]
+    [InlineData(false, "")]
+    [InlineData(true, "none")]
+    [InlineData(true, TransactionFixture.AtomId)]
+    [InlineData(true, "")]
+    public void DepositUncoveredRejectsAtomIdAndFreezesNothing(bool throughMake, string atomId)
     {
         if (OperatingSystem.IsWindows()) return;
         using var fixture = new TransactionFixture();
         fixture.ChangeFormalization();
 
-        var result = fixture.Run("deposit-uncovered", atomId: atomId);
+        var result = fixture.Run("deposit-uncovered", atomId: atomId, throughMake: throughMake);
 
         Assert.NotEqual(0, result.ExitCode);
         Assert.Equal(0, fixture.FreezeCount());
         Assert.Empty(fixture.CallKinds());
-        Assert.Contains("usage: playbook-workflows.sh", Diagnostics(result), StringComparison.Ordinal);
+        Assert.Contains("usage:", Diagnostics(result), StringComparison.Ordinal);
+        Assert.Contains("deposit-uncovered", Diagnostics(result), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void DepositUncoveredFreezesExactlyOnceWithoutCovering()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DepositUncoveredFreezesExactlyOnceWithoutCovering(bool throughMake)
     {
         if (OperatingSystem.IsWindows()) return;
         using var fixture = new TransactionFixture();
@@ -35,7 +41,7 @@ public sealed partial class DepositCoverWorkflowScriptTests
         var commitsBefore = fixture.CommitCount();
         var backfillBefore = fixture.BackfillContents();
 
-        var result = fixture.Run("deposit-uncovered", atomId: null);
+        var result = fixture.Run("deposit-uncovered", atomId: null, throughMake: throughMake);
 
         Assert.True(result.ExitCode == 0, Diagnostics(result));
         Assert.Equal(1, fixture.FreezeCount());
