@@ -28,6 +28,13 @@ def lean_path(module):
 
 
 def select(root, base, modules):
+    if (root / ".config/mise/conf.d/fork-scope.toml").is_file():
+        environment = dict(os.environ, MISE_ACTIVATE_AGGRESSIVE="1")
+        result = run(["mise", "-C", str(root), "exec", "http:trureturing-fork-scope",
+                      "--", "trureturing-fork-scope", base, *modules],
+                     root, env=environment, capture=True)
+        scope = json.loads(result.stdout)
+        return scope["roots"], scope["paths"]
     changed = set(git(root, "diff", "--name-only", "-z", base, "--").split("\0"))
     changed.update(git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"))
     changed.discard("")
