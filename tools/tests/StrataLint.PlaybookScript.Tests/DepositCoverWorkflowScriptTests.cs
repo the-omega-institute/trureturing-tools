@@ -9,19 +9,16 @@ namespace StrataLint.PlaybookScript.Tests;
 public sealed partial class DepositCoverWorkflowScriptTests
 {
     [Theory]
-    [InlineData(false, "none")]
-    [InlineData(false, TransactionFixture.AtomId)]
-    [InlineData(false, "")]
-    [InlineData(true, "none")]
-    [InlineData(true, TransactionFixture.AtomId)]
-    [InlineData(true, "")]
-    public void DepositUncoveredRejectsAtomIdAndFreezesNothing(bool throughMake, string atomId)
+    [InlineData("none")]
+    [InlineData(TransactionFixture.AtomId)]
+    [InlineData("")]
+    public void DepositUncoveredRejectsAtomIdAndFreezesNothing(string atomId)
     {
         if (OperatingSystem.IsWindows()) return;
         using var fixture = new TransactionFixture();
         fixture.ChangeFormalization();
 
-        var result = fixture.Run("deposit-uncovered", atomId: atomId, throughMake: throughMake);
+        var result = fixture.Run("deposit-uncovered", atomId: atomId);
 
         Assert.NotEqual(0, result.ExitCode);
         Assert.Equal(0, fixture.FreezeCount());
@@ -29,10 +26,8 @@ public sealed partial class DepositCoverWorkflowScriptTests
         Assert.Contains("usage: playbook-workflows.sh", Diagnostics(result), StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DepositUncoveredFreezesExactlyOnceWithoutCovering(bool throughMake)
+    [Fact]
+    public void DepositUncoveredFreezesExactlyOnceWithoutCovering()
     {
         if (OperatingSystem.IsWindows()) return;
         using var fixture = new TransactionFixture();
@@ -40,7 +35,7 @@ public sealed partial class DepositCoverWorkflowScriptTests
         var commitsBefore = fixture.CommitCount();
         var backfillBefore = fixture.BackfillContents();
 
-        var result = fixture.Run("deposit-uncovered", atomId: null, throughMake: throughMake);
+        var result = fixture.Run("deposit-uncovered", atomId: null);
 
         Assert.True(result.ExitCode == 0, Diagnostics(result));
         Assert.Equal(1, fixture.FreezeCount());

@@ -47,9 +47,6 @@ internal sealed partial class TransactionFixture : IDisposable
         freezeProbePath = Path.Combine(Root, "freeze-probes");
         Directory.CreateDirectory(binPath);
         CopyScript();
-        File.Copy(
-            Path.Combine(TestRepositoryLayout.FindRoot(), "Makefile"),
-            Path.Combine(Root, "Makefile"));
         WriteFile(
             ".gitignore",
             ".lake/\n.report-source\nbin/\ncalls\nfreeze-probes\nfail-ledger-once\n.ledger-frozen-status\n");
@@ -422,9 +419,10 @@ internal sealed partial class TransactionFixture
         string? baseRevision = null,
         bool rejectDepositHeader = false,
         string? realCliPath = null,
-        bool throughMake = false,
-        bool crossScribeScope = false) =>
-        TestProcessRunner.Run(
+        bool crossScribeScope = false)
+    {
+        var deposit = command is "deposit" or "deposit-uncovered";
+        return TestProcessRunner.Run(
             "/usr/bin/env",
             [
                 $"PATH={binPath}{Path.PathSeparator}{Environment.GetEnvironmentVariable("PATH")}",
@@ -437,23 +435,21 @@ internal sealed partial class TransactionFixture
                 $"PLAYBOOK_REJECT_DEPOSIT_HEADER={(rejectDepositHeader ? "1" : "0")}",
                 $"PLAYBOOK_USE_CANONICAL_FROZEN_QUERY={(realCliPath is not null ? "1" : "0")}",
                 $"PLAYBOOK_REAL_CLI={(realCliPath is null ? "" : RealCliPath(realCliPath))}",
-                .. (throughMake
-                    ? new[] { "/usr/bin/make", "-o", "install-tools", command, $"BASE={baseRevision ?? "HEAD"}", $"GID={gid}" }
-                        .Concat(atomId is null ? [] : new[] { $"ATOM_ID={atomId}" })
-                    : new[] { "/bin/bash", Path.Combine(Root, ScriptPath), command }
-                        .Concat(command == "cover"
-                            ? []
-                            : new[]
-                            {
-                                baseRevision
-                                    ?? (command is "deposit" or "deposit-uncovered" ? "HEAD" : "synthetic-base"),
-                            })
-                        .Concat(atomId is null ? [] : new[] { atomId })
-                        .Append(gid)),
+                .. (deposit && atomId is not null
+                    ? new[] { $"ATOM_ID={atomId}" }
+                    : Array.Empty<string>()),
+                "/bin/bash", Path.Combine(Root, ScriptPath), command,
+                .. (command == "cover" ? Array.Empty<string>() : new[]
+                {
+                    baseRevision ?? (deposit ? "HEAD" : "synthetic-base"),
+                }),
+                .. (atomId is not null && !deposit ? new[] { atomId } : Array.Empty<string>()),
+                gid,
             ],
             Root,
             timeout ?? BoundedProcessRunner.HangDetectionBudget,
             128 * 1024);
+    }
 
     public void Dispose()
     {

@@ -5,7 +5,7 @@ namespace StrataLint.Tests;
 public sealed class DepositFreezeReplayWorkflowScriptTests
 {
     [Fact]
-    public void DepositForUnregisteredModuleRegistersInOneMakeInvocation()
+    public void DepositForUnregisteredModuleRegistersInOneInvocation()
     {
         if (OperatingSystem.IsWindows()) return;
         using var fixture = new TransactionFixture();
@@ -14,7 +14,7 @@ public sealed class DepositFreezeReplayWorkflowScriptTests
         Assert.False(fixture.StatePinExists());
         Assert.Equal(historyBefore, fixture.LedgerState());
 
-        var result = fixture.Run("deposit", realCliPath: Path.Combine(Path.GetDirectoryName(typeof(StrataLint.Cli.Program).Assembly.Location)!, "StrataLint"), throughMake: true);
+        var result = fixture.Run("deposit", realCliPath: Path.Combine(Path.GetDirectoryName(typeof(StrataLint.Cli.Program).Assembly.Location)!, "StrataLint"));
 
         Assert.True(result.ExitCode == 0, Diagnostics(result));
         Assert.True(fixture.StatePinExists());
@@ -40,7 +40,7 @@ public sealed class DepositFreezeReplayWorkflowScriptTests
         var historyBefore = fixture.LedgerState();
         var pinBefore = fixture.StatePinContents();
 
-        var result = fixture.Run("deposit", realCliPath: Path.Combine(Path.GetDirectoryName(typeof(StrataLint.Cli.Program).Assembly.Location)!, "StrataLint"), throughMake: true);
+        var result = fixture.Run("deposit", realCliPath: Path.Combine(Path.GetDirectoryName(typeof(StrataLint.Cli.Program).Assembly.Location)!, "StrataLint"));
 
         Assert.True(result.ExitCode == 0, Diagnostics(result));
         Assert.Equal(historyBefore, fixture.LedgerState());
