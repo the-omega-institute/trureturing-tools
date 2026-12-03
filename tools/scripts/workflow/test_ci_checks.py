@@ -175,7 +175,7 @@ class CheckTests(unittest.TestCase):
                 with patch.object(ci_pr_lean, "plan_scope", side_effect=AssertionError("scope planned twice")), \
                         patch.dict(os.environ, GITHUB_EVENT_NAME=event, STRATALINT_LEAN_PRODUCER_DLL=supplied), \
                         patch.object(ci_pr_lean.subprocess, "run", side_effect=run), \
-                        patch.object(ci_pr_lean, "report_batches", return_value=[([target], []) for target in targets]):
+                        patch.object(ci_pr_lean, "scoped_report_batches", return_value=[([target], []) for target in targets]):
                     self.assertEqual(ci_pr_lean.check(changed, "a" * 40, scope_file), expected)
                 self.assertEqual(consumers, ["check-current", "check-delta"])
                 self.assertEqual(len(built), len(targets))
@@ -195,6 +195,7 @@ class CheckTests(unittest.TestCase):
             command = ["make", "lean-report-prepare", "LEAN_TARGETS=D5.A"]
             with contextlib.redirect_stdout(io.StringIO()) as output, \
                     patch.dict(os.environ, STRATALINT_LEAN_PRODUCER_DLL="/caller/producer.dll"), \
+                    patch.object(ci_pr_lean, "scoped_report_batches", return_value=[(["D5.A"], [])]), \
                     patch.object(ci_pr_lean.subprocess, "run", side_effect=subprocess.CalledProcessError(7, command)) as run:
                 with self.assertRaises(subprocess.CalledProcessError) as error:
                     ci_pr_lean.check(changed, "a" * 40, scope_file)
@@ -560,6 +561,21 @@ print(json.dumps(roots + (["D5.NamedExample"] if "D5.Scoped" in roots else [])))
             self.assertEqual(restored([], programs=["Program"]), {"Program"})
             self.assertEqual(restored([]), set())
             self.assertEqual(targets_file.read_bytes(), b"")
+
+    def test_scoped_report_uses_the_installed_planner_and_preserves_order(self):
+        from ci_pr_lean import scoped_report_batches
+        scope = {"targets": ["D5.B", "D5.A"], "paths": ["Blueprint/p"], "definitions": {}}
+        expected = [[["D5.B", "D5.A"], ["Blueprint/p"]]]
+        with patch("ci_pr_lean.subprocess.check_output", return_value=json.dumps(expected)) as command:
+            self.assertEqual(scoped_report_batches({"targets": []}), [])
+            command.assert_not_called()
+            self.assertEqual(scoped_report_batches(scope), expected)
+            args, kwargs = command.call_args
+            self.assertEqual(args[0], ["mise", "-C", "Meta/scoped-report-batches", "exec",
+                                       "http:trureturing-scoped-report", "--",
+                                       "trureturing-scoped-report", "--report-batches"])
+            self.assertEqual(json.loads(kwargs["input"]), scope)
+            self.assertEqual(kwargs["env"]["MISE_ACTIVATE_AGGRESSIVE"], "1")
 
     def test_empty_scope_has_no_build_and_large_scopes_keep_scribe_inputs_together(self):
         from ci_pr_lean import report_batches
