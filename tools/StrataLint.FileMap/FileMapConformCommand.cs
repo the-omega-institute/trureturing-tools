@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using StrataLint.Engine;
 
 namespace StrataLint.FileMap;
@@ -27,7 +29,13 @@ internal static class FileMapConformCommand
         {
             if (writeSetQuery)
             {
-                var patterns = FileMapLoader.LoadRepository(repositoryRoot).Entries
+                var entries = FileMapLoader.LoadRepository(repositoryRoot).Entries;
+                var selector = Environment.GetEnvironmentVariable("TRURETURING_FILEMAP_PRODUCER_SELECTOR");
+                if (!string.IsNullOrEmpty(selector))
+                {
+                    return QueryProducer(selector, arguments[1], entries);
+                }
+                var patterns = entries
                     .Where(entry => string.Equals(
                         entry.ProducedBy,
                         arguments[1],
@@ -60,6 +68,35 @@ internal static class FileMapConformCommand
                 string.Empty,
                 $"INFRASTRUCTURE_FAILURE filemap-conform: {exception.Message}\n");
         }
+    }
+
+    private static FileMapCommandResult QueryProducer(string selector, string producer, IEnumerable<FileMapEntry> entries)
+    {
+        var start = new ProcessStartInfo(selector)
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        start.ArgumentList.Add("filemap-producer-write-set");
+        start.ArgumentList.Add(producer);
+        using var process = Process.Start(start) ?? throw new IOException("cannot start FILEMAP producer selector");
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        using (var input = process.StandardInput.BaseStream)
+        {
+            JsonSerializer.Serialize(input, entries.Select(entry => new
+            {
+                pattern = entry.Pattern,
+                produced_by = entry.ProducedBy,
+                runtime_disposition = entry.RuntimeDisposition,
+            }));
+        }
+        process.WaitForExit();
+        return new FileMapCommandResult(process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
     }
 
     internal static string DescribeScope(FileMapInspectionScope scope) => "FILEMAP_SCOPE "
