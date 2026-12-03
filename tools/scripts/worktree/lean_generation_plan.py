@@ -39,7 +39,7 @@ def package_inputs(root):
     pins = {}
     configs = {}
     packages = {Path("."): "trureturing", Path("Reg"): "reg", inventory.INSPECTOR: "leanInspector",
-                inventory.REG_INSPECTOR: "regInspector", inventory.INTERFACE: "leanInspectorInterface"}
+                inventory.REG_INSPECTOR: "regInspector", inventory.interface_config_dir(root): "leanInspectorInterface"}
     for directory, package in packages.items():
         manifest = root / directory / "lake-manifest.json"
         if manifest.is_file():
