@@ -69,9 +69,13 @@ public sealed partial class LeanCacheEnsureCommandTests
                 return Output(directory == checkout
                     ? (scenario == "wrong-head" ? new string('b', 40) : revision)
                     : mathlib);
-            if (file == inventory)
+            if (file == (prebuilt ? "python3" : inventory))
             {
-                Assert.Equal([root], args);
+                if (prebuilt)
+                    Assert.Equal(["-B", Path.Combine(root, "tools/lean-inspector/native.py"), "prebuilt-interface-inventory",
+                        inventory, root], args);
+                else
+                    Assert.Equal([root], args);
                 Assert.Throws<IOException>(() => File.Open(installLock, FileMode.Open, FileAccess.Write, FileShare.None));
                 Assert.Null(LeanCacheWriterGuard.TryAcquire(Path.Combine(root, ".lake")));
                 Assert.True(Directory.Exists(Path.Combine(checkout, ".git")));
@@ -119,7 +123,8 @@ public sealed partial class LeanCacheEnsureCommandTests
         if (expected is null)
         {
             Assert.True(result.Success, result.Error);
-            Assert.Equal([inventory, "dependent-lake"], runner.Invocations.TakeLast(2).Select(call => call.FileName));
+            Assert.Equal([prebuilt ? "python3" : inventory, "dependent-lake"],
+                runner.Invocations.TakeLast(2).Select(call => call.FileName));
         }
         else
         {
@@ -129,6 +134,58 @@ public sealed partial class LeanCacheEnsureCommandTests
         }
 
         static ProcessOutput Output(string value) => new(0, Encoding.UTF8.GetBytes(value), []);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void ExplicitControllerCannotHideTheSourcesWorkspacePin(bool prebuilt, bool declaresOwner)
+    {
+        using var repository = new TemporaryDirectory();
+        using var controller = new TemporaryDirectory();
+        var root = repository.Path;
+        InitializeRepository(root);
+        var config = Path.Combine(root, ".config/mise/conf.d");
+        Directory.CreateDirectory(config);
+        if (declaresOwner)
+            File.WriteAllText(Path.Combine(config, "reg-workspace.toml"), "");
+        Directory.CreateDirectory(Path.Combine(root, ".lake/packages/mathlib/.git"));
+        var mathlib = ReadPins(root).MathlibRevision;
+        var runner = new ScriptedWorktreeProcessRunner(new RecordingWorktreeProcessRunner(), (file, _, _) => file switch
+        {
+            "git" => new ProcessOutput(0, Encoding.UTF8.GetBytes(mathlib), []),
+            "dependent-lake" => new ProcessOutput(0, [], []),
+            _ => throw new InvalidOperationException($"Unexpected command {file}"),
+        });
+        var previousController = Environment.GetEnvironmentVariable("TRURETURING_REG_CONFIG_DIR");
+        var previousFullBuild = Environment.GetEnvironmentVariable("FULL_BUILD");
+        try
+        {
+            Environment.SetEnvironmentVariable("TRURETURING_REG_CONFIG_DIR", controller.Path);
+            Environment.SetEnvironmentVariable("FULL_BUILD", "0");
+            var arguments = prebuilt ? new[] { "--prebuilt", "--", "dependent-lake" } : ["--", "dependent-lake"];
+            var result = LeanCacheEnsureCommand.RunWithWriter(root, arguments, runner, new RecordingDirectoryCloner());
+            if (declaresOwner)
+            {
+                Assert.False(result.Success);
+                Assert.Contains($"Missing declared Reg workspace pin: {Path.Combine(controller.Path, "reg-workspace.toml")}", result.Error);
+                Assert.Empty(runner.Invocations);
+                Assert.True(File.Exists(Path.Combine(root, "build/tools-releases/install.lock")));
+            }
+            else
+            {
+                Assert.True(result.Success, result.Error);
+                Assert.Equal("dependent-lake", runner.Invocations[^1].FileName);
+                Assert.False(Directory.Exists(Path.Combine(root, "build/tools-releases")));
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("TRURETURING_REG_CONFIG_DIR", previousController);
+            Environment.SetEnvironmentVariable("FULL_BUILD", previousFullBuild);
+        }
     }
 
     [Theory]

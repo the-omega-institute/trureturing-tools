@@ -216,7 +216,7 @@ internal static partial class LeanCacheEnsureCommand
 
         if (!materialize && runner is ProductionWorktreeProcessRunner production)
             runner = production.ForLocalArtifactReader();
-        return RegWorkspaceCommand.CheckInterface(root, runner, revision);
+        return RegWorkspaceCommand.CheckInterface(root, runner, revision, prebuilt: !materialize);
     }
 
     private static string? CheckPrebuiltPackage(string lake, IWorktreeProcessRunner runner, string name, string revision)

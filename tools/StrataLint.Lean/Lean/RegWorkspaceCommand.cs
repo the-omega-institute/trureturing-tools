@@ -22,7 +22,13 @@ internal static class RegWorkspaceCommand
     // Source-only workspaces have neither a release pin nor a configured owner.
     internal static bool RequiresInstallGuard(string root, string config) =>
         File.Exists(Path.Combine(root, "Meta/tools-release.json"))
+        || DeclaresWorkspace(root)
         || File.Exists(Path.Combine(config, WorkspacePin));
+
+    // Match install-tools: only a source with Lean inputs requires its declared owner.
+    private static bool DeclaresWorkspace(string root) =>
+        File.Exists(Path.Combine(root, "lake-manifest.json"))
+        && File.Exists(Path.Combine(root, ".config/mise/conf.d", WorkspacePin));
 
     internal static string? Check(string root, string configDirectory, IWorktreeProcessRunner runner,
         out Dictionary<string, string>? pins)
@@ -31,7 +37,11 @@ internal static class RegWorkspaceCommand
         try
         {
             var config = Path.GetFullPath(configDirectory);
-            if (!File.Exists(Path.Combine(config, WorkspacePin))) return null;
+            var pin = Path.Combine(config, WorkspacePin);
+            if (!File.Exists(pin))
+                return DeclaresWorkspace(root)
+                    ? $"Missing declared Reg workspace pin: {pin}. Run make install-tools"
+                    : null;
 
             var args = new[] { $"MISE_OVERRIDE_CONFIG_FILENAMES={WorkspacePin}",
                 $"MISE_CEILING_PATHS={Path.GetDirectoryName(config)}",
@@ -57,14 +67,18 @@ internal static class RegWorkspaceCommand
         }
     }
 
-    internal static string? CheckInterface(string root, IWorktreeProcessRunner runner, string revision)
+    internal static string? CheckInterface(string root, IWorktreeProcessRunner runner, string revision, bool prebuilt)
     {
         var executable = Environment.GetEnvironmentVariable("TRURETURING_INTERFACE_INVENTORY") is { Length: > 0 } path
             ? path : InterfaceInventory;
         try
         {
             // Alpha.4 checks Git identity and exact source/configuration bytes before resolving Lake paths.
-            using var response = JsonDocument.Parse(Run(runner, executable, [root], root));
+            var output = prebuilt
+                ? Run(runner, "python3", ["-B", Path.Combine(root, "tools/lean-inspector/native.py"), "prebuilt-interface-inventory",
+                    executable, root], root)
+                : Run(runner, executable, [root], root);
+            using var response = JsonDocument.Parse(output);
             if (response.RootElement.GetProperty("revision").GetString() != revision)
                 return $"Reg interface inventory selected a different revision than the workspace owner ({revision})";
             return null;
