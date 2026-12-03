@@ -27,12 +27,12 @@ internal static partial class LeanCacheEnsureCommand
         IWorktreeProcessRunner runner,
         IDirectoryCloner cloner,
         ILeanCacheStateProbe stateProbe,
-        Func<string, string?> readEnvironment,
+        Func<string, string?> readColdConsent,
         Stream? standardOutput = null, Stream? standardError = null)
     {
         ArgumentNullException.ThrowIfNull(cloner);
         ArgumentNullException.ThrowIfNull(stateProbe);
-        ArgumentNullException.ThrowIfNull(readEnvironment);
+        ArgumentNullException.ThrowIfNull(readColdConsent);
         var prebuilt = arguments.FirstOrDefault() == "--prebuilt";
         if (prebuilt) arguments = arguments.Skip(1).ToArray();
         if (!TryParseWriter(repositoryRoot, arguments, out var root, out var command, out var donorRepository))
@@ -47,8 +47,10 @@ internal static partial class LeanCacheEnsureCommand
 
         // Pin admission reads the installed archive manifests before the workspace check.
         // Take this lock before the .lake cache writer guard.
-        using var toolsInstall = LeanCacheGuard.TryAcquireToolsInstall(root);
-        if (toolsInstall is null)
+        var config = RegWorkspaceCommand.ConfigDirectory(root);
+        var needsInstallGuard = RegWorkspaceCommand.RequiresInstallGuard(root, config);
+        using var toolsInstall = needsInstallGuard ? LeanCacheGuard.TryAcquireToolsInstall(root) : null;
+        if (needsInstallGuard && toolsInstall is null)
             return FailureReceipt("busy", root, donor: null, method: "none", pinSha256: null,
                 "tools installation guard is busy or unavailable");
 
@@ -78,8 +80,7 @@ internal static partial class LeanCacheEnsureCommand
 
         var lake = Path.Combine(root, ".lake");
         if (IsSymlink(lake)) return RefusedSymlink(root, pins.Sha256);
-        var workspaceError = RegWorkspaceCommand.Check(root, readEnvironment("TRURETURING_REG_CONFIG_DIR"), runner,
-            out var workspacePins);
+        var workspaceError = RegWorkspaceCommand.Check(root, config, runner, out var workspacePins);
         if (workspaceError is not null) return new CommandResult(false, string.Empty, workspaceError + "\n");
 
         if (prebuilt)
@@ -143,7 +144,7 @@ internal static partial class LeanCacheEnsureCommand
         if (fullBuild && cacheState.Project.State == OleanWarmth.Cold)
         {
             var consent = string.Equals(
-                readEnvironment(ColdBuildConsentVariable),
+                readColdConsent(ColdBuildConsentVariable),
                 "1",
                 StringComparison.Ordinal);
             if (!consent)

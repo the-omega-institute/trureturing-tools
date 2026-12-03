@@ -19,10 +19,9 @@ public sealed partial class LeanCacheEnsureCommandTests
     public void PrebuiltWriterUsesTheCheckedInterfaceRevision(string scenario, string? expected)
     {
         using var repository = new TemporaryDirectory();
-        using var controller = new TemporaryDirectory();
         var root = repository.Path;
         InitializeRepository(root);
-        var config = Path.Combine(controller.Path, ".config/mise/conf.d");
+        var config = Path.Combine(root, ".config/mise/conf.d");
         Directory.CreateDirectory(config);
         File.WriteAllText(Path.Combine(config, "reg-workspace.toml"), "");
         var installLock = Path.Combine(root, "build", "tools-releases", "install.lock");
@@ -72,7 +71,7 @@ public sealed partial class LeanCacheEnsureCommandTests
         });
         var result = LeanCacheEnsureCommand.RunWithWriter(root, ["--prebuilt", "--", "lake", "env", "true"],
             runner, new RecordingDirectoryCloner(), FileSystemLeanCacheStateProbe.Instance,
-            variable => variable == "TRURETURING_REG_CONFIG_DIR" ? config : null);
+            _ => throw new InvalidOperationException("prebuilt admission does not read cold consent"));
         using var remediation = File.Open(installLock, FileMode.Open, FileAccess.Write, FileShare.None);
         if (expected is null)
         {

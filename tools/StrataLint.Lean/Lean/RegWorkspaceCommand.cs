@@ -10,20 +10,29 @@ internal static class RegWorkspaceCommand
 {
     private const string Program = "trureturing-reg-workspace";
     private const string Tool = "http:" + Program;
+    private const string WorkspacePin = "reg-workspace.toml";
     internal const string InterfacePackage = "leanInspectorInterface";
 
-    internal static string? Check(string root, string? controller, IWorktreeProcessRunner runner,
+    internal static string ConfigDirectory(string root) =>
+        Environment.GetEnvironmentVariable("TRURETURING_REG_CONFIG_DIR") is { Length: > 0 } controller
+            ? controller : Path.Combine(root, ".config/mise/conf.d");
+
+    // The host installer can replace the tools archive and its Reg workspace files.
+    // Source-only workspaces have neither a release pin nor a configured owner.
+    internal static bool RequiresInstallGuard(string root, string config) =>
+        File.Exists(Path.Combine(root, "Meta/tools-release.json"))
+        || File.Exists(Path.Combine(config, WorkspacePin));
+
+    internal static string? Check(string root, string configDirectory, IWorktreeProcessRunner runner,
         out Dictionary<string, string>? pins)
     {
         pins = null;
         try
         {
-            var config = Path.GetFullPath(string.IsNullOrEmpty(controller)
-                ? Path.Combine(root, ".config/mise/conf.d")
-                : controller);
-            if (!File.Exists(Path.Combine(config, "reg-workspace.toml"))) return null;
+            var config = Path.GetFullPath(configDirectory);
+            if (!File.Exists(Path.Combine(config, WorkspacePin))) return null;
 
-            var args = new[] { "MISE_OVERRIDE_CONFIG_FILENAMES=reg-workspace.toml",
+            var args = new[] { $"MISE_OVERRIDE_CONFIG_FILENAMES={WorkspacePin}",
                 $"MISE_CEILING_PATHS={Path.GetDirectoryName(config)}",
                 "mise", "-C", config, "which", Program, "--tool", Tool };
             var path = Encoding.UTF8.GetString(Run(runner, "env", args, root)).Trim();

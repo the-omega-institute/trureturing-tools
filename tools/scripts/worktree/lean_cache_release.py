@@ -423,7 +423,15 @@ def prune(partition, tag, deadline, *, indexed=False):
 
 @contextlib.contextmanager
 def tools_install_guard(root):
-    import fcntl
+    config = pathlib.Path(os.environ.get("TRURETURING_REG_CONFIG_DIR") or root / ".config/mise/conf.d")
+    if not ((root / "Meta/tools-release.json").is_file() or (config / "reg-workspace.toml").is_file()):
+        yield
+        return
+
+    try:
+        import fcntl
+    except ImportError as error:
+        raise OSError(f"POSIX tools installation locking unavailable: {error}") from error
 
     build = root / "build"
     cache = build / "tools-releases"
@@ -433,7 +441,10 @@ def tools_install_guard(root):
         directory.mkdir(exist_ok=True)
     with open(cache / "install.lock", "a",
               opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW)) as lock:
-        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise OSError("tools installation guard is busy") from error
         yield
 
 
@@ -1769,8 +1780,8 @@ def _main():
     lifetime = contextlib.ExitStack()
     try:
         args.repository = args.repository.resolve()
-        # The .NET archive fetch already owns the install lock and then the
-        # cache writer guard. Direct Release callers acquire them in that order.
+        # Direct Release callers take the install lock before any cache guard.
+        # The .NET archive fetch already owns the guards needed by its workspace.
         if not args.writer_owned:
             lifetime.enter_context(tools_install_guard(args.repository))
         if args.prepare_only and args.command != "publish":
