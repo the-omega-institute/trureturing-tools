@@ -422,6 +422,22 @@ def prune(partition, tag, deadline, *, indexed=False):
 
 
 @contextlib.contextmanager
+def tools_install_guard(root):
+    import fcntl
+
+    build = root / "build"
+    cache = build / "tools-releases"
+    for directory in (build, cache):
+        if directory.is_symlink():
+            raise ValueError(f"unexpected symbolic link at {directory}")
+        directory.mkdir(exist_ok=True)
+    with open(cache / "install.lock", "a",
+              opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW)) as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        yield
+
+
+@contextlib.contextmanager
 def cache_guard(root, shared=False):
     # Same POSIX lock protocol as LeanCacheGuard. Snapshot reads share ownership;
     # direct restores require exclusive ownership of the private target.
@@ -1750,8 +1766,13 @@ def _main():
     LOG_LAST = {}
     if LOG is not None:
         LOG.emit("operation_started", operation=CURRENT_OPERATION, action=CURRENT_OPERATION, mode=CURRENT_MODE)
+    lifetime = contextlib.ExitStack()
     try:
         args.repository = args.repository.resolve()
+        # The .NET archive fetch already owns the install lock and then the
+        # cache writer guard. Direct Release callers acquire them in that order.
+        if not args.writer_owned:
+            lifetime.enter_context(tools_install_guard(args.repository))
         if args.prepare_only and args.command != "publish":
             raise ValueError("--prepare-only requires publish")
         if args.command in ("select-base", "install-base"):
@@ -1821,6 +1842,8 @@ def _main():
         receipt(args.command, "miss" if args.command == "fetch" else "failed",
                 _error=error, reason=("verification: " if args.mode == "verification" else "") + str(error))
         return 1 if args.command == "fetch" else 2
+    finally:
+        lifetime.close()
 
 
 def main():
