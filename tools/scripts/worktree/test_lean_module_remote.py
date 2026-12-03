@@ -657,6 +657,26 @@ class VersionedShards(unittest.TestCase):
                 remote.compiler_cache('get', 'unit', 'a'*64, 'b'*64, '524288', self.root/'unit.gz')
                 self.assertEqual(run.call_args.kwargs['timeout'], 30)
 
+    def test_catalog_retries_compiler_metadata_before_staging(self):
+        tag = self.remote.version('a' * 40)
+        self.remote.catalog(tag, create=True)
+        failure = transport.host.GitHubCommandError(1, ['GitHub', 'GET'], stderr='HTTP 502: Server Error')
+        with patch.object(self.service, 'api', side_effect=[failure, self.service.releases[tag]]) as api, \
+                patch.object(transport.time, 'sleep') as wait:
+            self.assertEqual(self.remote.catalog(tag, refresh=True)[0], self.service.releases[tag]['id'])
+        self.assertEqual([call.args[0] for call in api.call_args_list], ['releases/tags/' + tag] * 2)
+        wait.assert_called_once_with(1)
+
+    def test_unpublished_tag_preserves_the_create_error_after_readback(self):
+        tag = self.remote.version('a' * 40)
+        missing = transport.host.GitHubCommandError(1, ['GitHub', 'GET'], stderr='HTTP 404: missing')
+        denied = transport.host.GitHubCommandError(1, ['GitHub', 'POST'], stderr='HTTP 403: cannot create release')
+        with patch.object(self.service, 'api', side_effect=[missing, denied, missing]) as api, \
+                self.assertRaises(transport.host.GitHubCommandError) as raised:
+            self.remote.catalog(tag, create=True)
+        self.assertIs(raised.exception, denied)
+        self.assertEqual([c.kwargs['method'] for c in api.call_args_list], ['GET', 'POST', 'GET'])
+
     def test_historical_release_catalog_and_overflow_are_readable(self):
         from lean_module_dag import unit_key, unit_row
         plan = self.plan('a' * 40)
