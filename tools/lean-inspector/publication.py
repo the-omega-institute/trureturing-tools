@@ -276,7 +276,7 @@ def _validate_row(row, archive, available, verified_materials, identities):
 
 
 def validated_rows(report, archive_path, verified_materials=None, *, identities=True,
-                   schema=materials.REPORT_SCHEMA):
+                   schema=materials.REPORT_SCHEMA, trusted=None, required=()):
     """Validate each module and release its certificate and reference map on advance."""
     previous = None
     paths, used = set(), set()
@@ -292,7 +292,20 @@ def validated_rows(report, archive_path, verified_materials=None, *, identities=
                 raise ValueError('invalid or duplicate module/source binding')
             previous = name
             paths.add(path)
-            used.update(_validate_row(row, archive, available, verified_materials, identities))
+            trusted_digest = trusted.get(name) if trusted else None
+            if trusted_digest is not None:
+                if trusted_digest != hashlib.sha256(materials.canonical_json(
+                        dict(schema=materials.REPORT_SCHEMA, modules=[row]))).hexdigest():
+                    raise ValueError('scoped report differs from protected module: ' + name)
+                addresses = {'sha256/' + d['type_sha256'][7:] for d in row['declarations']}
+                if name in required and not addresses <= available:
+                    raise ValueError('missing required scoped material for ' + name)
+                for entry in sorted((addresses & available) - used):
+                    with open_zip_member(archive, archive.getinfo(entry)) as stream:
+                        materials.verify_material(stream, 'sha256:' + entry[7:])
+                used.update(addresses & available)
+            else:
+                used.update(_validate_row(row, archive, available, verified_materials, identities))
             yield row
             del row
         if used != available:
