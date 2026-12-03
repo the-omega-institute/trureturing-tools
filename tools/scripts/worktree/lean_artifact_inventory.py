@@ -65,9 +65,21 @@ class Inventory:
 
 
 def interface_binding(root: Path):
-    if not (root / ".config/mise/conf.d/reg-interface.toml").is_file():
+    source_config = root / ".config/mise/conf.d"
+    if not (source_config / "reg-interface.toml").is_file():
         return None
-    binary = os.environ.get("TRURETURING_INTERFACE_INVENTORY") or "trureturing-interface-inventory"
+    binary = os.environ.get("TRURETURING_INTERFACE_INVENTORY")
+    if not binary:
+        # A child installer cannot export its selected executable to the fetch process.
+        config = Path(os.environ.get("TRURETURING_REG_CONFIG_DIR") or source_config).resolve()
+        binary = subprocess.check_output(
+            ["mise", "-C", str(config), "which", "trureturing-interface-inventory",
+             "--tool", "http:trureturing-interface-inventory"],
+            cwd=root, text=True, env=os.environ | {
+                "MISE_OVERRIDE_CONFIG_FILENAMES": "reg-interface.toml",
+                "MISE_CEILING_PATHS": str(config.parent),
+            },
+        ).rstrip("\n")
     command = [binary, str(root.resolve())]
     return json.loads(subprocess.check_output(command, cwd=root))
 
