@@ -781,7 +781,26 @@ class VersionedShards(unittest.TestCase):
             report.publish(first)
         self.assertEqual(report.published(first['version']), first)
         second = index(b)
-        report.stage_index(second)
+        output = self.root / 'stage-output'
+        checksum = hashlib.sha256(transport.json_body(second)).hexdigest()
+        config = {'TRURETURING_REPORT_READBACK_ROOT': str(self.root), 'GITHUB_OUTPUT': str(output)}
+        def readback(command, **options):
+            self.assertEqual(command[:-1], ['mise', '-C', str(self.root), 'exec', 'http:chrono-host-release',
+                             '--', 'chrono-host-release', 'verify-release-readback', transport.CANDIDATE, checksum])
+            self.assertEqual(json.loads(options['input'])['name'], transport.CANDIDATE)
+            self.assertEqual(Path(command[-1]).read_bytes(), transport.json_body(second))
+            return subprocess.CompletedProcess(command, 0, (checksum + '\n').encode())
+        with patch.dict(transport.os.environ, config), patch.object(subprocess, 'run', side_effect=readback) as reader:
+            report.stage_index(second)
+            report.stage_index(second)
+            self.assertEqual(reader.call_count, 2)
+            self.assertEqual(output.read_text().splitlines(), ['report_sha256=' + checksum] * 2)
+            output.unlink()
+            reader.side_effect = None
+            reader.return_value = subprocess.CompletedProcess([], 0, b'wrong\n')
+            with self.assertRaisesRegex(ValueError, 'unexpected report index digest'):
+                report.stage_index(second)
+            self.assertFalse(output.exists())
         self.assertEqual(report.staged_index(second['version']), second)
         self.assertIsNone(report.published(second['version']))
         self.assertIn((second['version'], transport.CANDIDATE), self.service.files)
@@ -1271,6 +1290,60 @@ class VersionedShards(unittest.TestCase):
             self.remote.publish({**fresh, 'shards': {'Small': row}})
         self.assertIsNone(self.service.ref)
 
+    def test_release_page_requests_for_both_products(self):
+        source = 'a' * 40
+        for kind, product in [('compiler', 'Lean compilation cache'), ('report', 'Lean module report')]:
+            with self.subTest(kind=kind):
+                remote = transport.Remote(self.root, kind=kind)
+                remote.http = Service()
+                tag = remote.version(source)
+                part = tag + '-part-2'
+                repo = 'https://github.com/' + transport.host.REPO
+                latest = repo + '/releases/latest'
+                index = dict(kind=kind, version=tag, source=source, targets={}, shards={})
+                with patch.object(remote.http, 'api', wraps=remote.http.api) as api:
+                    for version, expected_title in [(tag, f'{product} · aaaaaaaa'),
+                                                    (part, f'{product} · Part 2 · aaaaaaaa')]:
+                        remote.catalog(version, create=True)
+                        page = remote.http.releases[version]
+                        self.assertEqual(page['name'], expected_title)
+                        self.assertEqual(page['body'].count(latest), 1)
+                    self.assertIn('Available after index verification', remote.http.releases[tag]['body'])
+                    self.assertIn(f'{repo}/releases/tag/{tag})', remote.http.releases[part]['body'])
+                    remote.present(index)
+                    remote.present(index)
+                    self.assertEqual(remote.http.releases[tag]['body'].splitlines()[0].count(latest), 1)
+
+                requests = []
+                for call in api.call_args_list:
+                    payload = json.loads(call.kwargs['payload'] or '{}')
+                    fields = {k: v for k, v in payload.items() if k not in ('name', 'body')}
+                    requests.append((call.args[0], call.kwargs['method'], fields))
+                common = dict(prerelease=False, target_commitish=source, make_latest='false')
+                self.assertEqual(requests, [
+                    ('releases/tags/' + tag, 'GET', {}), ('releases', 'POST', dict(common, tag_name=tag)),
+                    ('releases/tags/' + part, 'GET', {}), ('releases', 'POST', dict(common, tag_name=part)),
+                    ('releases/1', 'PATCH', {}),
+                ])
+                page = remote.http.releases[tag]
+                self.assertEqual(page['name'], f'{product} · aaaaaaaa')
+                self.assertNotRegex(page['body'], r'[一-鿿]')
+                legacy_title = 'Lean 模块报告' if kind == 'report' else 'Lean 编译缓存'
+                legacy_body = (f'[下载完整索引（index.json）]({repo}/releases/download/{tag}/index.json) · '
+                               f'[查看源码（aaaaaaaa）]({repo}/tree/{source})\n\n'
+                               '覆盖 **0** 个模块，共 **0** 个分片。本版发布 **0** 个，复用历史分片 **0** 个。\n\n'
+                               '按模块下载时，在索引中查 `targets[模块].shard`，再用 `shards[分片].version` 和 `.asset` 定位文件。')
+                for prefix in ('', f'[下载最新 Truth 与 DAG]({latest}) · '):
+                    page.update(name=legacy_title + ' · aaaaaaaa', body=prefix + legacy_body)
+                    remote.catalog(tag, refresh=True)
+                    remote.present(index)
+                    self.assertEqual(remote.http.page_updates, [page['id']])
+                page['body'] += ' stale'
+                remote.catalog(tag, refresh=True)
+                remote.present(index)
+                self.assertEqual(remote.http.page_updates, [page['id'], page['id']])
+                self.assertEqual(page['name'], f'{product} · aaaaaaaa')
+
     def test_release_page_links_to_local_overflow_and_inherited_shards(self):
         source = 'a'*40
         tag = transport.PREFIX + source
@@ -1286,14 +1359,14 @@ class VersionedShards(unittest.TestCase):
         for link in (f'{tag}/index.json', f'{tag}/v4.35.0-A.tar.gz', f'{tag}-part-2/v4.35.0-B.tar.gz',
                      f'/releases/tag/{old}'):
             self.assertIn(link, release['body'])
-        self.assertIn('本版发布 **2** 个，复用历史分片 **1** 个', release['body'])
+        self.assertIn('publishes **2** and reuses **1**', release['body'])
         self.remote.present(index)
         self.assertEqual(self.service.page_updates, [release['id']])
         for row in index['shards'].values():
             row['version'] = old
         self.remote.present(index)
-        self.assertIn('本版发布 **0** 个', release['body'])
-        self.assertNotIn('### 本版下载', release['body'])
+        self.assertIn('publishes **0**', release['body'])
+        self.assertNotIn('### Downloads for this release', release['body'])
 
     def test_release_page_names_mathlib_for_legacy_only_index(self):
         plan = self.plan('a'*40)
