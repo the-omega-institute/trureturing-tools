@@ -10,14 +10,20 @@ namespace StrataLint.Tests;
 public sealed partial class LeanCacheEnsureCommandTests
 {
     [Theory]
-    [InlineData("missing", "Missing prebuilt Git dependency leanInspectorInterface")]
-    [InlineData("wrong-head", "is not checked out")]
-    [InlineData("wrong-shape", "Reg workspace check failed")]
-    [InlineData("duplicate", "invalid trureturing-reg-workspace check response")]
-    [InlineData("owner-error", "stale override")]
-    [InlineData("matching", null)]
-    public void PrebuiltWriterUsesTheCheckedInterfaceRevision(string scenario, string? expected)
+    [InlineData(true, "missing", "Missing prebuilt Git dependency leanInspectorInterface")]
+    [InlineData(true, "wrong-head", "is not checked out")]
+    [InlineData(true, "wrong-shape", "Reg workspace check failed")]
+    [InlineData(true, "duplicate", "invalid trureturing-reg-workspace check response")]
+    [InlineData(true, "owner-error", "stale override")]
+    [InlineData(true, "edited", "interface bytes differ from the pin")]
+    [InlineData(true, "wrong-inventory-revision", "inventory selected a different revision")]
+    [InlineData(true, "matching", null)]
+    [InlineData(false, "edited", "interface bytes differ from the pin")]
+    [InlineData(false, "missing", null)]
+    [InlineData(false, "materialized-edited", "interface bytes differ from the pin")]
+    public void GuardedLakeUsesTheInventoriedInterfaceRevision(bool prebuilt, string scenario, string? expected)
     {
+        const string inventory = "/fixture/bin/trureturing-interface-inventory";
         using var repository = new TemporaryDirectory();
         var root = repository.Path;
         InitializeRepository(root);
@@ -28,7 +34,8 @@ public sealed partial class LeanCacheEnsureCommandTests
         var packages = Path.Combine(root, ".lake", "packages");
         Directory.CreateDirectory(Path.Combine(packages, "mathlib", ".git"));
         var checkout = Path.Combine(packages, "leanInspectorInterface");
-        if (scenario != "missing")
+        var needsMaterialization = scenario is "missing" or "materialized-edited";
+        if (!needsMaterialization)
             Directory.CreateDirectory(Path.Combine(checkout, ".git"));
         var revision = new string('a', 40);
         var mathlib = ReadPins(root).MathlibRevision;
@@ -62,27 +69,63 @@ public sealed partial class LeanCacheEnsureCommandTests
                 return Output(directory == checkout
                     ? (scenario == "wrong-head" ? new string('b', 40) : revision)
                     : mathlib);
+            if (file == inventory)
+            {
+                Assert.Equal([root], args);
+                Assert.Throws<IOException>(() => File.Open(installLock, FileMode.Open, FileAccess.Write, FileShare.None));
+                Assert.Null(LeanCacheWriterGuard.TryAcquire(Path.Combine(root, ".lake")));
+                Assert.True(Directory.Exists(Path.Combine(checkout, ".git")));
+                return scenario switch
+                {
+                    "edited" or "materialized-edited" => new ProcessOutput(1, [],
+                        Encoding.UTF8.GetBytes("interface bytes differ from the pin")),
+                    "wrong-inventory-revision" => Output($$"""{"revision":"{{new string('b', 40)}}"}"""),
+                    _ => Output($$"""{"revision":"{{revision}}"}"""),
+                };
+            }
             if (file == "lake")
             {
                 Assert.Throws<IOException>(() => File.Open(installLock, FileMode.Open, FileAccess.Write, FileShare.None));
+                Assert.Equal(["-d", "Reg", "env", "true"], args);
+                Assert.False(prebuilt);
+                Assert.True(needsMaterialization);
+                Directory.CreateDirectory(Path.Combine(checkout, ".git"));
                 return Output("");
             }
+            if (file == "dependent-lake")
+                return Output("");
             return null;
         });
-        var result = LeanCacheEnsureCommand.RunWithWriter(root, ["--prebuilt", "--", "lake", "env", "true"],
-            runner, new RecordingDirectoryCloner(), FileSystemLeanCacheStateProbe.Instance,
-            _ => throw new InvalidOperationException("prebuilt admission does not read cold consent"));
+        var arguments = prebuilt ? new[] { "--prebuilt", "--", "dependent-lake" } : ["--", "dependent-lake"];
+        var environment = new Dictionary<string, string>
+        {
+            ["FULL_BUILD"] = "0",
+            ["TRURETURING_INTERFACE_INVENTORY"] = inventory,
+        };
+        var previous = environment.Keys.ToDictionary(name => name, Environment.GetEnvironmentVariable);
+        CommandResult result;
+        try
+        {
+            foreach (var (name, value) in environment) Environment.SetEnvironmentVariable(name, value);
+            result = LeanCacheEnsureCommand.RunWithWriter(root, arguments,
+                runner, new RecordingDirectoryCloner(), FileSystemLeanCacheStateProbe.Instance,
+                _ => throw new InvalidOperationException("scoped admission does not read cold consent"));
+        }
+        finally
+        {
+            foreach (var (name, value) in previous) Environment.SetEnvironmentVariable(name, value);
+        }
         using var remediation = File.Open(installLock, FileMode.Open, FileAccess.Write, FileShare.None);
         if (expected is null)
         {
             Assert.True(result.Success, result.Error);
-            Assert.Equal("lake", runner.Invocations.Last().FileName);
+            Assert.Equal([inventory, "dependent-lake"], runner.Invocations.TakeLast(2).Select(call => call.FileName));
         }
         else
         {
             Assert.False(result.Success);
             Assert.Contains(expected, result.Error);
-            Assert.DoesNotContain(runner.Invocations, call => call.FileName == "lake");
+            Assert.DoesNotContain(runner.Invocations, call => call.FileName == "dependent-lake");
         }
 
         static ProcessOutput Output(string value) => new(0, Encoding.UTF8.GetBytes(value), []);

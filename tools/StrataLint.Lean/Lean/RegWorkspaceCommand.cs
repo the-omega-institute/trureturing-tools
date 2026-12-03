@@ -11,6 +11,7 @@ internal static class RegWorkspaceCommand
     private const string Program = "trureturing-reg-workspace";
     private const string Tool = "http:" + Program;
     private const string WorkspacePin = "reg-workspace.toml";
+    private const string InterfaceInventory = "trureturing-interface-inventory";
     internal const string InterfacePackage = "leanInspectorInterface";
 
     internal static string ConfigDirectory(string root) =>
@@ -53,6 +54,25 @@ internal static class RegWorkspaceCommand
             or TimeoutException or JsonException or InvalidOperationException or ArgumentException)
         {
             return $"Reg workspace check failed: {error.Message}. Run make install-tools";
+        }
+    }
+
+    internal static string? CheckInterface(string root, IWorktreeProcessRunner runner, string revision)
+    {
+        var executable = Environment.GetEnvironmentVariable("TRURETURING_INTERFACE_INVENTORY") is { Length: > 0 } path
+            ? path : InterfaceInventory;
+        try
+        {
+            // Alpha.4 checks Git identity and exact source/configuration bytes before resolving Lake paths.
+            using var response = JsonDocument.Parse(Run(runner, executable, [root], root));
+            if (response.RootElement.GetProperty("revision").GetString() != revision)
+                return $"Reg interface inventory selected a different revision than the workspace owner ({revision})";
+            return null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception
+            or TimeoutException or JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException)
+        {
+            return $"Reg interface inventory failed: {error.Message}";
         }
     }
 

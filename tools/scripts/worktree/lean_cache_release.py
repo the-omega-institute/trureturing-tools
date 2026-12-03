@@ -421,10 +421,14 @@ def prune(partition, tag, deadline, *, indexed=False):
         return pruned, str(error)
 
 
+def requires_tools_install_guard(root):
+    config = pathlib.Path(os.environ.get("TRURETURING_REG_CONFIG_DIR") or root / ".config/mise/conf.d")
+    return (root / "Meta/tools-release.json").is_file() or (config / "reg-workspace.toml").is_file()
+
+
 @contextlib.contextmanager
 def tools_install_guard(root):
-    config = pathlib.Path(os.environ.get("TRURETURING_REG_CONFIG_DIR") or root / ".config/mise/conf.d")
-    if not ((root / "Meta/tools-release.json").is_file() or (config / "reg-workspace.toml").is_file()):
+    if not requires_tools_install_guard(root):
         yield
         return
 

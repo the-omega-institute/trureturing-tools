@@ -82,6 +82,7 @@ internal static partial class LeanCacheEnsureCommand
         if (IsSymlink(lake)) return RefusedSymlink(root, pins.Sha256);
         var workspaceError = RegWorkspaceCommand.Check(root, config, runner, out var workspacePins);
         if (workspaceError is not null) return new CommandResult(false, string.Empty, workspaceError + "\n");
+        var interfaceRevision = workspacePins?.GetValueOrDefault(RegWorkspaceCommand.InterfacePackage);
 
         if (prebuilt)
         {
@@ -91,8 +92,7 @@ internal static partial class LeanCacheEnsureCommand
                     workspacePins.GetValueOrDefault(RegManifestAgreement.OmegaPackageName));
             if (omegaError is not null) return new CommandResult(false, string.Empty, omegaError + "\n");
             var packageError = CheckPrebuiltPackages(lake, pins, runner)
-                ?? CheckPrebuiltPackage(lake, runner, RegWorkspaceCommand.InterfacePackage,
-                    workspacePins?.GetValueOrDefault(RegWorkspaceCommand.InterfacePackage));
+                ?? CheckInterfaceCheckout(root, runner, interfaceRevision, materialize: false);
             if (packageError is not null)
                 return new CommandResult(false, string.Empty,
                     $"{packageError}. Run make lean-report-prepare for the selected scope.\n");
@@ -164,6 +164,7 @@ internal static partial class LeanCacheEnsureCommand
             ? pins.CheckOmegaWorkspace(root, runner, materialize: true)
             : LeanPinSet.CheckOmegaCheckout(root, runner, materialize: true,
                 workspacePins.GetValueOrDefault(RegManifestAgreement.OmegaPackageName));
+        inputError ??= CheckInterfaceCheckout(root, runner, interfaceRevision, materialize: true);
         if (inputError is not null) return new CommandResult(false, receipt, inputError + "\n");
         return RunGuardedCommand(root, command, runner, localArtifacts: !fullBuild, receipt, standardOutput, standardError);
     }
@@ -184,15 +185,42 @@ internal static partial class LeanCacheEnsureCommand
             if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.IndexOfAny(['/', '\\']) >= 0
                 || !LeanPinSet.ValidRevision(revision))
                 return "Invalid pinned Git package in lake-manifest.json";
-            var error = CheckPrebuiltPackage(lake, runner, name, revision);
+            var error = CheckPrebuiltPackage(lake, runner, name, revision!);
             if (error is not null) return error;
         }
         return null;
     }
 
-    private static string? CheckPrebuiltPackage(string lake, IWorktreeProcessRunner runner, string name, string? revision)
+    private static string? CheckInterfaceCheckout(
+        string root, IWorktreeProcessRunner runner, string? revision, bool materialize)
     {
         if (revision is null) return null;
+        var lake = Path.Combine(root, ".lake");
+        var name = RegWorkspaceCommand.InterfacePackage;
+        var packages = Path.Combine(lake, "packages");
+        var checkout = Path.Combine(packages, name);
+        if (new DirectoryInfo(packages).LinkTarget is not null || new DirectoryInfo(checkout).LinkTarget is not null)
+            return $"Cannot verify pinned Git dependency through a symlink at {checkout}";
+
+        var error = CheckPrebuiltPackage(lake, runner, name, revision);
+        if (error is not null)
+        {
+            if (!materialize) return error;
+            // Materialize from the locked Reg workspace before invoking the inventory.
+            var resolve = runner.Run("lake", ["-d", "Reg", "env", "true"], root,
+                LeanCacheProvisioner.DependencyFetchBudget);
+            if (resolve.ExitCode != 0)
+                return $"Lake could not prepare {name} at {revision}: "
+                    + Encoding.UTF8.GetString(resolve.StandardError).Trim();
+        }
+
+        if (!materialize && runner is ProductionWorktreeProcessRunner production)
+            runner = production.ForLocalArtifactReader();
+        return RegWorkspaceCommand.CheckInterface(root, runner, revision);
+    }
+
+    private static string? CheckPrebuiltPackage(string lake, IWorktreeProcessRunner runner, string name, string revision)
+    {
         var directory = Path.Combine(lake, "packages", name);
         if (!Path.Exists(Path.Combine(directory, ".git")))
             return $"Missing prebuilt Git dependency {name} at {revision}";
