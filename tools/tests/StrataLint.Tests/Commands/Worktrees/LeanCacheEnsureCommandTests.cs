@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using StrataLint.Cli;
 using StrataLint.Engine;
 
@@ -8,6 +9,56 @@ namespace StrataLint.Tests;
 [Collection("Lean cache environment")]
 public sealed partial class LeanCacheEnsureCommandTests
 {
+    [Fact]
+    public void InspectorOverridesAreBoundToTheRegPinForBothConsumers()
+    {
+        using var repository = new TemporaryDirectory();
+        InitializeRepository(repository.Path);
+        var root = repository.Path;
+        var pins = ReadPins(root);
+        var runner = new RecordingWorktreeProcessRunner();
+        var marker = Path.Combine(root, RegManifestAgreement.ComponentPin);
+        var manifest = Path.Combine(root, RegManifestAgreement.ManifestPath);
+        var entry = JsonNode.Parse("""
+            {"name":"leanInspectorInterface","type":"git","subDir":"reg-interface",
+             "url":"https://github.com/the-omega-institute/trureturing-harness-lean",
+             "rev":"6d62d51d68b590b4d7aece5cfe095c9bd086d0fc",
+             "inputRev":"6d62d51d68b590b4d7aece5cfe095c9bd086d0fc","inherited":false}
+            """)!.AsObject();
+        var reg = JsonNode.Parse(File.ReadAllText(manifest))!;
+        var regPackages = reg["packages"]!.AsArray();
+        regPackages.Remove(regPackages.Single(item => item!["name"]!.GetValue<string>() == "leanInspectorInterface"));
+        regPackages.Add(entry);
+        File.WriteAllText(manifest, reg.ToJsonString());
+
+        Assert.Null(pins.CheckInspectorWorkspaces(root, runner, materialize: false));
+        Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+        File.WriteAllText(marker, "");
+        Assert.Contains("Missing", pins.CheckInspectorWorkspaces(root, runner, materialize: false));
+        var inherited = (JsonObject)entry.DeepClone();
+        inherited["inherited"] = true;
+        foreach (var workspace in new[] { RegManifestAgreement.Inspector, RegManifestAgreement.RegInspector })
+        {
+            var path = Path.Combine(root, workspace, RegManifestAgreement.OverridePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var content = new JsonObject
+            {
+                ["version"] = "1.3.0",
+                ["packages"] = new JsonArray(inherited.DeepClone()),
+            };
+            File.WriteAllText(path, content.ToJsonString());
+        }
+        Assert.Null(pins.CheckInspectorWorkspaces(root, runner, materialize: false));
+
+        var downstream = Path.Combine(root, RegManifestAgreement.RegInspector, RegManifestAgreement.OverridePath);
+        var mismatched = JsonNode.Parse(File.ReadAllText(downstream))!;
+        mismatched["packages"]![0]!["subDir"] = "wrong-directory";
+        File.WriteAllText(downstream, mismatched.ToJsonString());
+        Assert.Contains("matching the Reg interface pin",
+            pins.CheckInspectorWorkspaces(root, runner, materialize: false));
+        Assert.Empty(runner.Invocations);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

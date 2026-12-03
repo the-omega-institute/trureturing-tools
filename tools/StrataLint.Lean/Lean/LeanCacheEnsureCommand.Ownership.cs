@@ -73,9 +73,9 @@ internal static partial class LeanCacheEnsureCommand
         {
             var lake = Path.Combine(root, ".lake");
             if (IsSymlink(lake)) return RefusedSymlink(root, pins.Sha256);
-            var omegaError = pins.CheckOmegaWorkspace(root, runner, materialize: false);
-            if (omegaError is not null) return new CommandResult(false, string.Empty, omegaError + "\n");
-            var packageError = CheckPrebuiltPackages(lake, pins, runner);
+            var inspectorError = pins.CheckInspectorWorkspaces(root, runner, materialize: false);
+            if (inspectorError is not null) return new CommandResult(false, string.Empty, inspectorError + "\n");
+            var packageError = CheckPrebuiltPackages(root, lake, pins, runner);
             if (packageError is not null)
                 return new CommandResult(false, string.Empty,
                     $"{packageError}. Run make lean-report-prepare for the selected scope.\n");
@@ -143,22 +143,25 @@ internal static partial class LeanCacheEnsureCommand
             receipt = RecordColdBuildConsent(receipt);
         }
 
-        var inputError = pins.CheckOmegaWorkspace(root, runner, materialize: true);
+        var inputError = pins.CheckInspectorWorkspaces(root, runner, materialize: true);
         if (inputError is not null) return new CommandResult(false, receipt, inputError + "\n");
         return RunGuardedCommand(root, command, runner, localArtifacts: !fullBuild, receipt, standardOutput, standardError);
     }
 
-    private static string? CheckPrebuiltPackages(string lake, LeanPinSet pins, IWorktreeProcessRunner runner)
+    private static string? CheckPrebuiltPackages(string root, string lake, LeanPinSet pins, IWorktreeProcessRunner runner)
     {
         // The Reg and report host manifests already agree with these root Git pins.
         // Lake restores compiler artifacts from its store, but loading a workspace
         // would materialize a missing checkout or switch it to the requested commit.
         using var manifest = JsonDocument.Parse(pins.LakeManifest);
-        foreach (var package in manifest.RootElement.GetProperty("packages").EnumerateArray())
+        var packages = manifest.RootElement.GetProperty("packages").EnumerateArray().ToList();
+        if (LeanPinSet.ReadRegInterfacePin(root) is { } regInterface)
+            packages.Add(JsonSerializer.SerializeToElement(regInterface));
+        foreach (var package in packages)
         {
             if (package.GetProperty("type").GetString() != "git") continue;
             var name = package.GetProperty("name").GetString();
-            // CheckOmegaWorkspace already checked the checkout under the writer guard.
+            // CheckInspectorWorkspaces already checked the checkout under the writer guard.
             if (name == RegManifestAgreement.OmegaPackageName) continue;
             var revision = package.GetProperty("rev").GetString();
             if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.IndexOfAny(['/', '\\']) >= 0
