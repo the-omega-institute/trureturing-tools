@@ -781,7 +781,26 @@ class VersionedShards(unittest.TestCase):
             report.publish(first)
         self.assertEqual(report.published(first['version']), first)
         second = index(b)
-        report.stage_index(second)
+        output = self.root / 'stage-output'
+        checksum = hashlib.sha256(transport.json_body(second)).hexdigest()
+        config = {'TRURETURING_REPORT_READBACK_ROOT': str(self.root), 'GITHUB_OUTPUT': str(output)}
+        def readback(command, **options):
+            self.assertEqual(command[:-1], ['mise', '-C', str(self.root), 'exec', 'http:chrono-host-release',
+                             '--', 'chrono-host-release', 'verify-release-readback', transport.CANDIDATE, checksum])
+            self.assertEqual(json.loads(options['input'])['name'], transport.CANDIDATE)
+            self.assertEqual(Path(command[-1]).read_bytes(), transport.json_body(second))
+            return subprocess.CompletedProcess(command, 0, (checksum + '\n').encode())
+        with patch.dict(transport.os.environ, config), patch.object(subprocess, 'run', side_effect=readback) as reader:
+            report.stage_index(second)
+            report.stage_index(second)
+            self.assertEqual(reader.call_count, 2)
+            self.assertEqual(output.read_text().splitlines(), ['report_sha256=' + checksum] * 2)
+            output.unlink()
+            reader.side_effect = None
+            reader.return_value = subprocess.CompletedProcess([], 0, b'wrong\n')
+            with self.assertRaisesRegex(ValueError, 'unexpected report index digest'):
+                report.stage_index(second)
+            self.assertFalse(output.exists())
         self.assertEqual(report.staged_index(second['version']), second)
         self.assertIsNone(report.published(second['version']))
         self.assertIn((second['version'], transport.CANDIDATE), self.service.files)
