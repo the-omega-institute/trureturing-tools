@@ -1,62 +1,83 @@
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using StrataLint.Cli;
 using StrataLint.Engine;
+using StrataLint.Runtime;
 
 namespace StrataLint.Tests;
 
 [Collection("Lean cache environment")]
 public sealed partial class LeanCacheEnsureCommandTests
 {
-    [Fact]
-    public void InspectorOverridesAreBoundToTheRegPinForBothConsumers()
+    [Theory]
+    [InlineData("missing", "Missing prebuilt Git dependency leanInspectorInterface")]
+    [InlineData("wrong-head", "is not checked out")]
+    [InlineData("wrong-shape", "Reg workspace check failed")]
+    [InlineData("duplicate", "invalid trureturing-reg-workspace check response")]
+    [InlineData("owner-error", "stale override")]
+    [InlineData("matching", null)]
+    public void PrebuiltWriterUsesTheCheckedInterfaceRevision(string scenario, string? expected)
     {
         using var repository = new TemporaryDirectory();
-        InitializeRepository(repository.Path);
+        using var controller = new TemporaryDirectory();
         var root = repository.Path;
-        var pins = ReadPins(root);
-        var runner = new RecordingWorktreeProcessRunner();
-        var marker = Path.Combine(root, RegManifestAgreement.ComponentPin);
-        var manifest = Path.Combine(root, RegManifestAgreement.ManifestPath);
-        var entry = JsonNode.Parse("""
-            {"name":"leanInspectorInterface","type":"git","subDir":"reg-interface",
-             "url":"https://github.com/the-omega-institute/trureturing-harness-lean",
-             "rev":"6d62d51d68b590b4d7aece5cfe095c9bd086d0fc",
-             "inputRev":"6d62d51d68b590b4d7aece5cfe095c9bd086d0fc","inherited":false}
-            """)!.AsObject();
-        var reg = JsonNode.Parse(File.ReadAllText(manifest))!;
-        var regPackages = reg["packages"]!.AsArray();
-        regPackages.Remove(regPackages.Single(item => item!["name"]!.GetValue<string>() == "leanInspectorInterface"));
-        regPackages.Add(entry);
-        File.WriteAllText(manifest, reg.ToJsonString());
-
-        Assert.Null(pins.CheckInspectorWorkspaces(root, runner, materialize: false));
-        Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
-        File.WriteAllText(marker, "");
-        Assert.Contains("Missing", pins.CheckInspectorWorkspaces(root, runner, materialize: false));
-        var inherited = (JsonObject)entry.DeepClone();
-        inherited["inherited"] = true;
-        foreach (var workspace in new[] { RegManifestAgreement.Inspector, RegManifestAgreement.RegInspector })
+        InitializeRepository(root);
+        var config = Path.Combine(controller.Path, ".config/mise/conf.d");
+        Directory.CreateDirectory(config);
+        File.WriteAllText(Path.Combine(config, "reg-interface.toml"), "");
+        var packages = Path.Combine(root, ".lake", "packages");
+        Directory.CreateDirectory(Path.Combine(packages, "mathlib", ".git"));
+        var checkout = Path.Combine(packages, "leanInspectorInterface");
+        if (scenario != "missing")
+            Directory.CreateDirectory(Path.Combine(checkout, ".git"));
+        var revision = new string('a', 40);
+        var mathlib = ReadPins(root).MathlibRevision;
+        const string owner = "/fixture/bin/trureturing-reg-workspace";
+        var runner = new ScriptedWorktreeProcessRunner(new RecordingWorktreeProcessRunner(), (file, args, directory) =>
         {
-            var path = Path.Combine(root, workspace, RegManifestAgreement.OverridePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var content = new JsonObject
+            if (file == "env")
             {
-                ["version"] = "1.3.0",
-                ["packages"] = new JsonArray(inherited.DeepClone()),
-            };
-            File.WriteAllText(path, content.ToJsonString());
+                Assert.Equal($"MISE_CEILING_PATHS={Path.GetDirectoryName(config)}", args[1]);
+                Assert.Equal(config, args[4]);
+                return Output(args[5] == "ls" ? "[{}]" : owner);
+            }
+            if (file == owner)
+            {
+                Assert.Equal(["check", root], args);
+                using var guard = LeanCacheWriterGuard.TryAcquire(Path.Combine(root, ".lake"));
+                Assert.Null(guard);
+                return scenario switch
+                {
+                    "wrong-shape" => Output("[]"),
+                    "duplicate" => Output($$"""{"leanInspectorInterface":"{{revision}}","leanInspectorInterface":"{{revision}}"}"""),
+                    "owner-error" => new ProcessOutput(1, [], Encoding.UTF8.GetBytes("stale override")),
+                    _ => Output($$"""{"leanInspectorInterface":"{{revision}}"}"""),
+                };
+            }
+            if (file == "git")
+                return Output(directory == checkout
+                    ? (scenario == "wrong-head" ? new string('b', 40) : revision)
+                    : mathlib);
+            if (file == "lake")
+                return Output("");
+            return null;
+        });
+        var result = LeanCacheEnsureCommand.RunWithWriter(root, ["--prebuilt", "--", "lake", "env", "true"],
+            runner, new RecordingDirectoryCloner(), FileSystemLeanCacheStateProbe.Instance,
+            variable => variable == "TRURETURING_REG_CONFIG_DIR" ? config : null);
+        if (expected is null)
+        {
+            Assert.True(result.Success, result.Error);
+            Assert.Equal("lake", runner.Invocations.Last().FileName);
         }
-        Assert.Null(pins.CheckInspectorWorkspaces(root, runner, materialize: false));
+        else
+        {
+            Assert.False(result.Success);
+            Assert.Contains(expected, result.Error);
+            Assert.DoesNotContain(runner.Invocations, call => call.FileName == "lake");
+        }
 
-        var downstream = Path.Combine(root, RegManifestAgreement.RegInspector, RegManifestAgreement.OverridePath);
-        var mismatched = JsonNode.Parse(File.ReadAllText(downstream))!;
-        mismatched["packages"]![0]!["subDir"] = "wrong-directory";
-        File.WriteAllText(downstream, mismatched.ToJsonString());
-        Assert.Contains("matching the Reg interface pin",
-            pins.CheckInspectorWorkspaces(root, runner, materialize: false));
-        Assert.Empty(runner.Invocations);
+        static ProcessOutput Output(string value) => new(0, Encoding.UTF8.GetBytes(value), []);
     }
 
     [Theory]

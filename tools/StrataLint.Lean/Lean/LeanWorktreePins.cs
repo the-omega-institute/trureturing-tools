@@ -2,7 +2,6 @@ using StrataLint.Runtime;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 using StrataLint.Engine;
@@ -64,36 +63,28 @@ internal sealed record LeanPinSet(byte[] LeanToolchain, byte[] LakeManifest, str
         }
     }
 
-    internal static JsonObject? ReadRegInterfacePin(string root)
-    {
-        if (!File.Exists(Path.Combine(root, RegManifestAgreement.ComponentPin))) return null;
-        // The checked-out manifests have already passed the released Reg verifier.
-        var reg = JsonNode.Parse(File.ReadAllText(Path.Combine(root, RegManifestAgreement.ManifestPath), StrictUtf8))!;
-        return (JsonObject)reg["packages"]!.AsArray().Single(
-            entry => entry!["name"]!.GetValue<string>() == "leanInspectorInterface")!;
-    }
-
-    internal string? CheckInspectorWorkspaces(string root, IWorktreeProcessRunner runner, bool materialize)
+    internal string? CheckOmegaWorkspace(string root, IWorktreeProcessRunner runner, bool materialize)
     {
         using var document = JsonDocument.Parse(LakeManifest);
-        var omega = RegManifestAgreement.OmegaPackage(document.RootElement);
-        var regInterface = (JsonObject?)ReadRegInterfacePin(root)?.DeepClone();
-        if (regInterface is not null) regInterface["inherited"] = true;
+        if (RegManifestAgreement.OmegaPackage(document.RootElement) is not { } omega) return null;
 
         foreach (var workspace in RegManifestAgreement.InspectorWorkspaces)
         {
-            var expectedInterface = workspace == RegManifestAgreement.InspectorInterface ? null : regInterface;
-            if (omega is null && expectedInterface is null) continue;
             var relative = Path.Combine(workspace, RegManifestAgreement.OverridePath);
             var path = Path.Combine(root, relative);
             if (!File.Exists(path))
                 return $"Missing {relative}. Run make install-tools";
-            var error = ValidateInspectorOverrides(omega, expectedInterface, File.ReadAllText(path, StrictUtf8));
+            var error = RegManifestAgreement.ValidateOmegaOverride(omega, File.ReadAllText(path, StrictUtf8));
             if (error is not null) return $"Invalid {relative}: {error}. Run make install-tools";
         }
 
-        if (omega is not { } omegaPin) return null;
-        var revision = omegaPin.GetProperty("rev").GetString()!;
+        return CheckOmegaCheckout(root, runner, materialize, omega.GetProperty("rev").GetString()!);
+    }
+
+    internal static string? CheckOmegaCheckout(
+        string root, IWorktreeProcessRunner runner, bool materialize, string? revision)
+    {
+        if (revision is null) return null;
         var directory = Path.Combine(root, ".lake", "packages", RegManifestAgreement.OmegaPackageName);
         var errorBefore = InspectOmegaCheckout(directory, revision, runner, out var matches);
         if (errorBefore is not null || matches) return errorBefore;
@@ -113,32 +104,6 @@ internal sealed record LeanPinSet(byte[] LeanToolchain, byte[] LakeManifest, str
             ? $"Pinned Git dependency {RegManifestAgreement.OmegaPackageName} is not checked out at {revision}"
             : $"Missing pinned Git dependency {RegManifestAgreement.OmegaPackageName} at {revision}";
         return reason + ". Run make lean-report-prepare for the selected scope.";
-    }
-
-    private static string? ValidateInspectorOverrides(JsonElement? omega, JsonObject? regInterface, string contents)
-    {
-        if (regInterface is null && omega is { } original)
-            return RegManifestAgreement.ValidateOmegaOverride(original, contents);
-        try
-        {
-            if (JsonNode.Parse(contents) is not JsonObject manifest || manifest["packages"] is not JsonArray packages)
-                return "expected Lake package overrides";
-            var matches = packages.Where(entry =>
-                entry?["name"]?.GetValue<string>() == "leanInspectorInterface").ToArray();
-            if (matches.Length != 1 || !JsonNode.DeepEquals(matches[0], regInterface))
-                return "expected a single inherited Git override matching the Reg interface pin";
-            packages.Remove(matches[0]);
-            if (omega is { } omegaPin)
-                return RegManifestAgreement.ValidateOmegaOverride(omegaPin, manifest.ToJsonString());
-            if (packages.Count != 0 || manifest["version"]?.GetValue<string>() != "1.3.0")
-                return "unexpected inspector package overrides or Lake schema";
-            return null;
-        }
-        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException
-            or ArgumentException)
-        {
-            return error.Message;
-        }
     }
 
     internal string? CheckOmegaBeforeProvision(string root, IWorktreeProcessRunner runner)
