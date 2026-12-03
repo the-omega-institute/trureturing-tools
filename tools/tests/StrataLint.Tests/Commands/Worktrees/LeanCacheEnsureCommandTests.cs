@@ -24,7 +24,8 @@ public sealed partial class LeanCacheEnsureCommandTests
         InitializeRepository(root);
         var config = Path.Combine(controller.Path, ".config/mise/conf.d");
         Directory.CreateDirectory(config);
-        File.WriteAllText(Path.Combine(config, "reg-interface.toml"), "");
+        File.WriteAllText(Path.Combine(config, "reg-workspace.toml"), "");
+        var installLock = Path.Combine(root, "build", "tools-releases", "install.lock");
         var packages = Path.Combine(root, ".lake", "packages");
         Directory.CreateDirectory(Path.Combine(packages, "mathlib", ".git"));
         var checkout = Path.Combine(packages, "leanInspectorInterface");
@@ -37,13 +38,17 @@ public sealed partial class LeanCacheEnsureCommandTests
         {
             if (file == "env")
             {
-                Assert.Equal($"MISE_CEILING_PATHS={Path.GetDirectoryName(config)}", args[1]);
-                Assert.Equal(config, args[4]);
-                return Output(args[5] == "ls" ? "[{}]" : owner);
+                Assert.Equal([
+                    "MISE_OVERRIDE_CONFIG_FILENAMES=reg-workspace.toml",
+                    $"MISE_CEILING_PATHS={Path.GetDirectoryName(config)}",
+                    "mise", "-C", config, "which", "trureturing-reg-workspace", "--tool", "http:trureturing-reg-workspace",
+                ], args);
+                return Output(owner);
             }
             if (file == owner)
             {
                 Assert.Equal(["check", root], args);
+                Assert.Throws<IOException>(() => File.Open(installLock, FileMode.Open, FileAccess.Write, FileShare.None));
                 using var guard = LeanCacheWriterGuard.TryAcquire(Path.Combine(root, ".lake"));
                 Assert.Null(guard);
                 return scenario switch
@@ -59,12 +64,16 @@ public sealed partial class LeanCacheEnsureCommandTests
                     ? (scenario == "wrong-head" ? new string('b', 40) : revision)
                     : mathlib);
             if (file == "lake")
+            {
+                Assert.Throws<IOException>(() => File.Open(installLock, FileMode.Open, FileAccess.Write, FileShare.None));
                 return Output("");
+            }
             return null;
         });
         var result = LeanCacheEnsureCommand.RunWithWriter(root, ["--prebuilt", "--", "lake", "env", "true"],
             runner, new RecordingDirectoryCloner(), FileSystemLeanCacheStateProbe.Instance,
             variable => variable == "TRURETURING_REG_CONFIG_DIR" ? config : null);
+        using var remediation = File.Open(installLock, FileMode.Open, FileAccess.Write, FileShare.None);
         if (expected is null)
         {
             Assert.True(result.Success, result.Error);

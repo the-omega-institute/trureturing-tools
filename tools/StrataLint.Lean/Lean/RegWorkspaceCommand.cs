@@ -21,16 +21,12 @@ internal static class RegWorkspaceCommand
             var config = Path.GetFullPath(string.IsNullOrEmpty(controller)
                 ? Path.Combine(root, ".config/mise/conf.d")
                 : controller);
-            if (!File.Exists(Path.Combine(config, "reg-interface.toml"))) return null;
+            if (!File.Exists(Path.Combine(config, "reg-workspace.toml"))) return null;
 
-            string[] mise = ["MISE_OVERRIDE_CONFIG_FILENAMES=reg-interface.toml",
-                $"MISE_CEILING_PATHS={Path.GetDirectoryName(config)}", "mise", "-C", config];
-            var requests = Run(runner, "env", [.. mise, "ls", "--current", "--project", "--json", Tool], root);
-            using var configured = JsonDocument.Parse(requests);
-            if (configured.RootElement.GetArrayLength() == 0) return null;
-
-            var path = Encoding.UTF8.GetString(
-                Run(runner, "env", [.. mise, "which", Program, "--tool", Tool], root)).Trim();
+            var args = new[] { "MISE_OVERRIDE_CONFIG_FILENAMES=reg-workspace.toml",
+                $"MISE_CEILING_PATHS={Path.GetDirectoryName(config)}",
+                "mise", "-C", config, "which", Program, "--tool", Tool };
+            var path = Encoding.UTF8.GetString(Run(runner, "env", args, root)).Trim();
             using var response = JsonDocument.Parse(Run(runner, path, ["check", root], root));
             var selected = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var entry in response.RootElement.EnumerateObject())

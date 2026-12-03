@@ -318,6 +318,27 @@ internal sealed class LeanCacheGuard : IDisposable
 
     internal static LeanCacheGuard? TryAcquireExclusive(string lake) => TryAcquire(lake, shared: false);
 
+    internal static LeanCacheGuard? TryAcquireToolsInstall(string root)
+    {
+        try
+        {
+            var build = Path.Combine(PhysicalPath(root), "build");
+            var cache = Path.Combine(build, "tools-releases");
+            foreach (var directory in new[] { build, cache })
+            {
+                if (new DirectoryInfo(directory).LinkTarget is not null) return null;
+                Directory.CreateDirectory(directory);
+            }
+
+            var path = Path.Combine(cache, "install.lock");
+            return new FileInfo(path).LinkTarget is null ? TryAcquireFile(path, shared: true) : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     internal static string PhysicalPath(string path)
     {
         var full = Path.GetFullPath(path);
@@ -353,11 +374,16 @@ internal sealed class LeanCacheGuard : IDisposable
         Directory.CreateDirectory(directory);
         var address = Convert.ToHexStringLower(SHA256.HashData(
             Encoding.UTF8.GetBytes(PhysicalPath(lake))));
+        return TryAcquireFile(Path.Combine(directory, address + ".lock"), shared);
+    }
+
+    private static LeanCacheGuard? TryAcquireFile(string path, bool shared)
+    {
         FileStream stream;
         try
         {
             stream = new FileStream(
-                Path.Combine(directory, address + ".lock"),
+                path,
                 FileMode.OpenOrCreate,
                 FileAccess.ReadWrite,
                 FileShare.ReadWrite | FileShare.Delete);

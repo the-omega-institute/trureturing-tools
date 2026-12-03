@@ -45,6 +45,13 @@ internal static partial class LeanCacheEnsureCommand
             return new CommandResult(false, string.Empty,
                 "full build requires explicit FULL_BUILD=1; pass nonempty module targets for a scoped build\n", 2);
 
+        // Pin admission reads the installed archive manifests before the workspace check.
+        // Take this lock before the .lake cache writer guard.
+        using var toolsInstall = LeanCacheGuard.TryAcquireToolsInstall(root);
+        if (toolsInstall is null)
+            return FailureReceipt("busy", root, donor: null, method: "none", pinSha256: null,
+                "tools installation guard is busy or unavailable");
+
         var pins = LeanPinSet.TryReadWorktree(root, out var pinReason);
         if (pins is null)
         {
