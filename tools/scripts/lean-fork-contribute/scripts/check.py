@@ -56,6 +56,25 @@ def select(root, base, modules):
     return sorted(roots), sorted(paths)
 
 
+def build_scribe(root, dotnet, environment, artifacts, *properties):
+    run([dotnet, "build", "tools/StrataLint.Scribe/StrataLint.Scribe.csproj",
+         "--configuration", "Release", "--nologo", "--verbosity", "quiet",
+         "--artifacts-path", str(artifacts), *properties], root, env=environment)
+    return artifacts / "bin/StrataLint.Scribe/release/StrataLint.Scribe.dll"
+
+
+def read_scribe_inputs(root, dotnet, environment, manifest, artifacts):
+    component = root / "Meta/fork-scribe-inputs"
+    if (component / "mise.toml").is_file():
+        reader = ["mise", "-C", str(component), "exec", "http:trureturing-scribe-lean-inputs",
+                  "--", "trureturing-scribe"]
+    else:
+        # The independent emitter can complete without building the legacy reader.
+        reader = [dotnet, str(build_scribe(root, dotnet, environment, artifacts))]
+    return run([*reader, "lean-inputs", "--paths-from", str(manifest)],
+               root, env=environment, capture=True).stdout.splitlines()
+
+
 def check(args):
     root = Path(git(args.repository, "rev-parse", "--show-toplevel").strip()).resolve()
     git_dir = Path(git(root, "rev-parse", "--absolute-git-dir").strip()).resolve()
@@ -78,9 +97,8 @@ def check(args):
         scribe_inputs = []
         if any(path.endswith(".scribe.cs") for path in paths):
             run(["make", "emit", "BASE=" + base, "PATHS=" + str(manifest)], root, env=environment)
-            scribe_dll = root / "tools/StrataLint.Scribe/bin/Release/net10.0/StrataLint.Scribe.dll"
-            scribe_inputs = run([dotnet, str(scribe_dll), "lean-inputs", "--paths-from", str(manifest)],
-                                root, env=environment, capture=True).stdout.splitlines()
+            scribe_inputs = read_scribe_inputs(root, dotnet, environment, manifest,
+                                              scratch / "reader-artifacts")
         roots = sorted(set(roots) | {lean_path(module) for module in scribe_inputs})
         targets = " ".join(path.removesuffix(".lean").replace("/", ".") for path in roots)
         run(["make", "lean-report-prepare", "LEAN_TARGETS=" + targets], root, env=environment)
@@ -99,13 +117,9 @@ def check(args):
         }))
         source = scratch / "ScopedHost.cs"
         shutil.copyfile(assets / "ScopedHost.cs.template", source)
-        artifacts = scratch / "artifacts"
-        run([dotnet, "build", "tools/StrataLint.Scribe/StrataLint.Scribe.csproj",
-             "--configuration", "Release", "--nologo", "--verbosity", "quiet",
-             "--artifacts-path", str(artifacts),
-             "-p:DirectoryBuildTargetsPath=" + str(assets / "ScopedHost.targets"),
-             "-p:ForkScopedHostSource=" + str(source)], root, env=environment)
-        host = artifacts / "bin/StrataLint.Scribe/release/StrataLint.Scribe.dll"
+        host = build_scribe(root, dotnet, environment, scratch / "artifacts",
+                            "-p:DirectoryBuildTargetsPath=" + str(assets / "ScopedHost.targets"),
+                            "-p:ForkScopedHostSource=" + str(source))
         run([dotnet, str(host), str(request)], root, env=environment)
     print("FORK_CHECK_OK base=" + base + " targets=" + targets)
 
