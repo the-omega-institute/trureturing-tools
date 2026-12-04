@@ -60,6 +60,7 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
     private readonly IGitProcessRunner processRunner;
     private readonly string gitExecutable;
     private readonly TimeSpan gitTimeout;
+    private readonly string admissionExecutable;
 
     internal GitRepositoryGateway(string root)
         : this(root, new ProductionGitProcessRunner(), "git", TimeSpan.FromSeconds(120))
@@ -78,7 +79,8 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
         string root,
         IGitProcessRunner processRunner,
         string gitExecutable,
-        TimeSpan gitTimeout)
+        TimeSpan gitTimeout,
+        string? admissionExecutable = null)
     {
         this.root = Path.GetFullPath(root);
         this.processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
@@ -88,6 +90,8 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
         this.gitTimeout = gitTimeout > TimeSpan.Zero
             ? gitTimeout
             : throw new ArgumentOutOfRangeException(nameof(gitTimeout));
+        this.admissionExecutable = admissionExecutable
+            ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "trureturing-admission"));
     }
 
     public AdmissionTopologyOutcome InspectAdmissionTopology()
@@ -133,7 +137,10 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
     public PreparedRepository PrepareSourceOrScope(string revision, RawRepositorySnapshot current) =>
         Prepare(revision, current);
 
-    private PreparedRepository Prepare(string? protectedBase, RawRepositorySnapshot? current)
+    public PreparedRepository PrepareDelta(string revision, RawRepositorySnapshot current) =>
+        Prepare(revision, current, delta: true);
+
+    private PreparedRepository Prepare(string? protectedBase, RawRepositorySnapshot? current, bool delta = false)
     {
         if (protectedBase is null || protectedBase.Length != 40 || !protectedBase.All(char.IsAsciiHexDigit))
             throw new InvalidOperationException("delta requires an explicit 40-hex base commit SHA");
@@ -142,8 +149,14 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
             throw new InvalidOperationException("base must name the commit itself");
 
         ImmutableArray<string> retired = default;
-        var changes = ReadRawChanges(revision, current is null ? null : () => retired = ReadRetiredTools(revision, current));
-        return new PreparedRepository(revision, RawChangeSet.CreateWithKinds(changes), retired);
+        ProtectedDeltaBaseline? deltaBaseline = null;
+        var changes = ReadRawChanges(revision, current is null ? null : (count, pinKind) =>
+        {
+            if (!delta) return retired = ReadRetiredTools(revision, current);
+            (retired, deltaBaseline) = ReadRetiredDelta(revision, current, count, pinKind);
+            return retired;
+        });
+        return new PreparedRepository(revision, RawChangeSet.CreateWithKinds(changes), retired, deltaBaseline);
     }
 
     public IReadOnlySet<string>? ChangedPathsBetween(string fromCommit, string toCommit)
@@ -167,7 +180,7 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
             .Where(static change => change.Kind != RawChangeKind.Copied));
 
     private (string Path, RawChangeKind Kind)[] ReadRawChanges(string revision,
-        Func<ImmutableArray<string>>? readRetiredTools = null)
+        Func<int, RawChangeKind, ImmutableArray<string>>? readRetiredTools = null)
     {
         var changes = ParseChanges(ReadNameStatus(revision))
             .GroupBy(static change => change.Path, StringComparer.Ordinal)
@@ -180,11 +193,11 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
                 retained.Add(path);
         }
         if (retained.Count > 0) ReconcileRetainedFiles(revision, retained, changes);
-        if (changes.ContainsKey(ToolsRelease.PinPath))
+        if (changes.TryGetValue(ToolsRelease.PinPath, out var pinKind))
         {
+            var retired = readRetiredTools?.Invoke(changes.Count, pinKind) ?? default;
             foreach (var path in changes.Keys.Where(path => path.StartsWith("tools/", StringComparison.Ordinal)).ToArray())
                 changes.Remove(path);
-            var retired = readRetiredTools?.Invoke() ?? default;
             var releaseChanges = retired.IsDefault ? ToolsRelease.Changes(root, revision)
                 : retired.Select(path => (path, RawChangeKind.Deleted));
             foreach (var (path, kind) in releaseChanges)

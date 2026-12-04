@@ -102,10 +102,11 @@ internal static partial class RepositoryRules
         }).ToArray());
     }
 
-    internal static TestProjectTopologyResult EvaluateSnapshots(RepositorySnapshot protectedBase, RepositorySnapshot candidate)
+    internal static TestProjectTopologyResult EvaluateSnapshots(RepositorySnapshot protectedBase,
+        RepositorySnapshot candidate, IReadOnlyDictionary<string, string>? retiredProjects = null)
     {
         var currentFiles = ReleasedTopologyProjects.Read(candidate, protectedBase);
-        var baseFiles = ReleasedTopologyProjects.Read(protectedBase, candidate);
+        var baseFiles = retiredProjects ?? ReleasedTopologyProjects.Read(protectedBase, candidate);
         var currentProjects = EngineeringProjectRegistry.Read(candidate, currentFiles.Keys).Projects;
         var currentPaths = currentProjects.Select(project => project.Path).ToHashSet(StringComparer.Ordinal);
         var baseProjects = EngineeringProjectRegistry.ReadBase(protectedBase, candidate, baseFiles.Keys)

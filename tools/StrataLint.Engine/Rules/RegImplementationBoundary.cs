@@ -10,6 +10,16 @@ internal static class RegImplementationBoundary
 {
     private const string Lakefile = "Reg/lakefile.toml";
     private readonly record struct Edge(string Path, string Dependency);
+    private sealed class UnavailableSource : Exception;
+
+    internal static bool CanReadHistoricalClosure(RepositorySnapshot baseline)
+    {
+        try { _ = Collect(baseline, requireHistoricalToolBodies: true); }
+        catch (UnavailableSource) { return false; }
+        // The rule owns these diagnostics and will emit them in its normal execution.
+        catch (Exception error) when (error is TomlException or FormatException or LeanSourceExtractionException) { }
+        return true;
+    }
 
     internal static ImmutableArray<RuleFinding> Evaluate(DeltaRuleContext context)
     {
@@ -40,7 +50,7 @@ internal static class RegImplementationBoundary
         return findings.ToImmutable();
     }
 
-    private static HashSet<Edge> Collect(RepositorySnapshot snapshot)
+    private static HashSet<Edge> Collect(RepositorySnapshot snapshot, bool requireHistoricalToolBodies = false)
     {
         var edges = new HashSet<Edge>();
         // RegManifestAgreement owns the missing-package/configuration diagnostic.
@@ -96,6 +106,8 @@ internal static class RegImplementationBoundary
             if (!visited.Add(path)) continue;
             if (!snapshot.TryGetFile(path, out var source))
                 throw new FormatException($"missing package dependency source {path}");
+            if (requireHistoricalToolBodies && !source.ContentWasRead && ToolsRelease.IsTool(path))
+                throw new UnavailableSource();
             foreach (var import in LeanSourceCatalog.ParseFileImports(source))
             {
                 var hasSource = pathsByModule.TryGetValue(import, out var dependency);

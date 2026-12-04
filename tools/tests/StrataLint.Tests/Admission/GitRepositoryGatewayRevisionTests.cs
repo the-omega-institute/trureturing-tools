@@ -154,6 +154,172 @@ public sealed class GitRepositoryGatewayRevisionTests
     }
 
     [Theory]
+    [InlineData("retirement")]
+    [InlineData("corrupt archive")]
+    [InlineData("unsupported history")]
+    [InlineData("indexed absent pin")]
+    [InlineData("concurrent change")]
+    [InlineData("live tools")]
+    [InlineData("indexed absent tool")]
+    [InlineData("unavailable Reg body")]
+    public void ProtectedDeltaUsesHistoricalInputsOnlyForCleanRetirement(string scenario)
+    {
+        using var repository = new TemporaryDirectory();
+        using var input = new TemporaryDirectory();
+        var root = repository.Path;
+        InitializeRepository(root);
+        const string source = "tools/lean-inspector-interface/LeanInformationAuditInterface/Contract/Core.lean";
+        const string project = "tools/Fixture.csproj";
+        const string other = "tools/old.txt";
+        const string body = "import Lean\n";
+        const string projectText = "<Project />\n";
+        var members = new Dictionary<string, string> { [source] = body, [project] = projectText, [other] = "old body\n" };
+        string Write(string path, string text)
+        {
+            var file = Path.Combine(root, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, text);
+            return file;
+        }
+
+        using var archive = new MemoryStream();
+        using (var gzip = new GZipStream(archive, CompressionLevel.SmallestSize, leaveOpen: true))
+        using (var tar = new TarWriter(gzip))
+        foreach (var (path, text) in members)
+        {
+            using var bytes = new MemoryStream(Encoding.UTF8.GetBytes(text));
+            tar.WriteEntry(new UstarTarEntry(TarEntryType.RegularFile, path) { DataStream = bytes });
+        }
+        var payload = archive.ToArray();
+        var digest = Convert.ToHexStringLower(SHA256.HashData(payload));
+        var pin = Write(ToolsRelease.PinPath, JsonSerializer.Serialize(new { sha256 = digest }));
+        Write(".gitignore", "/build/\n");
+        var cache = Directory.CreateDirectory(Path.Combine(root, "build", "tools-releases")).FullName;
+        var archivePath = Path.Combine(cache, digest + ".tar.gz");
+        Write("Reg/lakefile.toml", """
+            [[lean_lib]]
+            name = "Reg"
+            srcDir = ".."
+            """);
+        Write("Reg.lean", "import LeanInformationAuditInterface.Contract.Core\n");
+        var registration = EngineeringRegistrationFixture.Manifest(new EngineeringProjectFixture(
+            project, "Fixture", "production", ["tools/**/*.cs"], OwnedTestAssembly: "Fixture.Tests"));
+        Write(EngineeringRegistrationFixture.Path, registration);
+        Write("Meta/FILEMAP.fragment.toml", "original Git fragment\n");
+
+        TestGit.Run(root, "add", ".");
+        TestGit.Run(root, "commit", "-qm", "protected base");
+        var revision = TestGit.Run(root, "rev-parse", "HEAD").Trim();
+        File.Delete(pin);
+        if (scenario != "indexed absent pin")
+        {
+            TestGit.Run(root, "add", "-u");
+            TestGit.Run(root, "commit", "-qm", "retire tools pin");
+        }
+        if (scenario == "indexed absent tool")
+        {
+            Write("tools/missing.txt", "candidate addition\n");
+            TestGit.Run(root, "add", "tools/missing.txt");
+            Directory.Delete(Path.Combine(root, "tools"), recursive: true);
+        }
+        if (scenario == "concurrent change") Write("extra", "a second delta path\n");
+        if (scenario == "live tools") Write(other, "still live\n");
+        if (scenario == "corrupt archive") File.WriteAllText(archivePath, "damaged");
+
+        var selector = Path.Combine(input.Path, "trureturing-admission");
+        File.WriteAllText(selector, "");
+        var projects = new Dictionary<string, string>
+        {
+            [project] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(projectText))),
+        };
+        var mock = new HistoricalInputsRunner(request =>
+        {
+            Assert.Equal(digest, request.GetProperty("digest").GetString());
+            var clean = request.GetProperty("change_count").GetInt32() == 1
+                && request.GetProperty("pin_deleted").GetBoolean()
+                && !request.GetProperty("candidate_has_release_paths").GetBoolean();
+            return !clean || scenario == "unsupported history" ? "null" : JsonSerializer.Serialize(new
+            {
+                paths = members.Keys,
+                projects,
+                sources = scenario == "unavailable Reg body" ? new Dictionary<string, string>()
+                    : new Dictionary<string, string> { [source] = body },
+            });
+        });
+
+        var gateway = new GitRepositoryGateway(root, mock, "git", TimeSpan.FromSeconds(120), selector);
+        var current = AdmissionRepositoryInputs.ReadCurrent(gateway);
+        if (scenario != "retirement")
+        {
+            var error = Record.Exception(() => gateway.PrepareDelta(revision, current));
+            if (scenario == "corrupt archive")
+            {
+                Assert.Contains("tools release digest mismatch", Assert.IsType<InvalidDataException>(error).Message,
+                    StringComparison.Ordinal);
+                Assert.Equal(0, mock.Calls);
+            }
+            else
+            {
+                Assert.Contains(digest + ".tar.gz", Assert.IsAssignableFrom<IOException>(error).Message,
+                    StringComparison.Ordinal);
+            }
+            return;
+        }
+
+        var projected = gateway.PrepareDelta(revision, current);
+        var projectedBase = Assert.IsType<ProtectedDeltaBaseline>(projected.DeltaBaseline);
+        Assert.Equal(1, mock.Calls);
+        AssertEntry(Assert.Single(projectedBase.Snapshot.Entries, entry => entry.Path == source), source, body);
+        Assert.False(Assert.Single(projectedBase.Snapshot.Entries, entry => entry.Path == other).ContentWasRead);
+        AssertEntry(Assert.Single(projectedBase.Snapshot.Entries, entry => entry.Path == "Meta/FILEMAP.fragment.toml"),
+            "Meta/FILEMAP.fragment.toml", "original Git fragment\n");
+
+        File.WriteAllBytes(archivePath, payload);
+        var historical = gateway.PrepareDelta(revision, current);
+        Assert.Null(historical.DeltaBaseline);
+        Assert.Equal(1, mock.Calls);
+        Assert.Equal(historical.Changes.Entries.AsEnumerable(), projected.Changes.Entries.AsEnumerable());
+        var fullRaw = AdmissionRepositoryInputs.ReadBaseline(gateway, revision);
+        Assert.Equal(fullRaw.Entries.Select(entry => entry.Path), projectedBase.Snapshot.Entries.Select(entry => entry.Path));
+
+        static RepositorySnapshot DecodeSnapshot(RawRepositorySnapshot raw) =>
+            Assert.IsType<SnapshotDecodeOutcome.Decoded>(SnapshotDecoder.Decode(raw)).Snapshot;
+        var archiveBase = DecodeSnapshot(fullRaw);
+        var projectedSnapshot = DecodeSnapshot(projectedBase.Snapshot);
+        var topologyCandidate = DecodeSnapshot(RawRepositorySnapshot.Create([
+            RawRepositoryEntry.FromText(EngineeringRegistrationFixture.Path, registration),
+            RawRepositoryEntry.FromText(project, projectText),
+        ]));
+        var originalTopology = RepositoryRules.EvaluateSnapshots(archiveBase, topologyCandidate);
+        var projectedTopology = RepositoryRules.EvaluateSnapshots(projectedSnapshot, topologyCandidate, projectedBase.Projects);
+        Assert.NotEmpty(originalTopology.BaseDebt);
+        Assert.True(originalTopology.IsAccepted);
+        Assert.Equal(originalTopology.Message, projectedTopology.Message);
+        Assert.Equal(originalTopology.BaseDebt.AsEnumerable(), projectedTopology.BaseDebt.AsEnumerable());
+        var altered = new Dictionary<string, string> { [project] = new string('0', 64) };
+        var alteredTopology = RepositoryRules.EvaluateSnapshots(projectedSnapshot, topologyCandidate, altered);
+        Assert.False(alteredTopology.IsAccepted);
+        Assert.True(alteredTopology.RequiresStrictReduction);
+    }
+
+    private sealed class HistoricalInputsRunner(Func<JsonElement, string> resolve) : IGitProcessRunner
+    {
+        private readonly ProductionGitProcessRunner git = new();
+        internal int Calls { get; private set; }
+
+        public ProcessOutput Run(string fileName, IReadOnlyList<string> arguments, string workingDirectory,
+            TimeSpan timeout, int maximumOutputBytes = GitRepositoryGateway.DefaultGitOutputBytes,
+            ReadOnlyMemory<byte> standardInput = default)
+        {
+            if (!arguments.SequenceEqual(["protected-delta-inputs"]))
+                return git.Run(fileName, arguments, workingDirectory, timeout, maximumOutputBytes, standardInput);
+            Calls++;
+            using var request = JsonDocument.Parse(standardInput);
+            return new(0, Encoding.UTF8.GetBytes(resolve(request.RootElement)), []);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ProjectionKeepsAllPathsButReadsOnlySelectedBodies(bool historical)
