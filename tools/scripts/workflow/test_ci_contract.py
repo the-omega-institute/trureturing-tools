@@ -31,6 +31,7 @@ class ContractTests(unittest.TestCase):
         shutil.copytree(ROOT / "tools/scripts/workflow", self.root / "tools/scripts/workflow", dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns("__pycache__"))
         self.put("D5/old name\nsource.lean", b"theorem old : True := trivial\n")
+        self.put("tools/scripts/workflow/deleted-fixture.py", b"pass\n")
         self.git("add", ".")
         self.git("commit", "-qm", "fixture base")
         self.base = self.git("rev-parse", "HEAD").strip()
@@ -111,10 +112,10 @@ class ContractTests(unittest.TestCase):
         self.git("mv", "D5/old name\nsource.lean", "D5/renamed\tfile.lean")
         self.put("D5/renamed\tfile.lean", b"theorem old : True := by trivial\n")
         self.put("docs/untracked\nname.md", b"# Untracked\n")
-        (self.root / "tools/scripts/workflow/ci_required.py").unlink()
+        (self.root / "tools/scripts/workflow/deleted-fixture.py").unlink()
         paths = contract.changed_paths(self.root, self.base)
         for name in ("D5/old name\nsource.lean", "D5/renamed\tfile.lean",
-                     "docs/untracked\nname.md", "tools/scripts/workflow/ci_required.py"):
+                     "docs/untracked\nname.md", "tools/scripts/workflow/deleted-fixture.py"):
             self.assertIn(name, paths)
         self.parity()
 
