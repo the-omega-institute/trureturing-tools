@@ -421,6 +421,37 @@ def prune(partition, tag, deadline, *, indexed=False):
         return pruned, str(error)
 
 
+def requires_tools_install_guard(root):
+    config = pathlib.Path(os.environ.get("TRURETURING_REG_CONFIG_DIR") or root / ".config/mise/conf.d")
+    return (root / "Meta/tools-release.json").is_file() or (config / "reg-workspace.toml").is_file()
+
+
+@contextlib.contextmanager
+def tools_install_guard(root):
+    if not requires_tools_install_guard(root):
+        yield
+        return
+
+    try:
+        import fcntl
+    except ImportError as error:
+        raise OSError(f"POSIX tools installation locking unavailable: {error}") from error
+
+    build = root / "build"
+    cache = build / "tools-releases"
+    for directory in (build, cache):
+        if directory.is_symlink():
+            raise ValueError(f"unexpected symbolic link at {directory}")
+        directory.mkdir(exist_ok=True)
+    with open(cache / "install.lock", "a",
+              opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW)) as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise OSError("tools installation guard is busy") from error
+        yield
+
+
 @contextlib.contextmanager
 def cache_guard(root, shared=False):
     # Same POSIX lock protocol as LeanCacheGuard. Snapshot reads share ownership;
@@ -595,7 +626,7 @@ def cache_tar_member(member):
 
 def published_tar_filter(root):
     from functools import cache
-    from lean_artifact_inventory import (inspector_build_path, lean_artifact_paths, project_imports,
+    from lean_artifact_inventory import (inspector_build_path, interface_binding, lean_artifact_paths, project_imports,
                                          release_scope, workspace_modules)
 
     @cache
@@ -605,6 +636,11 @@ def published_tar_filter(root):
         return {path for name in scope if inspector_build_path(modules[name].build)
                 for path in lean_artifact_paths(name, modules[name])}
 
+    @cache
+    def additional_build():
+        component = interface_binding(root)
+        return pathlib.PurePosixPath(component["build"]) if component else None
+
     def accept(member):
         path = pathlib.PurePosixPath(member.name).relative_to("build")
         if cache_tar_member(member) is None:
@@ -613,7 +649,8 @@ def published_tar_filter(root):
             return member
         # Old Actions seeds may carry optional programs and inputs in the same build.
         if len(path.parts) >= 2 and path.parts[1] not in ("producer", "interface", "reg"):
-            return None
+            if pathlib.PurePosixPath(*path.parts[:2]) != additional_build():
+                return None
         if member.isdir():
             return member
         return member if path.parts[2:3] in (("lib",), ("ir",)) and path in inspector_outputs() else None
@@ -1744,8 +1781,13 @@ def _main():
     LOG_LAST = {}
     if LOG is not None:
         LOG.emit("operation_started", operation=CURRENT_OPERATION, action=CURRENT_OPERATION, mode=CURRENT_MODE)
+    lifetime = contextlib.ExitStack()
     try:
         args.repository = args.repository.resolve()
+        # Direct Release callers take the install lock before any cache guard.
+        # The .NET archive fetch already owns the guards needed by its workspace.
+        if not args.writer_owned:
+            lifetime.enter_context(tools_install_guard(args.repository))
         if args.prepare_only and args.command != "publish":
             raise ValueError("--prepare-only requires publish")
         if args.command in ("select-base", "install-base"):
@@ -1815,6 +1857,8 @@ def _main():
         receipt(args.command, "miss" if args.command == "fetch" else "failed",
                 _error=error, reason=("verification: " if args.mode == "verification" else "") + str(error))
         return 1 if args.command == "fetch" else 2
+    finally:
+        lifetime.close()
 
 
 def main():
