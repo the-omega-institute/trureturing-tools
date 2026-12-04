@@ -43,6 +43,38 @@ def restore_file_limit(size):
         signal.signal(signal.SIGXFSZ, handler)
 
 
+class InterfaceInventory(unittest.TestCase):
+    def test_fallback_resolves_the_controller_pin_only_for_an_adopted_source(self):
+        from lean_artifact_inventory import interface_binding
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            owner = root / "controller with spaces"
+            binary = str(owner / "released inventory")
+            with patch.dict(os.environ, {"TRURETURING_REG_CONFIG_DIR": str(owner),
+                                        "TRURETURING_INTERFACE_INVENTORY": ""}):
+                with patch("subprocess.check_output") as invoke:
+                    self.assertIsNone(interface_binding(root))
+                    invoke.assert_not_called()
+
+                profile = root / ".config/mise/conf.d/reg-interface.toml"
+                profile.parent.mkdir(parents=True)
+                profile.touch()
+                with patch("subprocess.check_output", side_effect=[binary + "\n", b"{}"]) as invoke:
+                    self.assertEqual({}, interface_binding(root))
+                    lookup, read = invoke.call_args_list
+                    self.assertEqual(["mise", "-C", str(owner), "which", "trureturing-interface-inventory",
+                                      "--tool", "http:trureturing-interface-inventory"], lookup.args[0])
+                    self.assertEqual("reg-interface.toml", lookup.kwargs["env"]["MISE_OVERRIDE_CONFIG_FILENAMES"])
+                    self.assertEqual(str(root), lookup.kwargs["env"]["MISE_CEILING_PATHS"])
+                    self.assertEqual([binary, str(root)], read.args[0])
+
+                with patch.dict(os.environ, {"TRURETURING_INTERFACE_INVENTORY": binary}):
+                    with patch("subprocess.check_output", return_value=b"{}") as invoke:
+                        self.assertEqual({}, interface_binding(root))
+                        invoke.assert_called_once_with([binary, str(root)], cwd=root)
+
+
 class VolumeDownloads(unittest.TestCase):
     def test_prepare_only_prepares_cache_without_publishing(self):
         import lean_cache_release as release

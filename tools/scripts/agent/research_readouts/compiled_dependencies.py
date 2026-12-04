@@ -177,10 +177,9 @@ def acquire(query, no_build):
         directory = Path(temporary)
         source, destination = directory / "request.json", directory / "raw.json"
         source.write_text(json.dumps({"modules": query["domain"]["modules"]}))
-        command = ["lake", "-d", "tools/lean-inspector-reg", "env", str(program),
+        command = ["/bin/bash", str(ROOT / "tools/scripts/worktree/lean-cache-run.sh"),
+                   "lake", "-d", "tools/lean-inspector-reg", "env", str(program),
                    str(source), str(destination)]
-        if not no_build:
-            command = ["/bin/bash", str(ROOT / "tools/scripts/worktree/lean-cache-run.sh"), *command]
         read = subprocess.run(command, cwd=ROOT, stdout=sys.stderr, stderr=sys.stderr)
         acquisition["reader_exit"] = read.returncode
         if read.returncode or not destination.is_file():

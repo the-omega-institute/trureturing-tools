@@ -152,7 +152,7 @@ def contract(shard):
         if shard == "0":
             check(sys.executable, "-B", "tools/scripts/worktree/test_lean_release_volumes.py")
             check("make", "-C", "tools", "selftest")
-            check("bash", "tools/scripts/workflow/ci-entry-test.sh")
+            check("bash", str(Path(__file__).with_name("test-ci-entry.sh").resolve()))
             check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/workflow", "-p", "test_ci_*.py")
 
 
