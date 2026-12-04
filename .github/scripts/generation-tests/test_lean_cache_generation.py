@@ -4,10 +4,12 @@ import json
 from pathlib import Path
 import tarfile
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 import lean_cache_generation as generation
 import lean_generation_checkpoints as checkpoints
 from lean_generation_objects import BUCKET, CAPACITY, Objects

@@ -61,8 +61,9 @@ def standalone():
     # Protocol fixtures run without a consumer checkout. The DAG test uses a
     # real, pinned, zero-dependency Lake project.
     install_lean()
-    for suite in ("test_lean_cache_generation.py", "test_lean_generation_*.py", "test_lean_module_*.py"):
-        check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/worktree", "-p", suite)
+    for suite in ("test_lean_cache_generation.py", "test_lean_generation_*.py"):
+        check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/generation-tests", "-p", suite)
+    check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/worktree", "-p", "test_lean_module_*.py")
     for name in STANDALONE:
         test_project(name, "--no-build")
     for proof in ("banned-api-proof", "capability-proof"):
@@ -152,8 +153,9 @@ def contract(shard):
         if shard == "0":
             check(sys.executable, "-B", "tools/scripts/worktree/test_lean_release_volumes.py")
             check("make", "-C", "tools", "selftest")
-            check("bash", "tools/scripts/workflow/ci-entry-test.sh")
-            check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/workflow", "-p", "test_ci_*.py")
+            check("bash", str(Path(__file__).with_name("test-ci-entry.sh").resolve()))
+            check(sys.executable, "-m", "unittest", "discover", "-s",
+                  str(Path(__file__).with_name("workflow-tests").resolve()), "-p", "test_ci_*.py")
 
 
 def performance_key(arguments):

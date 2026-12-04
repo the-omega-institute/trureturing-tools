@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-SCRIPT = Path(__file__).with_name("ci_compute.py")
+SCRIPT = Path.cwd() / "tools/scripts/workflow/ci_compute.py"
 spec = importlib.util.spec_from_file_location("ci_compute", SCRIPT)
 compute = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(compute)
