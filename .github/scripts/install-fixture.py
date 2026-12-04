@@ -17,10 +17,20 @@ with archive.open("rb") as stream:
 pin = {"version": f"v0.0.0-ci.g{source}", "sha256": digest}
 lock = fixture / "Meta/tools-release.json"
 lock.write_text(json.dumps(pin, indent=2) + "\n")
-# Register the paired release's new source paths with the pinned consumer's
-# Inspector program and test policies before running FILEMAP conformance.
+# Apply the FILEMAP changes that accompany this archive in the consumer.
 filemap = fixture / "Meta/FILEMAP.toml"
 lines = filemap.read_text().splitlines(keepends=True)
+for retired in (
+        "tools/scripts/workflow/ci-entry-test.sh",
+        "tools/scripts/workflow/ci_required.py",
+        "tools/scripts/workflow/test_ci_checks.py",
+        "tools/scripts/workflow/test_ci_compute.py",
+        "tools/scripts/workflow/test_ci_contract.py",
+        "tools/scripts/workflow/test_ci_detect.py",
+        "tools/scripts/workflow/test_ci_required.py",
+):
+    declaration, = (line for line in lines if f'pattern = "{retired}"' in line)
+    lines.remove(declaration)
 for owner, added in (
         ("tools/lean-inspector/scoped.py", "tools/lean-inspector/cached_roots.py"),
         ("tools/lean-inspector/tests/test_streaming.py", "tools/lean-inspector/tests/test_cached_roots.py")):
