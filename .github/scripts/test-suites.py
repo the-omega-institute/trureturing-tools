@@ -64,6 +64,7 @@ def standalone():
     for suite in ("test_lean_cache_generation.py", "test_lean_generation_*.py"):
         check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/generation-tests", "-p", suite)
     check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/worktree", "-p", "test_lean_module_*.py")
+    check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/worktree-tests", "-p", "test_lean_module_*.py")
     for name in STANDALONE:
         test_project(name, "--no-build")
     for proof in ("banned-api-proof", "capability-proof"):
