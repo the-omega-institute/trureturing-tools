@@ -9,6 +9,25 @@ namespace StrataLint.Tests;
 public sealed class RegManifestAgreementTests
 {
     [Fact]
+    public void ReleasedInspectorInputsRequireACompleteVersionedBinding()
+    {
+        var files = FilesWithOmega(out _);
+        files[ReleasedInspectorManifests.Profile] = "[vars]";
+        Assert.DoesNotContain(Current(files), finding => finding.Path == ReleasedInspectorManifests.Profile);
+
+        var workspace = RegManifestAgreement.Inspector;
+        files.Remove(workspace + "/lake-manifest.json");
+        Assert.DoesNotContain(Current(files), finding => finding.Path == ReleasedInspectorManifests.Profile);
+        Assert.Contains(Current(files), finding => finding.Path == workspace + "/lake-manifest.json");
+
+        files.Remove(RegManifestAgreement.InspectorLakefile(workspace));
+        Assert.Contains(Current(files), finding => finding.Path == ReleasedInspectorManifests.Profile);
+        files[ToolsRelease.PinPath] = "{}";
+        Assert.DoesNotContain(Current(files), finding => finding.Path == ReleasedInspectorManifests.Profile);
+        Assert.Contains(Current(files), finding => finding.Path == workspace + "/lake-manifest.json");
+    }
+
+    [Fact]
     public void MissingBothPackageFilesBlocksCurrentSl015()
     {
         var files = Files();
