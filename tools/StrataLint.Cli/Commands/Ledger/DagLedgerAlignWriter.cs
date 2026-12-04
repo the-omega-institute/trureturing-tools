@@ -17,7 +17,7 @@ internal static class DagLedgerAlignWriter
             var truth = selected.Length > 0
                 ? DagLedgerCommandPreparation.BuildTruthScoped(repository,
                     new DagLedgerCommandPreparation.FileLeanReportSource(options.ReportPath!), selected,
-                    requireAllSources: !options.Retirements.IsEmpty)
+                    requireAllSources: !options.Retirements.IsEmpty, frozenRefreshRoot: options.RefreshAnnotations ? root : null)
                 : null;
             var snapshot = truth?.Snapshot ?? DagLedgerCommandPreparation.ReadRetirementSources(repository);
             var states = truth is null ? null : LeanTruthStates.Resolve(snapshot, truth.Lean);
