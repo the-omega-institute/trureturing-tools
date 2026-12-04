@@ -39,9 +39,11 @@ internal sealed record LeanPinSet(byte[] LeanToolchain, byte[] LakeManifest, str
             var manifest = File.ReadAllBytes(manifestPath);
             var manifestText = StrictUtf8.GetString(manifest);
             var regPath = Path.Combine(root, RegManifestAgreement.ManifestPath);
-            reason = RegManifestAgreement.Validate(manifestText,
+            var lakefile = Path.Combine(root, RegManifestAgreement.LakefilePath);
+            reason = RegManifestAgreement.ValidateSnapshot(manifestText,
                 File.Exists(regPath) ? File.ReadAllText(regPath, StrictUtf8) : null,
-                File.Exists(Path.Combine(root, RegManifestAgreement.LakefilePath)));
+                File.Exists(lakefile) ? File.ReadAllText(lakefile, StrictUtf8) : null,
+                File.Exists(Path.Combine(root, RegManifestAgreement.ComponentPin)));
             foreach (var workspace in RegManifestAgreement.InspectorWorkspaces)
             {
                 if (reason is not null) break;
@@ -76,7 +78,13 @@ internal sealed record LeanPinSet(byte[] LeanToolchain, byte[] LakeManifest, str
             if (error is not null) return $"Invalid {relative}: {error}. Run make install-tools";
         }
 
-        var revision = omega.GetProperty("rev").GetString()!;
+        return CheckOmegaCheckout(root, runner, materialize, omega.GetProperty("rev").GetString()!);
+    }
+
+    internal static string? CheckOmegaCheckout(
+        string root, IWorktreeProcessRunner runner, bool materialize, string? revision)
+    {
+        if (revision is null) return null;
         var directory = Path.Combine(root, ".lake", "packages", RegManifestAgreement.OmegaPackageName);
         var errorBefore = InspectOmegaCheckout(directory, revision, runner, out var matches);
         if (errorBefore is not null || matches) return errorBefore;
@@ -310,6 +318,27 @@ internal sealed class LeanCacheGuard : IDisposable
 
     internal static LeanCacheGuard? TryAcquireExclusive(string lake) => TryAcquire(lake, shared: false);
 
+    internal static LeanCacheGuard? TryAcquireToolsInstall(string root)
+    {
+        try
+        {
+            var build = Path.Combine(PhysicalPath(root), "build");
+            var cache = Path.Combine(build, "tools-releases");
+            foreach (var directory in new[] { build, cache })
+            {
+                if (new DirectoryInfo(directory).LinkTarget is not null) return null;
+                Directory.CreateDirectory(directory);
+            }
+
+            var path = Path.Combine(cache, "install.lock");
+            return new FileInfo(path).LinkTarget is null ? TryAcquireFile(path, shared: true) : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     internal static string PhysicalPath(string path)
     {
         var full = Path.GetFullPath(path);
@@ -345,11 +374,16 @@ internal sealed class LeanCacheGuard : IDisposable
         Directory.CreateDirectory(directory);
         var address = Convert.ToHexStringLower(SHA256.HashData(
             Encoding.UTF8.GetBytes(PhysicalPath(lake))));
+        return TryAcquireFile(Path.Combine(directory, address + ".lock"), shared);
+    }
+
+    private static LeanCacheGuard? TryAcquireFile(string path, bool shared)
+    {
         FileStream stream;
         try
         {
             stream = new FileStream(
-                Path.Combine(directory, address + ".lock"),
+                path,
                 FileMode.OpenOrCreate,
                 FileAccess.ReadWrite,
                 FileShare.ReadWrite | FileShare.Delete);
