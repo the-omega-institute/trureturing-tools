@@ -1,4 +1,7 @@
+using System.Text;
+using System.Text.Json;
 using StrataLint.Engineering;
+using StrataLint.Runtime;
 
 namespace StrataLint.Engine;
 
@@ -55,10 +58,41 @@ internal sealed class EngineeringProjectRegistry
         if (!snapshot.TryGetFile(EngineeringProjectSchema.ManifestPath, out var file))
             throw new InvalidDataException($"missing engineering project registration: {EngineeringProjectSchema.ManifestPath}");
         var inputs = ValidateManifest(file.Text).RuleBuildInputs;
+        var selector = Environment.GetEnvironmentVariable("TRURETURING_RULE_BUILD_INPUTS");
+        if (!string.IsNullOrEmpty(selector))
+            return SelectRuleBuildInputs(selector, inputs, snapshot);
         foreach (var input in inputs)
             if (!snapshot.TryGetFile(input, out _))
                 throw new InvalidDataException($"registered rule build input is absent: {input} (registration {EngineeringProjectSchema.ManifestPath})");
         return inputs.Append(EngineeringProjectSchema.ManifestPath).ToHashSet(StringComparer.Ordinal);
+    }
+
+    private static IReadOnlySet<string> SelectRuleBuildInputs(
+        string selector, string[] inputs, RepositorySnapshot snapshot)
+    {
+        if (!Path.IsPathFullyQualified(selector))
+            throw new InvalidOperationException("rule build input selector requires an absolute executable path");
+        var request = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            inputs,
+            paths = snapshot.Files.Keys.Select(path => path.Value)
+        });
+        var result = BoundedProcessRunner.Run(selector, ["rule-build-inputs"], AppContext.BaseDirectory,
+            BoundedProcessRunner.HangDetectionBudget, 64 * 1024 * 1024, request);
+        if (result.ExitCode != 0)
+        {
+            var error = Encoding.UTF8.GetString(result.StandardError).TrimEnd('\r', '\n');
+            if (result.ExitCode == 1 && error.Length > 0)
+                throw new InvalidDataException(error);
+            throw new InvalidOperationException($"rule build input selector failed ({result.ExitCode}): {error}");
+        }
+        var selected = JsonSerializer.Deserialize<string[]>(result.StandardOutput)
+            ?? throw new InvalidDataException("rule build input selector returned a null selection");
+        var set = selected.ToHashSet(StringComparer.Ordinal);
+        if (set.Count != selected.Length || !set.SetEquals(inputs.Append(EngineeringProjectSchema.ManifestPath))
+            || selected.Any(path => !snapshot.TryGetFile(path, out _)))
+            throw new InvalidDataException("rule build input selector returned an invalid selection");
+        return set;
     }
 
     // Full candidate schema validation remains part of repository admission.
