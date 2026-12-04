@@ -204,6 +204,32 @@ if [[ "$1" == --build-report-modules ]]; then
 fi
 if [[ "$1" == --build ]]; then
   shift
+  if [[ -n "${TRURETURING_LAKE_BUILD_PLAN:-}" ]]; then
+    plan_file="$(mktemp)"
+    if "$TRURETURING_LAKE_BUILD_PLAN" "$ROOT" -- "$@" >"$plan_file"; then
+      exec 8<"$plan_file"
+      rm -f "$plan_file"
+    else
+      plan_status=$?
+      rm -f "$plan_file"
+      exit "$plan_status"
+    fi
+    # The planner emits one NUL-terminated argv per workspace with an empty separator.
+    groups_run=0
+    lake_args=()
+    while IFS= read -r -d '' argument <&8; do
+      if [[ -n "$argument" ]]; then
+        lake_args+=("$argument")
+      else
+        [[ ${#lake_args[@]} -gt 0 ]] || { echo 'lean-cache-run: empty Lake invocation' >&2; exit 2; }
+        "${cli[@]}" with-cache-reader ${donor[@]+"${donor[@]}"} -- lake --log-level=error "${lake_args[@]}" 8<&-
+        groups_run=$((groups_run + 1))
+        lake_args=()
+      fi
+    done
+    [[ $groups_run -gt 0 && ${#lake_args[@]} -eq 0 && -z "$argument" ]] || { echo 'lean-cache-run: incomplete Lake invocation' >&2; exit 2; }
+    exit 0
+  fi
   root_targets=() impl_targets=() reg_targets=() downstream_targets=()
   for target in "$@"; do
     case "$target" in
