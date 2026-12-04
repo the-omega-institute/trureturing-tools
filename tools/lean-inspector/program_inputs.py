@@ -94,34 +94,43 @@ class ProgramInputs:
     def check_link(self, config, metadata, traces):
         lean, platform = config['tail'][:2]
         objects = []
+        captions = {}
         for name, c_file, object_file, args_label, args_hash in config['objects']:
-            c_file, object_file = Path(os.path.abspath(c_file)), Path(os.path.abspath(object_file))
+            c_caption = self.native_caption(c_file, captions)
+            object_caption = self.native_caption(object_file, captions)
+            object_file = Path(os.path.abspath(object_file))
             module = self.metadata(Path(traces.workspace.olean_for(name)).with_suffix('.trace'),
                                    compiler=True)
             output = module['outputs'].get('c')
             if not isinstance(output, str) or not output.endswith('.c') or not report_trace.is_hash(output[:-2]):
                 raise ValueError(f'missing Lean C output descriptor for {name}')
             obj = self.metadata(object_file.with_name(object_file.name + '.trace'))
-            expected = [[name + ':c', [[self.relative(c_file), output[:-2]], lean]],
+            expected = [[name + ':c', [[c_caption, output[:-2]], lean]],
                         lean, [args_label, args_hash], platform]
             digest = obj['outputs']
             if (obj['depHash'] != report_trace.input_hash(expected)
-                    or (not obj['synthetic'] and not report_trace.matching_tree(obj['inputs'], expected))
+                    or (not obj['synthetic'] and not report_trace.matching_tree(obj['inputs'], expected, captions))
                     or not isinstance(digest, str) or not digest.endswith('.o')
                     or not report_trace.is_hash(digest[:-2])):
                 raise ValueError(f'stale native object trace for {name}')
-            objects.append([self.relative(object_file), digest[:-2]])
+            objects.append([object_caption, digest[:-2]])
         expected = [[config['root'] + ':linkInfo',
                      [['Module.moreLinkObjs', objects], ['Module.moreLinkLibs', report_trace.NIL],
                       config['link']]], config['exe'], *config['tail']]
         if (metadata['depHash'] != report_trace.input_hash(expected)
-                or (not metadata['synthetic'] and not report_trace.matching_tree(metadata['inputs'], expected))):
+                or (not metadata['synthetic'] and not report_trace.matching_tree(metadata['inputs'], expected, captions))):
             raise ValueError(f"stale native link trace for {config['root']}")
 
-    def relative(self, path):
-        if not path.is_relative_to(self.root):
+    def native_caption(self, path, captions):
+        path = Path(path).absolute()
+        normalized = Path(os.path.normpath(path))
+        if not normalized.is_relative_to(self.root):
             raise ValueError(f'native program input outside prepared workspace: {path}')
-        return path.relative_to(self.root).as_posix()
+        relative = normalized.relative_to(self.root).as_posix()
+        # Lake retains the selected package's literal buildDir in native trace captions.
+        if path != normalized and path.is_relative_to(self.root):
+            captions[relative] = path.relative_to(self.root).as_posix()
+        return relative
 
     def verify_program(self, name, workspace, traces, metadata=None):
         path = self.executable(name)
