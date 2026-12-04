@@ -13,7 +13,7 @@ internal static class FrozenDependencyMeasurement
         IDictionary<RepoPath, FrozenStateRecord> records);
 
     internal static IReadOnlySet<RepoPath> Attach(string root, IReadOnlyDictionary<RepoPath, LeanFileReport> reports,
-        IDictionary<RepoPath, FrozenStateRecord> records, string? refreshMeasurer)
+        IDictionary<RepoPath, FrozenStateRecord> records, string? measurer)
     {
         var mathlibOnly = new HashSet<RepoPath>();
         if (reports.Count == 0) return mathlibOnly;
@@ -28,8 +28,8 @@ internal static class FrozenDependencyMeasurement
                 var expected = batch.ToDictionary(LeanImportClosure.ModuleName, StringComparer.Ordinal);
                 File.WriteAllBytes(request, JsonSerializer.SerializeToUtf8Bytes(expected.Keys));
                 File.Delete(output);
-                var result = BoundedProcessRunner.Run(refreshMeasurer ?? "/bin/bash",
-                    [refreshMeasurer is null ? "tools/scripts/agent/frozen-dependencies.sh" : "measure-dependencies", request, output],
+                var result = BoundedProcessRunner.Run(measurer ?? "/bin/bash",
+                    [measurer is null ? "tools/scripts/agent/frozen-dependencies.sh" : "measure-dependencies", request, output],
                     root, TimeSpan.FromMinutes(20), 1024 * 1024);
                 if (result.ExitCode != 0)
                     throw new InvalidOperationException($"compiled declaration measurement exited {result.ExitCode}\n"
