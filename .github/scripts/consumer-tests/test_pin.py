@@ -1,6 +1,5 @@
 """Check the version lock against the published asset."""
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -8,10 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-spec = importlib.util.spec_from_file_location("pin", Path(__file__).resolve().parents[1] / "pin.py")
-pin = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(pin)
+sys.path.insert(0, str(Path("tools/consumer").resolve()))
+import pin
 
 
 class PinTests(unittest.TestCase):

@@ -697,6 +697,18 @@ public sealed class RawLeanReportArtifactTests
         Assert.Contains("canonical", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("", "0x0a", "end-of-file")]
+    [InlineData("\n ", "end-of-file", "0x20")]
+    public void ReaderReportsCanonicalMismatchAtEndOfDocument(string suffix, string expected, string actual)
+    {
+        var body = CanonicalReport.TrimEnd('\n');
+        var bytes = Encoding.UTF8.GetBytes(body + suffix);
+        var mismatch = Encoding.UTF8.GetByteCount(body) + (suffix.Length == 0 ? 0 : 1);
+        var exception = Assert.Throws<FormatException>(() => RawLeanReportArtifact.Read(bytes, Snapshot()));
+        Assert.Contains($"byte {mismatch}: expected {expected}, actual {actual}.", exception.Message);
+    }
+
     [Fact]
     public void ReaderRejectsAReportWhoseSourceHashDoesNotMatchTheSnapshot()
     {

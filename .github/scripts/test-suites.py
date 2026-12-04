@@ -56,13 +56,15 @@ def standalone():
     check(sys.executable, ".github/scripts/test-adopt-tools.py")
     check(sys.executable, "-B", ".github/scripts/test-request-cgroup.py")
     check(sys.executable, "-B", ".github/scripts/truth_release/test_report.py")
-    check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/worktree",
+    check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/worktree-tests",
           "-p", "test_lean_compile_layers.py")
     # Protocol fixtures run without a consumer checkout. The DAG test uses a
     # real, pinned, zero-dependency Lake project.
     install_lean()
-    for suite in ("test_lean_cache_generation.py", "test_lean_generation_*.py", "test_lean_module_*.py"):
-        check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/worktree", "-p", suite)
+    for suite in ("test_lean_cache_generation.py", "test_lean_generation_*.py"):
+        check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/generation-tests", "-p", suite)
+    check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/worktree", "-p", "test_lean_module_*.py")
+    check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/worktree-tests", "-p", "test_lean_module_*.py")
     for name in STANDALONE:
         test_project(name, "--no-build")
     for proof in ("banned-api-proof", "capability-proof"):
@@ -129,8 +131,8 @@ def contract(shard):
         if shard == "scoped":
             for suite in ("test_report_trace.py", "test_report_workspace.py", "test_program_inputs.py"):
                 check(sys.executable, "-B", "tools/lean-inspector/tests/" + suite)
-            check(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tools/scripts/worktree",
-                  "-p", "test_restore_observations.py")
+            check(sys.executable, "-B", "-m", "unittest", "discover", "-s",
+                  str(Path(__file__).with_name("worktree-tests").resolve()), "-p", "test_restore_observations.py")
         if shard == "remaining":
             # The complement also runs newly added tests in this assembly.
             filters = (f"FullyQualifiedName!~.{name}." for group in LEAN_CLASSES.values() for name in group)
@@ -150,10 +152,11 @@ def contract(shard):
         for name in selected:
             test_project(name)
         if shard == "0":
-            check(sys.executable, "-B", "tools/scripts/worktree/test_lean_release_volumes.py")
+            check(sys.executable, "-B", str(Path(__file__).with_name("worktree-tests").resolve() / "test_lean_release_volumes.py"))
             check("make", "-C", "tools", "selftest")
-            check("bash", "tools/scripts/workflow/ci-entry-test.sh")
-            check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/workflow", "-p", "test_ci_*.py")
+            check("bash", str(Path(__file__).with_name("test-ci-entry.sh").resolve()))
+            check(sys.executable, "-m", "unittest", "discover", "-s",
+                  str(Path(__file__).with_name("workflow-tests").resolve()), "-p", "test_ci_*.py")
 
 
 def performance_key(arguments):
