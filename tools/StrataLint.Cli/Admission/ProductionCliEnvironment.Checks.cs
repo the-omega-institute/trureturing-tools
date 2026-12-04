@@ -35,7 +35,7 @@ internal sealed partial class ProductionCliEnvironment
 
             var current = timing.Measure("snapshot-load", () => Decode(raw));
             var scopeBase = options.ScopeBase is null ? prepared
-                : timing.Measure("scope-base", () => repository.Prepare(options.ScopeBase));
+                : timing.Measure("scope-base", () => repository.PrepareSourceOrScope(options.ScopeBase, raw));
             var changes = ScopedAdmissionReports.ChangedPaths(repositoryRoot, options.ChangedPaths, scopeBase);
             var projection = Environment.GetEnvironmentVariable(delta
                 ? "TRURETURING_DELTA_SCRIBE_PROJECTION"

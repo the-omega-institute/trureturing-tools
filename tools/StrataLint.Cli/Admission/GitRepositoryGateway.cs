@@ -128,7 +128,12 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
             : new AdmissionTopologyOutcome.BootstrapNotActive(defaultBranch);
     }
 
-    public PreparedRepository Prepare(string? protectedBase)
+    public PreparedRepository Prepare(string? protectedBase) => Prepare(protectedBase, null);
+
+    public PreparedRepository PrepareSourceOrScope(string revision, RawRepositorySnapshot current) =>
+        Prepare(revision, current);
+
+    private PreparedRepository Prepare(string? protectedBase, RawRepositorySnapshot? current)
     {
         if (protectedBase is null || protectedBase.Length != 40 || !protectedBase.All(char.IsAsciiHexDigit))
             throw new InvalidOperationException("delta requires an explicit 40-hex base commit SHA");
@@ -136,9 +141,9 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
         if (!string.Equals(revision, protectedBase, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("base must name the commit itself");
 
-        return new PreparedRepository(
-            revision,
-            RawChangeSet.CreateWithKinds(ReadRawChanges(revision)));
+        ImmutableArray<string> retired = default;
+        var changes = ReadRawChanges(revision, current is null ? null : () => retired = ReadRetiredTools(revision, current));
+        return new PreparedRepository(revision, RawChangeSet.CreateWithKinds(changes), retired);
     }
 
     public IReadOnlySet<string>? ChangedPathsBetween(string fromCommit, string toCommit)
@@ -161,7 +166,8 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
         RawChangeSet.CreateWithKinds(ReadRawChanges(revision)
             .Where(static change => change.Kind != RawChangeKind.Copied));
 
-    private (string Path, RawChangeKind Kind)[] ReadRawChanges(string revision)
+    private (string Path, RawChangeKind Kind)[] ReadRawChanges(string revision,
+        Func<ImmutableArray<string>>? readRetiredTools = null)
     {
         var changes = ParseChanges(ReadNameStatus(revision))
             .GroupBy(static change => change.Path, StringComparer.Ordinal)
@@ -178,7 +184,10 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
         {
             foreach (var path in changes.Keys.Where(path => path.StartsWith("tools/", StringComparison.Ordinal)).ToArray())
                 changes.Remove(path);
-            foreach (var (path, kind) in ToolsRelease.Changes(root, revision))
+            var retired = readRetiredTools?.Invoke() ?? default;
+            var releaseChanges = retired.IsDefault ? ToolsRelease.Changes(root, revision)
+                : retired.Select(path => (path, RawChangeKind.Deleted));
+            foreach (var (path, kind) in releaseChanges)
                 changes[path] = kind;
         }
         return changes.OrderBy(static item => item.Key, StringComparer.Ordinal)
@@ -257,12 +266,16 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
 
     public RawRepositorySnapshot ReadRevisionProjection(string revision, Func<string, bool> readContents,
         Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null) =>
+        ReadRevisionProjection(revision, readContents, observeContentDigest, expandRelease: true);
+
+    private RawRepositorySnapshot ReadRevisionProjection(string revision, Func<string, bool> readContents,
+        Action<string, ReadOnlyMemory<byte>>? observeContentDigest, bool expandRelease) =>
         GitRepositorySnapshotReader.ReadRevisionProjection(revision,
             (arguments, maximumErrorBytes, standardInput, readStandardOutput) =>
                 GitStreaming(arguments, maximumErrorBytes, readStandardOutput, standardInput),
             (arguments, maximumErrorBytes, standardInput, readStandardOutput) =>
                 GitStreaming(arguments, maximumErrorBytes, readStandardOutput, standardInput),
-            readContents, observeContentDigest, root);
+            readContents, observeContentDigest, expandRelease ? root : null);
 
     public RawRepositorySnapshot ReadCurrent(IReadOnlyList<string> paths) =>
         GitRepositorySnapshotReader.ReadCurrent(
@@ -311,7 +324,8 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
     public RawRepositorySnapshot ReadRevision(string revision, IReadOnlyList<string> paths) =>
         ReadSelectedRevision(revision, paths, includeInventory: false);
 
-    private RawRepositorySnapshot ReadSelectedRevision(string revision, IReadOnlyList<string> paths, bool includeInventory) =>
+    private RawRepositorySnapshot ReadSelectedRevision(string revision, IReadOnlyList<string> paths, bool includeInventory,
+        bool expandRelease = true) =>
         GitRepositorySnapshotReader.ReadRevision(
             revision,
             (arguments, maximumOutputBytes, standardInput) => GitRaw(
@@ -321,7 +335,7 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
                 standardInput),
             (arguments, maximumErrorBytes, standardInput, readStandardOutput) =>
                 GitStreaming(arguments, maximumErrorBytes, readStandardOutput, standardInput),
-            paths, root, includeInventory);
+            paths, expandRelease ? root : null, includeInventory);
 
     private string GitText(params string[] arguments) => StrictUtf8.GetString(GitBytes(arguments));
 

@@ -10,6 +10,6 @@ internal static class AdmissionRepositoryInputs
     internal static RawRepositorySnapshot ReadBaseline(IRepositoryGateway repository, string revision) =>
         repository.ReadRevisionProjection(revision, NeedsBody);
 
-    private static bool NeedsBody(string path) =>
+    internal static bool NeedsBody(string path) =>
         !HistoricalTheoryPaths.IsAuxiliaryData(RepoPath.CreateKnown(path));
 }

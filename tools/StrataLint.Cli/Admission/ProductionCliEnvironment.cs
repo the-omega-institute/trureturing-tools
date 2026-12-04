@@ -5,7 +5,8 @@ using StrataLint.Scribe;
 
 namespace StrataLint.Cli;
 
-internal sealed record PreparedRepository(string Revision, RawChangeSet Changes);
+internal sealed record PreparedRepository(string Revision, RawChangeSet Changes,
+    ImmutableArray<string> RetiredTools = default);
 
 internal sealed record FrozenRevisionIdentity(string Revision, string CommitOid, string TreeOid);
 
@@ -20,6 +21,11 @@ internal interface IRepositoryGateway
     AdmissionTopologyOutcome InspectAdmissionTopology();
 
     PreparedRepository Prepare(string? protectedBase);
+
+    PreparedRepository PrepareSourceOrScope(string revision, RawRepositorySnapshot current) => Prepare(revision);
+
+    RawRepositorySnapshot ReadSourceBaseline(PreparedRepository prepared) =>
+        AdmissionRepositoryInputs.ReadBaseline(this, prepared.Revision);
 
     FrozenRevisionIdentity ResolveCurrentRevision();
 

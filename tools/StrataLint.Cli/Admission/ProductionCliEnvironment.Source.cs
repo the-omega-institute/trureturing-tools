@@ -15,8 +15,8 @@ internal sealed partial class ProductionCliEnvironment
                 || arguments.Count == 3 && arguments[1] != "--protected-base")
                 throw new InvalidOperationException("USAGE: StrataLint check-source --current [--protected-base SHA]");
             var raw = timing.Measure("repository-read", () => AdmissionRepositoryInputs.ReadCurrent(repository));
-            var prepared = arguments.Count == 3 ? repository.Prepare(arguments[2]) : null;
-            var baselineRaw = prepared is null ? null : AdmissionRepositoryInputs.ReadBaseline(repository, prepared.Revision);
+            var prepared = arguments.Count == 3 ? repository.PrepareSourceOrScope(arguments[2], raw) : null;
+            var baselineRaw = prepared is null ? null : repository.ReadSourceBaseline(prepared);
             if (prepared is not null)
             {
                 var failure = EvaluateAdmissionPlane(raw, baselineRaw!, prepared.Changes, out observations);
