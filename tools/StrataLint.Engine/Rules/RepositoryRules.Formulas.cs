@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using StrataLint.Runtime;
 
 namespace StrataLint.Engine;
 
@@ -11,7 +12,7 @@ internal static partial class RepositoryRules
     private static void ValidateFormulas(
         string path,
         string text,
-        ImmutableArray<RuleFinding>.Builder findings)
+        FormulaFindings findings)
     {
         try
         {
@@ -27,7 +28,7 @@ internal static partial class RepositoryRules
     private static void WalkFormula(
         JsonElement element,
         string path,
-        ImmutableArray<RuleFinding>.Builder findings)
+        FormulaFindings findings)
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
@@ -45,16 +46,8 @@ internal static partial class RepositoryRules
                 }
                 else
                 {
-                    try
-                    {
-                        FormulaValidator.Validate(
-                            formula.GetString() ?? string.Empty,
-                            refs.EnumerateObject().Select(static item => item.Name).ToHashSet(StringComparer.Ordinal));
-                    }
-                    catch (FormatException exception)
-                    {
-                        findings.Add(new RuleFinding(path, exception.Message));
-                    }
+                    findings.Check(path, formula.GetString() ?? string.Empty,
+                        refs.EnumerateObject().Select(static property => property.Name).ToHashSet(StringComparer.Ordinal));
                 }
             }
 
@@ -65,6 +58,56 @@ internal static partial class RepositoryRules
             foreach (var child in element.EnumerateArray()) WalkFormula(child, path, findings);
         }
     }
+
+    // A deferred expression reserves its position among the JSON and shape diagnostics.
+    private sealed class FormulaFindings(string? component)
+    {
+        private sealed record Pending(int Position, string Path, string Source, IReadOnlySet<string> Refs);
+        private readonly List<RuleFinding?> findings = [];
+        private readonly List<Pending> pending = [];
+
+        internal void Add(RuleFinding finding) => findings.Add(finding);
+
+        internal void Check(string path, string source, IReadOnlySet<string> references)
+        {
+            if (!string.IsNullOrEmpty(component))
+            {
+                pending.Add(new Pending(findings.Count, path, source, references));
+                findings.Add(null);
+                return;
+            }
+
+            try { FormulaValidator.Validate(source, references); }
+            catch (FormatException exception) { Add(new RuleFinding(path, exception.Message)); }
+        }
+
+        internal ImmutableArray<RuleFinding> Complete()
+        {
+            if (pending.Count > 0)
+            {
+                if (component is null || !Path.IsPathFullyQualified(component))
+                    throw new InvalidOperationException("formula validation requires an absolute component path");
+                var request = JsonSerializer.SerializeToUtf8Bytes(
+                    pending.Select(static item => new { source = item.Source, refs = item.Refs }));
+                var result = BoundedProcessRunner.Run(component, ["formula-expressions"], AppContext.BaseDirectory,
+                    BoundedProcessRunner.HangDetectionBudget, 64 * 1024 * 1024, request);
+                if (result.ExitCode != 0)
+                    throw new InvalidOperationException($"formula component failed ({result.ExitCode}): {Encoding.UTF8.GetString(result.StandardError).TrimEnd()}");
+                var messages = JsonSerializer.Deserialize<string?[]>(result.StandardOutput);
+                if (messages is null || messages.Length != pending.Count || messages.Any(static message => message is ""))
+                    throw new InvalidOperationException("formula component returned invalid results");
+                for (var index = 0; index < messages.Length; index++)
+                    if (messages[index] is string message)
+                    {
+                        var item = pending[index];
+                        findings[item.Position] = new RuleFinding(item.Path, message);
+                    }
+            }
+
+            return findings.OfType<RuleFinding>().ToImmutableArray();
+        }
+    }
+
     private sealed class FormulaValidator
     {
         private static readonly Regex TokenPattern = new(
