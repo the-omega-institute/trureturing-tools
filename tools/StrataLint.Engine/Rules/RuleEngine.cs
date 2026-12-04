@@ -278,7 +278,7 @@ public sealed class DeltaRuleContext
                     throw new InvalidDataException("scoped Lean evidence is missing for changed input " + path.Value);
             }
         }
-        RegisteredRuleBuildInputs = EngineeringProjectRegistry.ReadRuleBuildInputs(current);
+        RegisteredRuleBuildInputs = ProtectedSourceRuleBuildInputs.Read(current);
         RuleImplementationChanged = BaseFactImpact.RuleImplementationChanged(RuleInputChanges, RegisteredRuleBuildInputs);
         MetaEvaluation = metaEvaluation;
         VerifiedScribeEmissions = verifiedScribeEmissions;

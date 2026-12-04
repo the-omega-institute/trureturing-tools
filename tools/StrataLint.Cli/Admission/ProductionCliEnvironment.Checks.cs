@@ -37,7 +37,9 @@ internal sealed partial class ProductionCliEnvironment
             var scopeBase = options.ScopeBase is null ? prepared
                 : timing.Measure("scope-base", () => repository.Prepare(options.ScopeBase));
             var changes = ScopedAdmissionReports.ChangedPaths(repositoryRoot, options.ChangedPaths, scopeBase);
-            var projection = delta ? null : Environment.GetEnvironmentVariable("TRURETURING_SCRIBE_PROJECTION");
+            var projection = Environment.GetEnvironmentVariable(delta
+                ? "TRURETURING_DELTA_SCRIBE_PROJECTION"
+                : "TRURETURING_SCRIBE_PROJECTION");
             var plan = timing.Measure("lean-scope", () => PullRequestLeanChecks.CreatePlan(
                 repositoryRoot, current, changes, string.IsNullOrEmpty(projection) ? null
                     : () => InstalledScribeProjection.Read(projection, repositoryRoot, current, changes)));

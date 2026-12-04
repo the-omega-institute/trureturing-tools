@@ -12,11 +12,11 @@ internal sealed class EngineeringProjectRegistry
 
     internal IReadOnlyList<EngineeringProjectRegistration> Projects { get; }
 
-    internal static EngineeringProjectRegistry Read(RepositorySnapshot snapshot)
+    internal static EngineeringProjectRegistry Read(RepositorySnapshot snapshot, IEnumerable<string>? releasedProjects = null)
     {
         if (!snapshot.TryGetFile(EngineeringProjectSchema.ManifestPath, out var manifest))
             throw new InvalidDataException($"missing engineering project registration: {EngineeringProjectSchema.ManifestPath}");
-        return Read(manifest.Text, snapshot.Files.Keys.Select(path => path.Value));
+        return Read(manifest.Text, snapshot.Files.Keys.Select(path => path.Value).Concat(releasedProjects ?? []));
     }
 
     internal static EngineeringProjectRegistry Read(IReadOnlyList<EngineeringSource> files)
@@ -36,18 +36,18 @@ internal sealed class EngineeringProjectRegistry
 
     // A base predating this manifest is still data. Candidate declarations (including explicitly
     // registered historical projects) address those bytes; no old reader or discovery runs.
-    internal static IReadOnlyList<EngineeringProjectDeclaration> ReadBase(RepositorySnapshot baseline, RepositorySnapshot candidate)
+    internal static IReadOnlyList<EngineeringProjectDeclaration> ReadBase(RepositorySnapshot baseline, RepositorySnapshot candidate,
+        IEnumerable<string>? releasedProjects = null)
     {
+        var paths = baseline.Files.Keys.Select(path => path.Value).Concat(releasedProjects ?? []);
         if (baseline.TryGetFile(EngineeringProjectSchema.ManifestPath, out var historical))
         {
-            return Bind(EngineeringProjectSchema.ParseBase(historical.Text),
-                baseline.Files.Keys.Select(path => path.Value), requireAll: true);
+            return Bind(EngineeringProjectSchema.ParseBase(historical.Text), paths, requireAll: true);
         }
         if (!candidate.TryGetFile(EngineeringProjectSchema.ManifestPath, out var file))
             throw new InvalidDataException($"missing engineering project registration: {EngineeringProjectSchema.ManifestPath}");
         var registration = ValidateManifest(file.Text);
-        return Bind(registration.Projects.Concat(registration.HistoricalProjects).ToArray(),
-            baseline.Files.Keys.Select(path => path.Value), requireAll: false);
+        return Bind(registration.Projects.Concat(registration.HistoricalProjects).ToArray(), paths, requireAll: false);
     }
 
     internal static IReadOnlySet<string> ReadRuleBuildInputs(RepositorySnapshot snapshot)

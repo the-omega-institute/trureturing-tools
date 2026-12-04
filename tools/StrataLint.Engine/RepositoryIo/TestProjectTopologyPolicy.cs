@@ -1,5 +1,6 @@
 using StrataLint.Engineering;
 using System.Collections.Immutable;
+using System.Security.Cryptography;
 
 namespace StrataLint.Engine;
 
@@ -84,19 +85,34 @@ internal static partial class RepositoryRules
         new(projects.Select(project => new TestProjectTopologyProject(project.Path,
             snapshot.Files[RepoPath.CreateKnown(project.Path)].Text, project)).ToArray());
 
-    private static TestProjectTopologySnapshot ReadComparableBaseProjects(RepositorySnapshot baseline, RepositorySnapshot candidate)
+    private static TestProjectTopologySnapshot ReadProjectIdentities(RepositorySnapshot snapshot,
+        IReadOnlyList<EngineeringProjectDeclaration> declarations, IReadOnlyDictionary<string, string> published)
     {
-        var candidatePaths = EngineeringProjectRegistry.Read(candidate).Projects
-            .Select(static project => project.Path)
-            .ToHashSet(StringComparer.Ordinal);
-        var declarations = EngineeringProjectRegistry.ReadBase(baseline, candidate)
-            .Where(project => candidatePaths.Contains(project.Path))
-            .ToArray();
-        return ReadRegisteredProjects(baseline, declarations);
+        // The debt graph reads registered edges. Across snapshots it compares the identity of the project text.
+        return new(declarations.Select(project =>
+        {
+            if (!published.TryGetValue(project.Path, out var digest))
+            {
+                var file = snapshot.Files[RepoPath.CreateKnown(project.Path)];
+                if (!file.ContentWasRead || file.RawBytes.IsDefault)
+                    throw new InvalidDataException($"registered project contents are unavailable: {project.Path}");
+                digest = Convert.ToHexStringLower(SHA256.HashData(file.RawBytes.AsSpan()));
+            }
+            return new TestProjectTopologyProject(project.Path, digest, project);
+        }).ToArray());
     }
 
-    internal static TestProjectTopologyResult EvaluateSnapshots(RepositorySnapshot protectedBase, RepositorySnapshot candidate) =>
-        Evaluate(ReadComparableBaseProjects(protectedBase, candidate), ReadSnapshotProjects(candidate));
+    internal static TestProjectTopologyResult EvaluateSnapshots(RepositorySnapshot protectedBase, RepositorySnapshot candidate)
+    {
+        var currentFiles = ReleasedTopologyProjects.Read(candidate, protectedBase);
+        var baseFiles = ReleasedTopologyProjects.Read(protectedBase, candidate);
+        var currentProjects = EngineeringProjectRegistry.Read(candidate, currentFiles.Keys).Projects;
+        var currentPaths = currentProjects.Select(project => project.Path).ToHashSet(StringComparer.Ordinal);
+        var baseProjects = EngineeringProjectRegistry.ReadBase(protectedBase, candidate, baseFiles.Keys)
+            .Where(project => currentPaths.Contains(project.Path)).ToArray();
+        return Evaluate(ReadProjectIdentities(protectedBase, baseProjects, baseFiles),
+            ReadProjectIdentities(candidate, currentProjects, currentFiles));
+    }
 
     internal static TestProjectTopologyResult Evaluate(
         TestProjectTopologySnapshot protectedBase,
