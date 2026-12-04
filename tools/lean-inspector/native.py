@@ -142,6 +142,56 @@ def state(root):
     return Path(root) / '.lake/build/lean-inspector'
 
 
+def prebuilt_interface_inventory(executable, root):
+    """Keep alpha.4's checkout checks and redirect only its Lake subprocess."""
+    real_lake = shutil.which('lake')
+    real_git = os.environ.get('STRATALINT_LEAN_READER_GIT') or shutil.which('git')
+    if not real_lake or not real_git:
+        raise ValueError('the interface inventory requires Lake and Git')
+    script = Path(__file__).resolve()
+    with tempfile.TemporaryDirectory(prefix='lean-interface-bin-') as directory:
+        bin_dir = Path(directory)
+        (bin_dir / 'lake').symlink_to(script)
+        (bin_dir / 'git').symlink_to(script.parents[1] / 'scripts/worktree/lean-git/git')
+        environment = dict(os.environ, PATH=os.pathsep.join((directory, os.environ['PATH'])),
+                           STRATALINT_LEAN_INVENTORY_LAKE=os.path.abspath(real_lake),
+                           STRATALINT_LEAN_READER_GIT=os.path.abspath(real_git),
+                           STRATALINT_LEAN_INVENTORY_READ_ONLY='1', GIT_NO_LAZY_FETCH='1',
+                           GIT_OPTIONAL_LOCKS='0', PYTHONDONTWRITEBYTECODE='1')
+        return subprocess.run([executable, root], env=environment).returncode
+
+
+def private_interface_lake(arguments):
+    if arguments[:3] != ['script', 'run', 'leanInspectorInterface/interfacePaths']:
+        raise ValueError('expected the interface inventory Lake script')
+    # A sibling has the same '..' path to the physical host. Preserve the
+    # configuration selection, manifest rows, and any standalone overrides.
+    reg = Path.cwd()
+    manifest_name = 'lake-manifest.json'
+    manifest = public.read_json((reg / manifest_name).read_bytes())
+    with tempfile.TemporaryDirectory(prefix='.reg-inventory-', dir=reg.parent) as directory:
+        view = Path(directory).resolve()
+        for member in reg.iterdir():
+            if member.name not in ('.lake', manifest_name):
+                (view / member.name).symlink_to(member)
+        cache = view / '.lake'
+        cache.mkdir()
+        overrides = reg / '.lake/package-overrides.json'
+        if os.path.lexists(overrides):
+            (cache / overrides.name).symlink_to(overrides)
+
+        # Lake must resolve existing dependencies to their actual physical
+        # directories. Its fallback mkdir/copy steps stay inside the view.
+        packages = cache / 'packages'
+        packages.mkdir()
+        for checkout in (reg / manifest['packagesDir']).iterdir():
+            (packages / checkout.name).symlink_to(checkout)
+        manifest['packagesDir'] = '.lake/packages'
+        (view / manifest_name).write_text(json.dumps(manifest), encoding='utf-8')
+        return subprocess.run([os.environ['STRATALINT_LEAN_INVENTORY_LAKE'],
+                               '-d', str(view), *arguments]).returncode
+
+
 def prebuilt_workspace(root, *command):
     """Run the report against Lake's existing configuration oleans inside the cache guard."""
     host = Path(root).resolve() / 'tools/lean-inspector-reg'
@@ -810,6 +860,12 @@ def validate_module(report, root, name, utility, *, verified_materials=None, tem
 
 
 def main():
+    if Path(sys.argv[0]).name == 'lake':
+        status = private_interface_lake(sys.argv[1:])
+        raise SystemExit(status if status >= 0 else 128 - status)
+    if sys.argv[1:2] == ['prebuilt-interface-inventory']:
+        status = prebuilt_interface_inventory(*sys.argv[2:])
+        raise SystemExit(status if status >= 0 else 128 - status)
     if sys.argv[1:] == ['batch-size']:
         print(f'LEAN_INSPECTOR_BATCH_MODULES {batch_modules()}')
         return

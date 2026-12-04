@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 import lean_release_volumes as volumes
 
 
@@ -43,6 +44,38 @@ def restore_file_limit(size):
         signal.signal(signal.SIGXFSZ, handler)
 
 
+class InterfaceInventory(unittest.TestCase):
+    def test_fallback_resolves_the_controller_pin_only_for_an_adopted_source(self):
+        from lean_artifact_inventory import interface_binding
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            owner = root / "controller with spaces"
+            binary = str(owner / "released inventory")
+            with patch.dict(os.environ, {"TRURETURING_REG_CONFIG_DIR": str(owner),
+                                        "TRURETURING_INTERFACE_INVENTORY": ""}):
+                with patch("subprocess.check_output") as invoke:
+                    self.assertIsNone(interface_binding(root))
+                    invoke.assert_not_called()
+
+                profile = root / ".config/mise/conf.d/reg-interface.toml"
+                profile.parent.mkdir(parents=True)
+                profile.touch()
+                with patch("subprocess.check_output", side_effect=[binary + "\n", b"{}"]) as invoke:
+                    self.assertEqual({}, interface_binding(root))
+                    lookup, read = invoke.call_args_list
+                    self.assertEqual(["mise", "-C", str(owner), "which", "trureturing-interface-inventory",
+                                      "--tool", "http:trureturing-interface-inventory"], lookup.args[0])
+                    self.assertEqual("reg-interface.toml", lookup.kwargs["env"]["MISE_OVERRIDE_CONFIG_FILENAMES"])
+                    self.assertEqual(str(root), lookup.kwargs["env"]["MISE_CEILING_PATHS"])
+                    self.assertEqual([binary, str(root)], read.args[0])
+
+                with patch.dict(os.environ, {"TRURETURING_INTERFACE_INVENTORY": binary}):
+                    with patch("subprocess.check_output", return_value=b"{}") as invoke:
+                        self.assertEqual({}, interface_binding(root))
+                        invoke.assert_called_once_with([binary, str(root)], cwd=root)
+
+
 class VolumeDownloads(unittest.TestCase):
     def test_prepare_only_prepares_cache_without_publishing(self):
         import lean_cache_release as release
@@ -50,7 +83,7 @@ class VolumeDownloads(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
             root = Path(temp)
-            scripts = Path(__file__).resolve().parent
+            scripts = Path(volumes.__file__).resolve().parent
             wrapper = root / "tools/scripts/worktree"
             (wrapper / "lean-git").mkdir(parents=True)
             (wrapper / "lean-cache-run.sh").write_text("exit 71 # historical driver lacks --build-release\n")
@@ -307,7 +340,7 @@ class VolumeReleases(unittest.TestCase):
         self.project.mkdir()
         self.pool = self.area / "store"
         run(self.project, "git", "init", "-q")
-        self.write("lean-toolchain", (Path(__file__).resolve().parents[3] / "lean-toolchain").read_text())
+        self.write("lean-toolchain", (Path("lean-toolchain").resolve()).read_text())
         self.write(".gitignore", ".lake/\n")
         self.write("lakefile.toml", 'name="fixture"\n[[lean_lib]]\nname="D5"\nglobs=["D5.+"]\n')
         for name in ("Reg", "tools/lean-inspector-reg", "tools/lean-inspector-interface"):
@@ -647,7 +680,7 @@ class VolumeReleases(unittest.TestCase):
     def github_transport(self, stack, chunk_bytes, *, real_report=False):
         import lean_cache_release as release
 
-        fixture = Path(__file__).resolve().parents[2] / "tests/StrataLint.ScriptTests/Fixtures"
+        fixture = Path("tools/tests/StrataLint.ScriptTests/Fixtures").resolve()
         sys.path.insert(0, str(fixture))
         self.addCleanup(sys.path.remove, str(fixture))
         from lean_seed_transport_fake import FAKE_GH
