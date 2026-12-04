@@ -9,8 +9,9 @@ internal static partial class RepositoryRules
     {
         context.Current.TryGetFile("lake-manifest.json", out var root);
         context.Current.TryGetFile(RegManifestAgreement.ManifestPath, out var reg);
-        var hasLakefile = context.Current.TryGetFile(RegManifestAgreement.LakefilePath, out _);
-        var error = RegManifestAgreement.Validate(root?.Text, reg?.Text, hasLakefile);
+        context.Current.TryGetFile(RegManifestAgreement.LakefilePath, out var lakefile);
+        var error = RegManifestAgreement.ValidateSnapshot(root?.Text, reg?.Text, lakefile?.Text,
+            context.Current.TryGetFile(RegManifestAgreement.ComponentPin, out _));
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
         if (error is not null) findings.Add(new(RegManifestAgreement.ManifestPath, error));
         foreach (var workspace in RegManifestAgreement.InspectorWorkspaces)
