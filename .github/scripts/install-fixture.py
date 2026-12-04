@@ -21,6 +21,7 @@ lock.write_text(json.dumps(pin, indent=2) + "\n")
 filemap = fixture / "Meta/FILEMAP.toml"
 lines = filemap.read_text().splitlines(keepends=True)
 for retired in (
+        "tools/consumer/tests/*.py",
         "tools/scripts/workflow/ci-entry-test.sh",
         "tools/scripts/workflow/ci_required.py",
         "tools/scripts/workflow/test_ci_checks.py",
