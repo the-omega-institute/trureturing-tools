@@ -14,6 +14,20 @@
                       LogicalName="WorktreeProtocol.worktree_host_cleanup.py" />
   </ItemGroup>
   <ItemGroup>
+    <None Update="packages.lock.json" TargetPath="CheckMaterials/tools/StrataLint.Cli/packages.lock.json"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../StrataLint.Engine/packages.lock.json" TargetPath="CheckMaterials/tools/StrataLint.Engine/packages.lock.json"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../StrataLint.Lean/packages.lock.json" TargetPath="CheckMaterials/tools/StrataLint.Lean/packages.lock.json"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../StrataLint.Scribe/packages.lock.json" TargetPath="CheckMaterials/tools/StrataLint.Scribe/packages.lock.json"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../Trureturing.Truth/packages.lock.json" TargetPath="CheckMaterials/tools/Trureturing.Truth/packages.lock.json"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../TOWER.yaml" TargetPath="CheckMaterials/tools/TOWER.yaml"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../StrataLint.Runtime/StrataLint.Runtime.csproj" />
 
     <ProjectReference Include="../StrataLint.FileMap/StrataLint.FileMap.csproj" />
