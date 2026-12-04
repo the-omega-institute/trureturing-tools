@@ -17,16 +17,16 @@ internal static class DagLedgerCommandPreparation
         IRepositoryGateway repository,
         ILeanReportSource leanReportSource,
         IReadOnlyCollection<RepoPath> requestedTargets,
-        bool requireAllSources = false, string? frozenRefreshRoot = null)
+        bool requireAllSources = false, string? interfaceRoot = null)
     {
-        var inventoryTool = frozenRefreshRoot is null ? null
+        var inventoryTool = interfaceRoot is null ? null
             : Environment.GetEnvironmentVariable("TRURETURING_FROZEN_INTERFACE_INVENTORY");
         var raw = Ask(() => repository.ReadCurrentProjection(path =>
             IsLedgerInput(path)
                 && (requireAllSources || !path.EndsWith(".lean", StringComparison.Ordinal)
                     || !string.IsNullOrEmpty(inventoryTool) && IsFrozenInterface(path))));
         var inventory = Decode(string.IsNullOrEmpty(inventoryTool) ? raw
-            : SupplyFrozenInterface(raw, frozenRefreshRoot!, inventoryTool));
+            : SupplyFrozenInterface(raw, interfaceRoot!, inventoryTool));
         var scope = LeanReportScope.Create(inventory, requestedTargets, path =>
         {
             if (inventory.Files[path].ContentWasRead) return inventory.Files[path];

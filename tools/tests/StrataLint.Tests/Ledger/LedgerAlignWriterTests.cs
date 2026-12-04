@@ -10,6 +10,7 @@ using static StrataLint.TestSupport.FrozenLedgerTestData;
 
 namespace StrataLint.Tests;
 
+[Collection("Lean report environment")]
 public sealed class LedgerAlignWriterTests
 {
     [Theory]
@@ -110,6 +111,37 @@ public sealed class LedgerAlignWriterTests
         Assert.True(result.Success, result.Error);
         Assert.Single(fixture.Image());
         Assert.True(File.Exists(fixture.StateFile("A")));
+    }
+
+    [Fact]
+    public void FirstFreezeRejectsAFailedDeclaredReaderBeforeWriting()
+    {
+        const string inventory = "TRURETURING_FROZEN_INTERFACE_INVENTORY";
+        const string measurer = "STRATALINT_FROZEN_REFRESH_MEASURER";
+        var savedInventory = Environment.GetEnvironmentVariable(inventory);
+        var savedMeasurer = Environment.GetEnvironmentVariable(measurer);
+        using var fixture = new AlignFixture(Module("A"));
+        string[] add = ["--add", PathFor("A")];
+        try
+        {
+            Environment.SetEnvironmentVariable(inventory, "relative-reader");
+            var invalidSource = fixture.Align(add);
+            Assert.False(invalidSource.Success);
+            Assert.Contains("absolute executable path", invalidSource.Error, StringComparison.Ordinal);
+            Assert.Empty(fixture.Image());
+
+            Environment.SetEnvironmentVariable(inventory, null);
+            Environment.SetEnvironmentVariable(measurer, "/usr/bin/false");
+            var failedMeasurement = fixture.AlignWithMeasurement(add);
+            Assert.False(failedMeasurement.Success);
+            Assert.Contains("compiled declaration measurement exited 1", failedMeasurement.Error, StringComparison.Ordinal);
+            Assert.Empty(fixture.Image());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(inventory, savedInventory);
+            Environment.SetEnvironmentVariable(measurer, savedMeasurer);
+        }
     }
 
     [Fact]

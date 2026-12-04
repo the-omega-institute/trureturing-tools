@@ -14,10 +14,12 @@ internal static class DagLedgerAlignWriter
         {
             var options = ParseArguments(arguments);
             var selected = options.Selectors.Concat(options.Adds).Distinct().OrderBy(static path => path.Value, StringComparer.Ordinal).ToArray();
+            var useDeclaredTools = options.RefreshAnnotations ||
+                (!options.Adds.IsEmpty && options.Selectors.IsEmpty && options.Retirements.IsEmpty);
             var truth = selected.Length > 0
                 ? DagLedgerCommandPreparation.BuildTruthScoped(repository,
                     new DagLedgerCommandPreparation.FileLeanReportSource(options.ReportPath!), selected,
-                    requireAllSources: !options.Retirements.IsEmpty, frozenRefreshRoot: options.RefreshAnnotations ? root : null)
+                    requireAllSources: !options.Retirements.IsEmpty, interfaceRoot: useDeclaredTools ? root : null)
                 : null;
             var snapshot = truth?.Snapshot ?? DagLedgerCommandPreparation.ReadRetirementSources(repository);
             var states = truth is null ? null : LeanTruthStates.Resolve(snapshot, truth.Lean);
@@ -88,7 +90,7 @@ internal static class DagLedgerAlignWriter
                         throw new InvalidOperationException($"module {file.Path.Value} still imports retired registration {retired.Value}");
             }
             var mathlibOnly = measure is not null ? measure(root, measurementReports, planned)
-                : FrozenDependencyMeasurement.Attach(root, measurementReports, planned, options.RefreshAnnotations
+                : FrozenDependencyMeasurement.Attach(root, measurementReports, planned, useDeclaredTools
                     ? Environment.GetEnvironmentVariable("STRATALINT_FROZEN_REFRESH_MEASURER") : null);
             foreach (var (path, record) in planned)
             {
