@@ -1,5 +1,8 @@
 using System.Collections.Immutable;
+using System.Text;
+using System.Text.Json;
 using StrataLint.Engine;
+using StrataLint.Runtime;
 
 namespace StrataLint.Cli;
 
@@ -14,11 +17,16 @@ internal static class DagLedgerCommandPreparation
         IRepositoryGateway repository,
         ILeanReportSource leanReportSource,
         IReadOnlyCollection<RepoPath> requestedTargets,
-        bool requireAllSources = false)
+        bool requireAllSources = false, string? frozenRefreshRoot = null)
     {
-        var inventory = Decode(Ask(() => repository.ReadCurrentProjection(path =>
+        var inventoryTool = frozenRefreshRoot is null ? null
+            : Environment.GetEnvironmentVariable("TRURETURING_FROZEN_INTERFACE_INVENTORY");
+        var raw = Ask(() => repository.ReadCurrentProjection(path =>
             IsLedgerInput(path)
-                && (requireAllSources || !path.EndsWith(".lean", StringComparison.Ordinal)))));
+                && (requireAllSources || !path.EndsWith(".lean", StringComparison.Ordinal)
+                    || !string.IsNullOrEmpty(inventoryTool) && IsFrozenInterface(path))));
+        var inventory = Decode(string.IsNullOrEmpty(inventoryTool) ? raw
+            : SupplyFrozenInterface(raw, frozenRefreshRoot!, inventoryTool));
         var scope = LeanReportScope.Create(inventory, requestedTargets, path =>
         {
             if (inventory.Files[path].ContentWasRead) return inventory.Files[path];
@@ -29,6 +37,49 @@ internal static class DagLedgerCommandPreparation
         var report = leanReportSource.Load(scope);
         var snapshot = scope.SourceSnapshot;
         return new(snapshot, ValidateLean(snapshot, report), report);
+    }
+
+    private static bool IsFrozenInterface(string path) =>
+        path.StartsWith("tools/lean-inspector-interface/", StringComparison.Ordinal)
+        && path.EndsWith(".lean", StringComparison.Ordinal);
+
+    private static RawRepositorySnapshot SupplyFrozenInterface(RawRepositorySnapshot raw, string root, string binary)
+    {
+        var hasAggregate = raw.Entries.Any(entry => entry.Path == "Meta/tools-release.json");
+        if (!hasAggregate && (raw.Entries.Any(entry => IsFrozenInterface(entry.Path))
+            || !raw.PathInventory.IsDefault && raw.PathInventory.Any(entry => IsFrozenInterface(entry.Path))))
+            return raw;
+        if (!Path.IsPathFullyQualified(binary))
+            throw new InvalidOperationException("the frozen interface inventory requires an absolute executable path");
+        var output = BoundedProcessRunner.Run(binary, ["--ledger-sources", root], root,
+            BoundedProcessRunner.HangDetectionBudget, 16 * 1024 * 1024);
+        if (output.ExitCode != 0)
+            throw new InvalidDataException("frozen interface inventory failed: "
+                + Encoding.UTF8.GetString(output.StandardError).TrimEnd());
+        using var document = JsonDocument.Parse(output.StandardOutput);
+        var sources = new Dictionary<string, RawRepositoryEntry>(StringComparer.Ordinal);
+        foreach (var source in document.RootElement.EnumerateArray())
+        {
+            var path = source.GetProperty("path").GetString();
+            if (path is null || !IsFrozenInterface(path) || !RepoPath.TryCreate(path, out _))
+                throw new InvalidDataException("invalid frozen interface source path: " + path);
+            var bytes = source.GetProperty("bytes").EnumerateArray().Select(static value => value.GetByte()).ToImmutableArray();
+            if (!sources.TryAdd(path, new RawRepositoryEntry(path, bytes)))
+                throw new InvalidDataException("duplicate frozen interface source: " + path);
+        }
+        if (sources.Count == 0)
+            throw new InvalidDataException("the frozen interface inventory returned no sources");
+        if (hasAggregate)
+        {
+            // The paired package describes the original source of a bundled host.
+            // A different installed interface keeps its own report inputs.
+            var installed = raw.Entries.Where(entry => IsFrozenInterface(entry.Path)).ToArray();
+            if (installed.Length != sources.Count || installed.Any(entry => !sources.TryGetValue(entry.Path, out var source)
+                || !entry.Bytes.AsSpan().SequenceEqual(source.Bytes.AsSpan())))
+                return raw;
+        }
+        return RawRepositorySnapshot.Create(raw.Entries.Where(entry => !IsFrozenInterface(entry.Path))
+            .Concat(sources.Values), raw.PathInventory);
     }
 
     /// Runs a gateway call that reads repository state, marking anything it throws. A repository
