@@ -60,7 +60,7 @@ internal sealed class ScribeVerificationException(int exitCode, string message) 
 internal interface IScribeEmissionVerifier
 {
     VerifiedScribeEmissions VerifyScoped(RepositorySnapshot snapshot, LeanAxiomReport report,
-        RawChangeSet changes, IReadOnlyList<string> selectedPaths) => Verify(snapshot, report, changes);
+        RawChangeSet changes, IReadOnlyList<string> selectedPaths, bool projectionAffected) => Verify(snapshot, report, changes);
 
     VerifiedScribeEmissions Verify(
         RepositorySnapshot snapshot,
@@ -107,18 +107,18 @@ internal sealed class ProductionScribeEmissionVerifier : IScribeEmissionVerifier
         VerifyChanges(snapshot, report, changes, changes?.Paths.Select(path => path.Value), frozenState, frozenStatements);
 
     public VerifiedScribeEmissions VerifyScoped(RepositorySnapshot snapshot, LeanAxiomReport report,
-        RawChangeSet changes, IReadOnlyList<string> selectedPaths) =>
-        VerifyChanges(snapshot, report, changes, selectedPaths, null, null);
+        RawChangeSet changes, IReadOnlyList<string> selectedPaths, bool projectionAffected) =>
+        VerifyChanges(snapshot, report, changes, selectedPaths, null, null, projectionAffected);
 
     private VerifiedScribeEmissions VerifyChanges(RepositorySnapshot snapshot, LeanAxiomReport report,
         RawChangeSet? changes, IEnumerable<string>? selectedPaths,
-        FrozenStateCatalog? frozenState, FrozenStatementIndex? frozenStatements)
+        FrozenStateCatalog? frozenState, FrozenStatementIndex? frozenStatements, bool? projectionAffected = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(report);
         if (changes is null || selectedPaths is null)
             throw new InvalidOperationException("SCRIBE_SCOPE_REQUIRED: supply an explicit definition scope.");
-        var reconcile = StatementProjectionReconciliation.IsAffectedBy(snapshot, changes);
+        var reconcile = projectionAffected ?? StatementProjectionReconciliation.IsAffectedBy(snapshot, changes);
         if (verifyMaterialized is not null)
         {
             using var supplied = MaterializedRepositorySnapshot.Create(snapshot);

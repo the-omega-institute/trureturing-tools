@@ -5,7 +5,10 @@ using StrataLint.Engine;
 namespace StrataLint.Scribe;
 
 internal sealed record PullRequestLeanPlan(ImmutableArray<string> Targets, ImmutableArray<string> Programs,
-    ImmutableArray<string> Paths, ImmutableDictionary<string, string[]> Definitions);
+    ImmutableArray<string> Paths, ImmutableDictionary<string, string[]> Definitions)
+{
+    internal bool ProjectionAffected { get; init; }
+}
 
 internal static class PullRequestLeanChecks
 {
@@ -69,7 +72,8 @@ internal static class PullRequestLeanChecks
         return 0;
     }
 
-    internal static PullRequestLeanPlan CreatePlan(string root, RepositorySnapshot snapshot, RawChangeSet changes)
+    internal static PullRequestLeanPlan CreatePlan(string root, RepositorySnapshot snapshot, RawChangeSet changes,
+        Func<bool>? installedProjection = null)
     {
         ImmutableArray<string> paths = [.. changes.Paths.Select(path => path.Value)];
         var scribePaths = paths.ToHashSet(StringComparer.Ordinal);
@@ -108,12 +112,13 @@ internal static class PullRequestLeanChecks
         var definitions = selected.Paths.IsEmpty ? ImmutableDictionary<string, string[]>.Empty
             : ScribeLeanInputs.ByDefinition(root, selected);
         targets.UnionWith(definitions.Values.SelectMany(static roots => roots));
-        if (StatementProjectionReconciliation.IsAffectedBy(snapshot, changes))
+        var projectionAffected = installedProjection?.Invoke() ?? StatementProjectionReconciliation.IsAffectedBy(snapshot, changes);
+        if (projectionAffected)
             targets.UnionWith(StatementProjectionFixtureLoader.LoadStatements(root).Keys.Select(LeanImportClosure.ModuleName));
         if (targets.Count > 0 && snapshot.TryGetFile(RepositoryRules.AxiomDebtPath, out var debt))
             targets.Add(LeanImportClosure.ModuleName(debt.Path));
         return new([.. targets.Order(StringComparer.Ordinal)], [.. programs.Order(StringComparer.Ordinal)],
-            selected.Paths, definitions);
+            selected.Paths, definitions) { ProjectionAffected = projectionAffected };
     }
 
     internal static void AddAffectedModules(RepositorySnapshot snapshot, HashSet<string> changed,
