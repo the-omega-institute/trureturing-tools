@@ -27,12 +27,12 @@ internal static partial class LeanCacheEnsureCommand
         IWorktreeProcessRunner runner,
         IDirectoryCloner cloner,
         ILeanCacheStateProbe stateProbe,
-        Func<string, string?> readEnvironment,
+        Func<string, string?> readColdConsent,
         Stream? standardOutput = null, Stream? standardError = null)
     {
         ArgumentNullException.ThrowIfNull(cloner);
         ArgumentNullException.ThrowIfNull(stateProbe);
-        ArgumentNullException.ThrowIfNull(readEnvironment);
+        ArgumentNullException.ThrowIfNull(readColdConsent);
         var prebuilt = arguments.FirstOrDefault() == "--prebuilt";
         if (prebuilt) arguments = arguments.Skip(1).ToArray();
         if (!TryParseWriter(repositoryRoot, arguments, out var root, out var command, out var donorRepository))
@@ -44,6 +44,15 @@ internal static partial class LeanCacheEnsureCommand
         if (!fullBuild && RequestsDefaultLakeBuild(command))
             return new CommandResult(false, string.Empty,
                 "full build requires explicit FULL_BUILD=1; pass nonempty module targets for a scoped build\n", 2);
+
+        // Pin admission reads the installed archive manifests before the workspace check.
+        // Take this lock before the .lake cache writer guard.
+        var config = RegWorkspaceCommand.ConfigDirectory(root);
+        var needsInstallGuard = RegWorkspaceCommand.RequiresInstallGuard(root, config);
+        using var toolsInstall = needsInstallGuard ? LeanCacheGuard.TryAcquireToolsInstall(root) : null;
+        if (needsInstallGuard && toolsInstall is null)
+            return FailureReceipt("busy", root, donor: null, method: "none", pinSha256: null,
+                "tools installation guard is busy or unavailable");
 
         var pins = LeanPinSet.TryReadWorktree(root, out var pinReason);
         if (pins is null)
@@ -69,13 +78,21 @@ internal static partial class LeanCacheEnsureCommand
                 "canonical cache writer guard is busy");
         }
 
+        var lake = Path.Combine(root, ".lake");
+        if (IsSymlink(lake)) return RefusedSymlink(root, pins.Sha256);
+        var workspaceError = RegWorkspaceCommand.Check(root, config, runner, out var workspacePins);
+        if (workspaceError is not null) return new CommandResult(false, string.Empty, workspaceError + "\n");
+        var interfaceRevision = workspacePins?.GetValueOrDefault(RegWorkspaceCommand.InterfacePackage);
+
         if (prebuilt)
         {
-            var lake = Path.Combine(root, ".lake");
-            if (IsSymlink(lake)) return RefusedSymlink(root, pins.Sha256);
-            var omegaError = pins.CheckOmegaWorkspace(root, runner, materialize: false);
+            var omegaError = workspacePins is null
+                ? pins.CheckOmegaWorkspace(root, runner, materialize: false)
+                : LeanPinSet.CheckOmegaCheckout(root, runner, materialize: false,
+                    workspacePins.GetValueOrDefault(RegManifestAgreement.OmegaPackageName));
             if (omegaError is not null) return new CommandResult(false, string.Empty, omegaError + "\n");
-            var packageError = CheckPrebuiltPackages(lake, pins, runner);
+            var packageError = CheckPrebuiltPackages(lake, pins, runner)
+                ?? CheckInterfaceCheckout(root, runner, interfaceRevision, materialize: false);
             if (packageError is not null)
                 return new CommandResult(false, string.Empty,
                     $"{packageError}. Run make lean-report-prepare for the selected scope.\n");
@@ -127,7 +144,7 @@ internal static partial class LeanCacheEnsureCommand
         if (fullBuild && cacheState.Project.State == OleanWarmth.Cold)
         {
             var consent = string.Equals(
-                readEnvironment(ColdBuildConsentVariable),
+                readColdConsent(ColdBuildConsentVariable),
                 "1",
                 StringComparison.Ordinal);
             if (!consent)
@@ -143,7 +160,11 @@ internal static partial class LeanCacheEnsureCommand
             receipt = RecordColdBuildConsent(receipt);
         }
 
-        var inputError = pins.CheckOmegaWorkspace(root, runner, materialize: true);
+        var inputError = workspacePins is null
+            ? pins.CheckOmegaWorkspace(root, runner, materialize: true)
+            : LeanPinSet.CheckOmegaCheckout(root, runner, materialize: true,
+                workspacePins.GetValueOrDefault(RegManifestAgreement.OmegaPackageName));
+        inputError ??= CheckInterfaceCheckout(root, runner, interfaceRevision, materialize: true);
         if (inputError is not null) return new CommandResult(false, receipt, inputError + "\n");
         return RunGuardedCommand(root, command, runner, localArtifacts: !fullBuild, receipt, standardOutput, standardError);
     }
@@ -164,15 +185,50 @@ internal static partial class LeanCacheEnsureCommand
             if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.IndexOfAny(['/', '\\']) >= 0
                 || !LeanPinSet.ValidRevision(revision))
                 return "Invalid pinned Git package in lake-manifest.json";
-            var directory = Path.Combine(lake, "packages", name);
-            if (!Path.Exists(Path.Combine(directory, ".git")))
-                return $"Missing prebuilt Git dependency {name} at {revision}";
-            var head = runner.Run("git", ["rev-parse", "--verify", "HEAD"], directory,
-                LeanCacheProvisioner.LeanCommandBudget);
-            if (head.ExitCode != 0 || Encoding.UTF8.GetString(head.StandardOutput).Trim() != revision)
-                return $"Prebuilt Git dependency {name} is not checked out at {revision}";
+            var error = CheckPrebuiltPackage(lake, runner, name, revision!);
+            if (error is not null) return error;
         }
         return null;
+    }
+
+    private static string? CheckInterfaceCheckout(
+        string root, IWorktreeProcessRunner runner, string? revision, bool materialize)
+    {
+        if (revision is null) return null;
+        var lake = Path.Combine(root, ".lake");
+        var name = RegWorkspaceCommand.InterfacePackage;
+        var packages = Path.Combine(lake, "packages");
+        var checkout = Path.Combine(packages, name);
+        if (new DirectoryInfo(packages).LinkTarget is not null || new DirectoryInfo(checkout).LinkTarget is not null)
+            return $"Cannot verify pinned Git dependency through a symlink at {checkout}";
+
+        var error = CheckPrebuiltPackage(lake, runner, name, revision);
+        if (error is not null)
+        {
+            if (!materialize) return error;
+            // Materialize from the locked Reg workspace before invoking the inventory.
+            var resolve = runner.Run("lake", ["-d", "Reg", "env", "true"], root,
+                LeanCacheProvisioner.DependencyFetchBudget);
+            if (resolve.ExitCode != 0)
+                return $"Lake could not prepare {name} at {revision}: "
+                    + Encoding.UTF8.GetString(resolve.StandardError).Trim();
+        }
+
+        if (!materialize && runner is ProductionWorktreeProcessRunner production)
+            runner = production.ForLocalArtifactReader();
+        return RegWorkspaceCommand.CheckInterface(root, runner, revision, prebuilt: !materialize);
+    }
+
+    private static string? CheckPrebuiltPackage(string lake, IWorktreeProcessRunner runner, string name, string revision)
+    {
+        var directory = Path.Combine(lake, "packages", name);
+        if (!Path.Exists(Path.Combine(directory, ".git")))
+            return $"Missing prebuilt Git dependency {name} at {revision}";
+        var head = runner.Run("git", ["rev-parse", "--verify", "HEAD"], directory,
+            LeanCacheProvisioner.LeanCommandBudget);
+        return head.ExitCode != 0 || Encoding.UTF8.GetString(head.StandardOutput).Trim() != revision
+            ? $"Prebuilt Git dependency {name} is not checked out at {revision}"
+            : null;
     }
 
     private static CommandResult RunGuardedCommand(string root, string[] command,

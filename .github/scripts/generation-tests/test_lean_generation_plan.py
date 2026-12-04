@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -13,6 +14,7 @@ import tomllib
 import unittest
 from unittest.mock import Mock, patch
 
+sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 import lean_cache_generation as generation
 import lean_generation_plan as planner
 from lean_artifact_inventory import Module
