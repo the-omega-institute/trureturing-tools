@@ -26,7 +26,7 @@ internal static class ScopedAdmissionReports
     }
 
     internal static LeanAxiomReport Read(string repositoryRoot, RepositorySnapshot snapshot,
-        ImmutableArray<string> expectedTargets, string? manifest)
+        ImmutableArray<string> expectedTargets, string? manifest, RawChangeSet? changes = null)
     {
         var paths = manifest is null ? [] : ReadManifest(manifest)
             .Select(path => Path.GetFullPath(path, repositoryRoot)).ToArray();
@@ -37,6 +37,10 @@ internal static class ScopedAdmissionReports
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var files = new Dictionary<string, LeanFileReport>(StringComparer.Ordinal);
         var digests = new Dictionary<RepoPath, string>();
+        var reportSnapshot = paths.Length > 0 && changes is not null
+            ? InstalledReportDependencySources.Read(repositoryRoot, snapshot, changes) : snapshot;
+        var reportWorkspace = snapshot.TryGetFile(ToolsRelease.PinPath, out _) ? null
+            : Environment.GetEnvironmentVariable("TRURETURING_ADMISSION_REPORT_WORKSPACE");
         foreach (var path in paths)
         {
             using var bundle = new PrecomputedLeanReportSource.CapturedBundle(repositoryRoot, path);
@@ -47,10 +51,10 @@ internal static class ScopedAdmissionReports
             if (roots.Length == 0 || roots.Any(root => !expected.Contains(root)))
                 throw new InvalidDataException($"unexpected roots in scoped Lean report {path}");
 
-            var scope = LeanReportScope.Create(snapshot, roots.Select(root => RepoPath.CreateKnown(root.Replace('.', '/') + ".lean")));
+            var scope = LeanReportScope.Create(reportSnapshot, roots.Select(root => RepoPath.CreateKnown(root.Replace('.', '/') + ".lean")));
             var report = bundle.Load(scope);
             // Check configuration, dependency sources and production provenance against this checkout.
-            bundle.ValidateForEmission();
+            bundle.ValidateForEmission(reportWorkspace);
             seen.UnionWith(roots);
 
             // The bundle verifier authenticates each per-module digest against its complete

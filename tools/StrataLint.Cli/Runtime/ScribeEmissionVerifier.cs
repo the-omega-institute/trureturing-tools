@@ -13,12 +13,14 @@ internal sealed class MaterializedRepositorySnapshot : IDisposable
     internal string Root { get; }
 
     internal static MaterializedRepositorySnapshot Create(RepositorySnapshot snapshot) =>
-        Create(snapshot, static _ => true);
+        Create(snapshot, static _ => true, []);
 
-    internal static MaterializedRepositorySnapshot CreateScribeInputs(RepositorySnapshot snapshot) =>
-        Create(snapshot, static path => !ScribeUnreadPrefixes.Any(prefix => path.StartsWith(prefix, StringComparison.Ordinal)));
+    internal static MaterializedRepositorySnapshot CreateScribeInputs(RepositorySnapshot snapshot, RawChangeSet? sdkChanges = null) =>
+        Create(snapshot, static path => !ScribeUnreadPrefixes.Any(prefix => path.StartsWith(prefix, StringComparison.Ordinal)),
+            sdkChanges is null ? [] : RegisteredCheckMaterials.ReadScribeSdkRules(snapshot, sdkChanges, AppContext.BaseDirectory));
 
-    private static MaterializedRepositorySnapshot Create(RepositorySnapshot snapshot, Func<string, bool> include)
+    private static MaterializedRepositorySnapshot Create(RepositorySnapshot snapshot, Func<string, bool> include,
+        IEnumerable<RepositoryFile> sdkRules)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         var root = Path.Combine(
@@ -27,13 +29,13 @@ internal sealed class MaterializedRepositorySnapshot : IDisposable
         Directory.CreateDirectory(root);
         try
         {
-            foreach (var (path, file) in snapshot.Files
-                .Where(item => include(item.Key.Value))
-                .OrderBy(static item => item.Key.Value, StringComparer.Ordinal))
+            foreach (var file in snapshot.Files.Values.Concat(sdkRules)
+                .Where(file => include(file.Path.Value))
+                .OrderBy(static file => file.Path.Value, StringComparer.Ordinal))
             {
                 var destination = Path.Combine(
                     root,
-                    path.Value.Replace('/', Path.DirectorySeparatorChar));
+                    file.Path.Value.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)
                     ?? throw new InvalidOperationException("snapshot path has no parent directory"));
                 File.WriteAllBytes(destination, file.RawBytes.AsSpan());
@@ -133,7 +135,8 @@ internal sealed class ProductionScribeEmissionVerifier : IScribeEmissionVerifier
             throw new InvalidOperationException("SCRIBE_SCOPE_INVALID: " + selection.Failure);
         if (!reconcile && selection.Paths.IsEmpty)
             return VerifiedScribeEmissions.Empty;
-        using var materialized = MaterializedRepositorySnapshot.CreateScribeInputs(snapshot);
+        using var materialized = MaterializedRepositorySnapshot.CreateScribeInputs(snapshot,
+            definitions is null && !selection.Paths.IsEmpty ? changes : null);
         if (reconcile)
             StatementProjectionReconciliation.Verify(materialized.Root, DeclarationCatalog.Create(report));
         IReadOnlyList<DocumentDefinition> selected;
