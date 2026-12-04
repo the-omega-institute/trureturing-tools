@@ -176,7 +176,9 @@ def prepare_cache(logs, regenerate):
                        STRATALINT_INSPECTOR_PHASES=str(phases))
     command = ['bash', 'tools/scripts/worktree/lean-cache-run.sh', '--prebuilt']
     if regenerate:
-        command.extend([sys.executable, '-B', 'tools/lean-inspector/native.py', 'regenerate', str(ROOT)])
+        # A released preparer can coexist with an earlier registered native.py in the host.
+        regeneration_driver = os.environ.get('STRATALINT_LEAN_REGENERATION_DRIVER') or 'tools/lean-inspector/native.py'
+        command.extend([sys.executable, '-B', regeneration_driver, 'regenerate', str(ROOT)])
     lake = os.environ.get('LAKE_BIN') or shutil.which('lake')
     if not lake:
         raise ValueError('an installed Lake toolchain is required (LAKE_BIN)')
