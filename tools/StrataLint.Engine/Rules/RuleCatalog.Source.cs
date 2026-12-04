@@ -18,7 +18,7 @@ public sealed partial class RuleCatalog
             if (baseline is null)
                 throw new InvalidOperationException("source delta requires a protected snapshot");
             var implementationChanged = BaseFactImpact.RuleImplementationChanged(changes,
-                EngineeringProjectRegistry.ReadRuleBuildInputs(current));
+                ProtectedSourceRuleBuildInputs.Read(current));
             if (capacity.RecheckOnImplementationChange && implementationChanged || RepositoryRules.CapacityAffected(changes))
                 findings = findings.AddRange(Evaluate(() => RepositoryRules.Capacity(current, baseline, changes)));
         }

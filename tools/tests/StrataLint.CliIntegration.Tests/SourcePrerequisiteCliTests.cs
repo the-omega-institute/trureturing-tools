@@ -3,11 +3,92 @@ using System.Text.Json;
 using StrataLint.Cli;
 using StrataLint.Engine;
 using StrataLint.EngineeringScope;
+using StrataLint.Runtime;
 
 namespace StrataLint.CliIntegration.Tests;
 
 public sealed class SourcePrerequisiteCliTests
 {
+    private const string RuleBuildBinding = "Meta/ReportProducers/source-rule-build-inputs.json";
+    private const string AdmissionProfile = "Meta/current-admission/mise.toml";
+    private const string EngineeringManifest = "Meta/engineering-projects.json";
+    private const string LegacyPin = "Meta/tools-release.json";
+    private const string EngineLock = "tools/StrataLint.Engine/packages.lock.json";
+
+    [Theory]
+    [InlineData(null, true, false)]
+    [InlineData("regular", true, true)]
+    [InlineData("missing", false, true)]
+    [InlineData("regular", false, true)]
+    public void RetirementKeepsLogicalChangeDetectionAndRequiresInventoriedOriginals(
+        string? lockState, bool bodyRead, bool inventoried)
+    {
+        var snapshot = RuleBuildSnapshot(lockState, bodyRead);
+        var selection = ProtectedSourceRuleBuildInputs.Read(snapshot, request =>
+        {
+            using var json = JsonDocument.Parse(request);
+            var root = json.RootElement;
+            var retirement = root.GetProperty("retirement");
+            Assert.Equal("""{"schema":"source-rule-build-inputs-v1"}""", retirement.GetProperty("binding").GetString());
+            Assert.Equal(["binding", "inventoried"], retirement.EnumerateObject().Select(property => property.Name));
+            Assert.Equal(inventoried, retirement.GetProperty("inventoried").EnumerateArray()
+                .Any(path => path.GetString() == EngineLock));
+            Assert.Equal(inventoried && bodyRead, root.GetProperty("paths").EnumerateArray()
+                .Any(path => path.GetString() == EngineLock));
+            return new ProcessOutput(0, JsonSerializer.SerializeToUtf8Bytes(
+                new[] { LegacyPin, ".editorconfig", EngineLock, EngineeringManifest, RuleBuildBinding, AdmissionProfile }), []);
+        });
+
+        foreach (var path in selection)
+        {
+            Assert.True(BaseFactImpact.RuleImplementationChanged(RawChangeSet.CreateWithKinds([(path, RawChangeKind.Added)]), selection));
+            Assert.True(BaseFactImpact.RuleImplementationChanged(RawChangeSet.CreateWithKinds([(path, RawChangeKind.Modified)]), selection));
+        }
+        Assert.False(BaseFactImpact.RuleImplementationChanged(RawChangeSet.Create(["Meta/local-gate/mise.toml"]), selection));
+        Assert.False(BaseFactImpact.RuleImplementationChanged(RawChangeSet.Create(["Meta/inspector-manifests/mise.toml"]), selection));
+    }
+
+    [Fact]
+    public void RetirementRejectsUnreadProfileAndIncompatibleSelector()
+    {
+        var unreadProfile = RuleBuildSnapshot(profileRead: false);
+        var invalidProfile = Assert.Throws<InvalidDataException>(() =>
+            ProtectedSourceRuleBuildInputs.Read(unreadProfile, _ => throw new Xunit.Sdk.XunitException("unexpected selector call")));
+        Assert.Contains(AdmissionProfile, invalidProfile.Message);
+
+        var snapshot = RuleBuildSnapshot();
+        var incompatible = Assert.Throws<InvalidOperationException>(() =>
+            ProtectedSourceRuleBuildInputs.Read(snapshot, _ => new ProcessOutput(2, [], "unsupported command"u8.ToArray())));
+        Assert.Contains("rule build input selector failed (2)", incompatible.Message);
+        Assert.Throws<InvalidDataException>(() =>
+            ProtectedSourceRuleBuildInputs.Read(snapshot, _ => new ProcessOutput(0, "[]"u8.ToArray(), [])));
+    }
+
+    private static RepositorySnapshot RuleBuildSnapshot(string? lockState = null, bool lockRead = true, bool profileRead = true)
+    {
+        var fixture = new RuleFixture();
+        var manifest = System.Text.Json.Nodes.JsonNode.Parse(fixture.Files[EngineeringManifest])!;
+        manifest["rule_build_inputs"] = System.Text.Json.Nodes.JsonNode.Parse(
+            """["Meta/tools-release.json",".editorconfig","tools/StrataLint.Engine/packages.lock.json"]""");
+        var entries = new List<RawRepositoryEntry>
+        {
+            RawRepositoryEntry.FromText(EngineeringManifest, manifest.ToJsonString()),
+            RawRepositoryEntry.FromText(RuleBuildBinding, """{"schema":"source-rule-build-inputs-v1"}"""),
+            RawRepositoryEntry.FromText(AdmissionProfile, "test profile") with { ContentWasRead = profileRead },
+            RawRepositoryEntry.FromText(".editorconfig", "root = true"),
+        };
+        var inventory = entries.Select(entry => new RepositoryPathInventoryEntry(
+            entry.Path, "100644", "regular", "100644", null)).ToList();
+        if (lockState is not null)
+        {
+            inventory.Add(new RepositoryPathInventoryEntry(EngineLock, "100644", lockState, "100644", null));
+            if (lockState == "regular")
+                entries.Add(RawRepositoryEntry.FromText(EngineLock, "{}") with { ContentWasRead = lockRead });
+        }
+        var raw = RawRepositorySnapshot.Create(entries, [.. inventory]);
+        return Assert.IsType<SnapshotDecodeOutcome.Decoded>(SnapshotDecoder.Decode(raw)).Snapshot;
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
