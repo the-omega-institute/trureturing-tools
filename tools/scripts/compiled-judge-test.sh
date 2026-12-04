@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+if [[ -f "$ROOT/.config/mise/conf.d/compiled-judge.toml" ]]; then
+  args=(--host-root "$ROOT")
+  [[ "${1:-}" != --print-lean-targets ]] || args+=(--print-lean-targets)
+  MISE_ACTIVATE_AGGRESSIVE=1 exec mise -C "$ROOT" exec http:trureturing-compiled-judge -- /usr/bin/env -C "$PWD" trureturing-compiled-judge "${args[@]}"
+fi
 targets=(regInspector/LeanInformationAuditRegTests regInspector/compiledJudgeTests leanInspector/reportInspector leanInspector/inputDiscovery)
 if [[ "${1:-}" == --print-lean-targets ]]; then
   printf '%s\n' "${targets[@]}"
