@@ -17,6 +17,21 @@ public sealed class RegisteredCheckMaterialsTests
     private const string Tower = "tools/TOWER.yaml";
     private static readonly string[] Inputs = [Main, Determinism, Guid];
 
+    [Fact]
+    public void ScribeSdkReadsOnlyRegisteredMissingRulesAndPreservesChanges()
+    {
+        using var package = new Package();
+        var snapshot = Snapshot("SL-003", Inputs, package.Declaration, (Main, "local policy"));
+        var changes = RawChangeSet.Create([Guid]);
+        var member = Assert.Single(RegisteredCheckMaterials.ReadScribeSdkRules(snapshot, changes, package.Root));
+        Assert.Equal(Determinism, member.Path.Value);
+        Assert.Equal(package.Bytes[Determinism], member.RawBytes.ToArray());
+        Assert.Empty(RegisteredCheckMaterials.ReadScribeSdkRules(Snapshot("SL-003", Inputs, null), changes, package.Root));
+        File.WriteAllText(package.Member(Determinism), "changed");
+        Assert.Throws<InvalidDataException>(() =>
+            RegisteredCheckMaterials.ReadScribeSdkRules(snapshot, changes, package.Root).ToArray());
+    }
+
     [Theory]
     [InlineData("SL-003")]
     [InlineData("SL-015")]

@@ -112,6 +112,24 @@ internal static class RegisteredCheckMaterials
         !snapshot.PathInventory.IsDefaultOrEmpty
         && snapshot.PathInventory.Any(entry => entry.IndexMode is not null && entry.Path == path);
 
+    internal static IEnumerable<RepositoryFile> ReadScribeSdkRules(RepositorySnapshot snapshot,
+        RawChangeSet changes, string applicationDirectory)
+    {
+        if (snapshot.TryGetFile(ToolsRelease.PinPath, out _) || IsIndexed(snapshot, ToolsRelease.PinPath)
+            || !snapshot.TryGetFile(AnalyzerManifestPath, out var declaration))
+            yield break;
+
+        Dictionary<string, string>? hashes = null;
+        foreach (var (path, member) in AnalyzerMembers)
+        {
+            if (snapshot.TryGetFile(path, out _) || IsIndexed(snapshot, path) || changes.ContainsPath(path))
+                continue;
+            hashes ??= ReadAnalyzerDeclaration(declaration);
+            yield return ReadPublishedMember(applicationDirectory, path, $"Scripting/{member}",
+                hashes[path], "published analyzer material");
+        }
+    }
+
     private static RepositoryFile? FindAnalyzerDeclaration(RepositorySnapshot snapshot, string[] materials)
     {
         if (!materials.Any(AnalyzerMembers.ContainsKey)
