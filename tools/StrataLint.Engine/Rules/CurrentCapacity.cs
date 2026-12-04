@@ -7,19 +7,22 @@ internal static partial class RepositoryRules
     private static ImmutableArray<RuleFinding> CurrentCapacity(CurrentRuleContext context) =>
         CurrentCapacity(context.Current);
 
-    internal static ImmutableArray<RuleFinding> CurrentCapacity(RepositorySnapshot current)
+    internal static ImmutableArray<RuleFinding> CurrentCapacity(RepositorySnapshot current) =>
+        CurrentCapacity(current, AppContext.BaseDirectory);
+
+    internal static ImmutableArray<RuleFinding> CurrentCapacity(RepositorySnapshot current, string applicationDirectory)
     {
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
-        string[] materials;
-        try { materials = RegisteredCheckMaterials.Read(current, "SL-003"); }
+        RepositoryFile[] materials;
+        try { materials = RegisteredCheckMaterials.Read(current, "SL-003", applicationDirectory); }
         catch (InvalidDataException exception)
         {
             return [new RuleFinding(RegisteredCheckMaterials.PathIn(current), exception.Message)];
         }
-        foreach (var material in materials.Where(static path => !IsArtifactLineCapacityExcluded(path)))
+        foreach (var material in materials.Where(static file => !IsArtifactLineCapacityExcluded(file.Path.Value)))
         {
-            var path = RepoPath.CreateKnown(material);
-            var count = CountArtifactLines(current.Files[path].Text);
+            var path = material.Path;
+            var count = CountArtifactLines(material.Text);
             if (count > ArtifactHardLineLimit)
                 findings.Add(new(path.Value, $"artifact exceeds {ArtifactHardLineLimit} lines"));
             else if (count > ArtifactSoftLineLimit)
