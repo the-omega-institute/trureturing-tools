@@ -12,7 +12,7 @@ internal static partial class RepositoryRules
     internal static ImmutableArray<RuleFinding> FormulaValidation(CurrentRuleContext context)
     {
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
-        string[] materials;
+        RepositoryFile[] materials;
         try { materials = RegisteredCheckMaterials.Read(context.Current, "SL-015"); }
         catch (InvalidDataException exception)
         {
@@ -20,7 +20,7 @@ internal static partial class RepositoryRules
         }
         foreach (var material in materials)
         {
-            var path = RepoPath.CreateKnown(material);
+            var path = material.Path;
             if (HistoricalTheoryPaths.IsAuxiliaryData(path)
                 || RepositoryPathPolicy.Validate(path, context.Policy) is not null
                 || !path.Value.EndsWith(".json", StringComparison.Ordinal))
@@ -28,7 +28,7 @@ internal static partial class RepositoryRules
                 continue;
             }
 
-            ValidateFormulas(path.Value, context.Current.Files[path].Text, findings);
+            ValidateFormulas(path.Value, material.Text, findings);
         }
 
         return findings.ToImmutable();
