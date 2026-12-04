@@ -12,6 +12,15 @@ internal static class RegisteredCheckMaterials
     internal const string ManifestPath = "Meta/ci-checks.json";
     private const string ReleaseManifestPath = "tools/ci/ci-checks.json";
     private const string AnalyzerManifestPath = "Meta/ReportProducers/managed-analyzer-inputs.json";
+    private const string PublishedMaterialsDirectory = "CheckMaterials";
+    private static readonly ImmutableHashSet<string> PublishedMaterialPaths = ImmutableHashSet.Create(
+        StringComparer.Ordinal,
+        "tools/StrataLint.Cli/packages.lock.json",
+        "tools/StrataLint.Engine/packages.lock.json",
+        "tools/StrataLint.Lean/packages.lock.json",
+        "tools/StrataLint.Scribe/packages.lock.json",
+        "tools/Trureturing.Truth/packages.lock.json",
+        "tools/TOWER.yaml");
     private static readonly ImmutableDictionary<string, string> AnalyzerMembers =
         ImmutableDictionary.CreateRange(StringComparer.Ordinal, new Dictionary<string, string>
         {
@@ -50,7 +59,11 @@ internal static class RegisteredCheckMaterials
             var check = manifest.Checks.SingleOrDefault(check => check.Id == id)
                 ?? throw new InvalidDataException($"missing check material registration: {path}: {id}");
             EngineeringProjectRegistry.ValidateMaterials(check.Materials, check.MaterialExcludes, id);
-            var published = ReadPublishedAnalyzers(snapshot, check.Materials, id, applicationDirectory);
+            Dictionary<string, string>? publishedHashes = null;
+            if (path == ManifestPath && id is ("SL-003" or "SL-015")
+                && !snapshot.TryGetFile(ToolsRelease.PinPath, out _) && !IsIndexed(snapshot, ToolsRelease.PinPath))
+                publishedHashes = ReadPublishedMaterialHashes(file.Text);
+            var published = ReadPublishedMembers(snapshot, check, publishedHashes, applicationDirectory);
             var materials = EngineeringProjectRegistry.ExpandInputs(
                 snapshot.Files.Keys.Select(path => path.Value).Concat(published.Keys),
                 check.Materials, check.MaterialExcludes, id);
@@ -63,30 +76,86 @@ internal static class RegisteredCheckMaterials
         }
     }
 
-    private static Dictionary<string, RepositoryFile> ReadPublishedAnalyzers(
-        RepositorySnapshot snapshot, string[] materials, string id, string applicationDirectory)
+    private static Dictionary<string, RepositoryFile> ReadPublishedMembers(RepositorySnapshot snapshot,
+        MaterialDeclaration check, Dictionary<string, string>? publishedHashes, string applicationDirectory)
     {
         var published = new Dictionary<string, RepositoryFile>(StringComparer.Ordinal);
+        var analyzerDeclaration = FindAnalyzerDeclaration(snapshot, check.Materials);
+        if (analyzerDeclaration is null && publishedHashes is not { Count: > 0 }) return published;
+
+        Dictionary<string, string>? analyzerHashes = null;
+        // Resolve required literals in declaration order, just as ExpandInputs does.
+        foreach (var material in check.Materials.Where(pattern => !pattern.Contains('*')))
+        {
+            if (snapshot.TryGetFile(material, out _)) continue;
+            if (analyzerDeclaration is not null && AnalyzerMembers.TryGetValue(material, out var member))
+            {
+                analyzerHashes ??= ReadAnalyzerDeclaration(analyzerDeclaration);
+                published.Add(material, ReadPublishedMember(applicationDirectory, material, $"Scripting/{member}",
+                    analyzerHashes[material], "published analyzer material"));
+            }
+            else if (publishedHashes is not null && publishedHashes.TryGetValue(material, out var hash)
+                && !IsIndexed(snapshot, material))
+            {
+                published.Add(material, ReadPublishedMember(applicationDirectory, material,
+                    $"{PublishedMaterialsDirectory}/{material}", hash, "published material"));
+            }
+            else
+            {
+                throw new InvalidDataException($"registered input is absent: {check.Id}: {material}");
+            }
+        }
+        return published;
+    }
+
+    private static bool IsIndexed(RepositorySnapshot snapshot, string path) =>
+        !snapshot.PathInventory.IsDefaultOrEmpty
+        && snapshot.PathInventory.Any(entry => entry.IndexMode is not null && entry.Path == path);
+
+    private static RepositoryFile? FindAnalyzerDeclaration(RepositorySnapshot snapshot, string[] materials)
+    {
         if (!materials.Any(AnalyzerMembers.ContainsKey)
-            || snapshot.TryGetFile("Meta/tools-release.json", out _)
+            || snapshot.TryGetFile(ToolsRelease.PinPath, out _)
             || AnalyzerMembers.Keys.Any(path => snapshot.TryGetFile(path, out _))
             || (!snapshot.PathInventory.IsDefaultOrEmpty
                 && snapshot.PathInventory.Any(entry => AnalyzerMembers.ContainsKey(entry.Path)))
             || !snapshot.TryGetFile(AnalyzerManifestPath, out var declaration))
-            return published;
-
-        Dictionary<string, string>? hashes = null;
-        // Resolve required literals in declaration order, just as ExpandInputs does.
-        foreach (var material in materials.Where(pattern => !pattern.Contains('*')))
-        {
-            if (snapshot.TryGetFile(material, out _)) continue;
-            if (!AnalyzerMembers.TryGetValue(material, out var member))
-                throw new InvalidDataException($"registered input is absent: {id}: {material}");
-            hashes ??= ReadAnalyzerDeclaration(declaration);
-            published.Add(material, ReadAnalyzerMember(applicationDirectory, material, member, hashes[material]));
-        }
-        return published;
+            return null;
+        return declaration;
     }
+
+    private static Dictionary<string, string>? ReadPublishedMaterialHashes(string registration)
+    {
+        using var document = JsonDocument.Parse(registration);
+        var root = document.RootElement;
+        if (!root.TryGetProperty("published_materials", out var declaration)) return null;
+        if (root.EnumerateObject().Count(property => property.NameEquals("published_materials")) != 1)
+            throw new InvalidDataException("duplicate published_materials declaration");
+        if (declaration.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("published_materials must be an object");
+
+        var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var property in declaration.EnumerateObject())
+            {
+                var path = property.Name;
+                if (!PublishedMaterialPaths.Contains(path))
+                    throw new InvalidDataException($"unknown published_materials path: {path}");
+                if (ReadSha256(property.Value) is not { } hash || !hashes.TryAdd(path, hash))
+                    throw new InvalidDataException($"invalid or duplicate published_materials digest: {path}");
+            }
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new InvalidDataException($"invalid published_materials string: {exception.Message}", exception);
+        }
+        return hashes;
+    }
+
+    private static string? ReadSha256(JsonElement value) =>
+        value.ValueKind == JsonValueKind.String && value.GetString() is { Length: 64 } hash
+        && hash.All(char.IsAsciiHexDigitLower) ? hash : null;
 
     private static Dictionary<string, string> ReadAnalyzerDeclaration(RepositoryFile declaration)
     {
@@ -106,9 +175,7 @@ internal static class RegisteredCheckMaterials
             foreach (var property in root.GetProperty("files").EnumerateObject())
             {
                 if (!AnalyzerMembers.ContainsKey(property.Name)
-                    || property.Value.ValueKind != JsonValueKind.String
-                    || property.Value.GetString() is not { Length: 64 } hash
-                    || hash.Any(character => character is not (>= '0' and <= '9' or >= 'a' and <= 'f'))
+                    || ReadSha256(property.Value) is not { } hash
                     || !hashes.TryAdd(property.Name, hash))
                     throw new InvalidDataException($"invalid or duplicate analyzer digest: {property.Name}");
             }
@@ -122,18 +189,26 @@ internal static class RegisteredCheckMaterials
         }
     }
 
-    private static RepositoryFile ReadAnalyzerMember(string applicationDirectory, string material, string member, string hash)
+    private static RepositoryFile ReadPublishedMember(string applicationDirectory, string material, string relativePath,
+        string hash, string description)
     {
         try
         {
             if (!Path.IsPathFullyQualified(applicationDirectory))
                 throw new InvalidDataException("application directory must be absolute");
-            var directory = new DirectoryInfo(Path.Combine(applicationDirectory, "Scripting"));
-            var file = new FileInfo(Path.Combine(directory.FullName, member));
-            // The three published inputs are nonempty. Reject zero-length entries before
+            var parts = relativePath.Split('/');
+            var directory = applicationDirectory;
+            foreach (var part in parts.SkipLast(1))
+            {
+                directory = Path.Combine(directory, part);
+                var info = new DirectoryInfo(directory);
+                if (!info.Exists || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    throw new InvalidDataException("missing, empty or non-regular published member");
+            }
+            var file = new FileInfo(Path.Combine(directory, parts[^1]));
+            // Published inputs are nonempty. Reject zero-length entries before
             // opening them, since Unix special files may have ordinary file attributes.
-            if (!directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint)
-                || !file.Exists || (file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0
+            if (!file.Exists || (file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0
                 || file.Length == 0)
                 throw new InvalidDataException("missing, empty or non-regular published member");
             var bytes = File.ReadAllBytes(file.FullName).ToImmutableArray();
@@ -144,7 +219,7 @@ internal static class RegisteredCheckMaterials
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DecoderFallbackException or InvalidDataException)
         {
-            throw new InvalidDataException($"invalid published analyzer material: {material}: {exception.Message}", exception);
+            throw new InvalidDataException($"invalid {description}: {material}: {exception.Message}", exception);
         }
     }
 }

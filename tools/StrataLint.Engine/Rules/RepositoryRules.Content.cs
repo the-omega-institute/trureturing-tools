@@ -9,11 +9,14 @@ namespace StrataLint.Engine;
 internal static partial class RepositoryRules
 {
     [FindingEdge(FindingEdgeKind.Local)]
-    internal static ImmutableArray<RuleFinding> FormulaValidation(CurrentRuleContext context)
+    internal static ImmutableArray<RuleFinding> FormulaValidation(CurrentRuleContext context) =>
+        ValidateRegisteredFormulas(context, AppContext.BaseDirectory);
+
+    internal static ImmutableArray<RuleFinding> ValidateRegisteredFormulas(CurrentRuleContext context, string applicationDirectory)
     {
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
         RepositoryFile[] materials;
-        try { materials = RegisteredCheckMaterials.Read(context.Current, "SL-015"); }
+        try { materials = RegisteredCheckMaterials.Read(context.Current, "SL-015", applicationDirectory); }
         catch (InvalidDataException exception)
         {
             return [new RuleFinding(RegisteredCheckMaterials.PathIn(context.Current), exception.Message)];
