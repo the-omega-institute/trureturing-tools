@@ -153,7 +153,8 @@ def contract(shard):
             check(sys.executable, "-B", "tools/scripts/worktree/test_lean_release_volumes.py")
             check("make", "-C", "tools", "selftest")
             check("bash", str(Path(__file__).with_name("test-ci-entry.sh").resolve()))
-            check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/workflow", "-p", "test_ci_*.py")
+            check(sys.executable, "-m", "unittest", "discover", "-s",
+                  str(Path(__file__).with_name("workflow-tests").resolve()), "-p", "test_ci_*.py")
 
 
 def performance_key(arguments):
