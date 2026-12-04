@@ -39,7 +39,8 @@ internal sealed class ScribeSdkBatch : IDisposable
             .Single(attribute => attribute.Key == "ScribeSdkPackageAnalyzers").Value;
         if (string.IsNullOrWhiteSpace(analyzerMetadata))
             throw new InvalidOperationException("Scribe package analyzers are unavailable");
-        var analyzers = analyzerMetadata.Split(';', StringSplitOptions.RemoveEmptyEntries);
+        var analyzers = analyzerMetadata.Split(';', StringSplitOptions.RemoveEmptyEntries)
+            .Select(relative => Path.Combine(AppContext.BaseDirectory, relative)).ToArray();
         foreach (var analyzer in analyzers)
             if (!File.Exists(analyzer)) throw new FileNotFoundException("SDK admission analyzer is missing: " + analyzer);
         var directory = Path.Combine(root, "build", "scribe-sdk", Path.GetRandomFileName());

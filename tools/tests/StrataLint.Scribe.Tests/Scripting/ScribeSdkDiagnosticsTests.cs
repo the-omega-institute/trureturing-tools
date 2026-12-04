@@ -154,6 +154,13 @@ public sealed class ScribeSdkDiagnosticsTests
         var dispatch = System.Xml.Linq.XDocument.Load(batch.ProjectPath);
         Assert.All(dispatch.Descendants("MSBuild"), task =>
             Assert.Equal("Configuration=Release", task.Attribute("Properties")?.Value));
+        var analyzerDirectory = Path.Combine(AppContext.BaseDirectory, "Scripting", "Analyzers");
+        Assert.All(project.Descendants("Analyzer"), item =>
+        {
+            var path = item.Attribute("Include")!.Value;
+            Assert.StartsWith(analyzerDirectory + Path.DirectorySeparatorChar, path, StringComparison.Ordinal);
+            Assert.True(File.Exists(path));
+        });
         Assert.Equal(new[]
         {
             "Dunet.Generator.dll", "Dunet.dll", "Microsoft.CodeAnalysis.Analyzers.dll",
