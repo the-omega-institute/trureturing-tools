@@ -28,7 +28,7 @@ internal static partial class ReleasedInspectorManifests
                 || !FrozenHashSyntax.IsSha256(expected))
                 throw new FormatException("expected the released tool version and inspector_inputs_sha256");
 
-            var where = BoundedProcessRunner.Run("mise", ["where", Tool + "@" + version],
+            var where = BoundedProcessRunner.Run("mise", ["--no-config", "where", Tool + "@" + version],
                 AppContext.BaseDirectory, BoundedProcessRunner.HangDetectionBudget, 64 * 1024);
             if (where.ExitCode != 0)
                 throw new IOException(Encoding.UTF8.GetString(where.StandardError).Trim());
