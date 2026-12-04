@@ -37,8 +37,10 @@ internal sealed partial class ProductionCliEnvironment
             var scopeBase = options.ScopeBase is null ? prepared
                 : timing.Measure("scope-base", () => repository.Prepare(options.ScopeBase));
             var changes = ScopedAdmissionReports.ChangedPaths(repositoryRoot, options.ChangedPaths, scopeBase);
+            var projection = delta ? null : Environment.GetEnvironmentVariable("TRURETURING_SCRIBE_PROJECTION");
             var plan = timing.Measure("lean-scope", () => PullRequestLeanChecks.CreatePlan(
-                repositoryRoot, current, changes));
+                repositoryRoot, current, changes, string.IsNullOrEmpty(projection) ? null
+                    : () => InstalledScribeProjection.Read(projection, repositoryRoot, current, changes)));
             var report = timing.Measure("lean-report-load", () =>
                 ScopedAdmissionReports.Read(repositoryRoot, current, plan.Targets, options.ScopedReports));
             var policy = timing.Measure("policy-load", () => RepositoryPolicyLoader.Load(current) switch
@@ -73,7 +75,7 @@ internal sealed partial class ProductionCliEnvironment
             else
             {
                 var verified = timing.Measure("scribe-verify", () =>
-                    scribeEmissionVerifier?.VerifyScoped(current, report, changes, plan.Paths));
+                    scribeEmissionVerifier?.VerifyScoped(current, report, changes, plan.Paths, plan.ProjectionAffected));
                 result = timing.Measure("rule-passes", () => AdmissionPipeline.CheckCurrent(
                     CurrentRuleContext.Create(current, policy, lean, verified), MeasureRule), Blocked);
                 if (timing.Measure("canonicalization", () => RepositoryCanonicalizer.Validate(current, policy),
