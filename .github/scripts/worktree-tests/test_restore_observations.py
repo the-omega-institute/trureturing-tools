@@ -4,9 +4,11 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 import lean_module_cache as cache
 
 
