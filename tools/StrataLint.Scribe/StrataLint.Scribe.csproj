@@ -21,13 +21,21 @@
     <AdditionalFiles Include="../Architecture/BannedSymbols.Determinism.txt" />
     <AdditionalFiles Include="../Architecture/BannedSymbols.Guid.txt" />
   </ItemGroup>
+  <Target Name="CollectScribeSdkAnalyzers" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <ScribeSdkAnalyzer Include="@(ResolvedAnalyzers)">
+        <Link>Scripting/Analyzers/%(ResolvedAnalyzers.NuGetPackageId)/%(ResolvedAnalyzers.Filename)%(ResolvedAnalyzers.Extension)</Link>
+      </ScribeSdkAnalyzer>
+      <None Include="@(ScribeSdkAnalyzer)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
   <Target Name="ExportScribeScriptDefineConstants" BeforeTargets="GetAssemblyAttributes"
-          DependsOnTargets="AddImplicitDefineConstants;ResolvePackageAssets">
+          DependsOnTargets="AddImplicitDefineConstants;CollectScribeSdkAnalyzers">
     <Error Condition="'$(DefineConstants)' == ''"
            Text="Scribe DefineConstants are unavailable." />
     <ItemGroup>
       <AssemblyMetadata Include="ScribeScriptDefineConstants" Value="$(DefineConstants)" />
-      <AssemblyMetadata Include="ScribeSdkPackageAnalyzers" Value="@(ResolvedAnalyzers->'%(FullPath)')" />
+      <AssemblyMetadata Include="ScribeSdkPackageAnalyzers" Value="@(ScribeSdkAnalyzer->'%(Link)')" />
     </ItemGroup>
   </Target>
 </Project>
