@@ -11,7 +11,7 @@ internal static partial class RepositoryRules
     [FindingEdge(FindingEdgeKind.Local)]
     internal static ImmutableArray<RuleFinding> FormulaValidation(CurrentRuleContext context)
     {
-        var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+        var findings = new FormulaFindings(Environment.GetEnvironmentVariable("TRURETURING_FORMULA_EXPRESSIONS"));
         string[] materials;
         try { materials = RegisteredCheckMaterials.Read(context.Current, "SL-015"); }
         catch (InvalidDataException exception)
@@ -31,7 +31,7 @@ internal static partial class RepositoryRules
             ValidateFormulas(path.Value, context.Current.Files[path].Text, findings);
         }
 
-        return findings.ToImmutable();
+        return findings.Complete();
     }
 
     [FindingEdge(FindingEdgeKind.Local)]
