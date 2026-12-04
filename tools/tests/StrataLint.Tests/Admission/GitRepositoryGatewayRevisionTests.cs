@@ -117,6 +117,42 @@ public sealed class GitRepositoryGatewayRevisionTests
         Assert.Throws<InvalidDataException>(() => gateway.ReadCurrent([path]));
     }
 
+    [Fact]
+    public void RetiredSourceBaselineRetainsGitPolicyAndComparesTheCompleteChangeManifest()
+    {
+        using var repository = new TemporaryDirectory();
+        using var input = new TemporaryDirectory();
+        var root = repository.Path;
+        InitializeRepository(root);
+        Directory.CreateDirectory(Path.Combine(root, "Meta"));
+        File.WriteAllText(Path.Combine(root, ToolsRelease.PinPath), """{"sha256":"unused"}""");
+        const string policy = "historical FILEMAP fragment\n";
+        File.WriteAllText(Path.Combine(root, "Meta/FILEMAP.src.toml"), policy);
+        TestGit.Run(root, "add", ".");
+        TestGit.Run(root, "commit", "-qm", "protected base");
+        var revision = TestGit.Run(root, "rev-parse", "HEAD").Trim();
+        string[] removed = ["tools/first.cs", "tools/run.sh"];
+        var changes = RawChangeSet.CreateWithKinds(
+            removed.Append(ToolsRelease.PinPath).Select(path => (path, RawChangeKind.Deleted)));
+        var prepared = new PreparedRepository(revision, changes, [.. removed]);
+        var baseline = new GitRepositoryGateway(root).ReadSourceBaseline(prepared);
+        AssertEntry(Assert.Single(baseline.Entries, e => e.Path == "Meta/FILEMAP.src.toml"), "Meta/FILEMAP.src.toml", policy);
+        foreach (var path in removed)
+        {
+            var entry = Assert.Single(baseline.Entries, e => e.Path == path);
+            Assert.False(entry.ContentWasRead);
+            Assert.Empty(entry.Bytes);
+        }
+        var manifest = Path.Combine(input.Path, "changed");
+        File.WriteAllText(manifest, ToolsRelease.PinPath + "\0");
+        var semantic = ScopedAdmissionReports.ChangedPaths(root, manifest, prepared);
+        Assert.Equal(removed, semantic.Paths.Select(path => path.Value).Order(StringComparer.Ordinal));
+        File.WriteAllText(manifest, ToolsRelease.PinPath + "\0extra.txt\0");
+        Assert.Throws<InvalidDataException>(() => ScopedAdmissionReports.ChangedPaths(root, manifest, prepared));
+        File.WriteAllText(manifest, "");
+        Assert.Throws<InvalidDataException>(() => ScopedAdmissionReports.ChangedPaths(root, manifest, prepared));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

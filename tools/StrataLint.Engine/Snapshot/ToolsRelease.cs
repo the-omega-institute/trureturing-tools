@@ -27,12 +27,20 @@ internal sealed class ToolsRelease
         return File.Exists(path) ? Read(root, File.ReadAllBytes(path)) : null;
     }
 
-    private static ToolsRelease Read(string root, ReadOnlyMemory<byte> pin)
+    internal static bool IsTool(string path) => path.StartsWith("tools/", StringComparison.Ordinal);
+
+    internal static string ReadDigest(ReadOnlyMemory<byte> pin)
     {
         using var document = JsonDocument.Parse(pin);
         var digest = document.RootElement.GetProperty("sha256").GetString();
         if (digest is not { Length: 64 } || digest.Any(ch => !char.IsAsciiHexDigitLower(ch)))
             throw new InvalidDataException($"invalid SHA-256 in {PinPath}");
+        return digest;
+    }
+
+    private static ToolsRelease Read(string root, ReadOnlyMemory<byte> pin)
+    {
+        var digest = ReadDigest(pin);
         lock (CacheLock)
         {
             if (Cache.TryGetValue(digest, out var cached)) return cached;

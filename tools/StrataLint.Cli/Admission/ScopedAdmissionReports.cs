@@ -12,7 +12,10 @@ internal static class ScopedAdmissionReports
 
     internal static RawChangeSet ChangedPaths(string root, string manifest, PreparedRepository? prepared)
     {
-        var changed = RawChangeSet.Create(PullRequestLeanChecks.ExpandReleasePaths(root, [.. ReadManifest(manifest)], prepared?.Revision));
+        var supplied = ReadManifest(manifest).ToImmutableArray();
+        var changed = prepared is { RetiredTools.IsDefault: false } && supplied.Contains(ToolsRelease.PinPath)
+            ? RawChangeSet.Create(supplied.Where(path => !ToolsRelease.IsTool(path)).Concat(prepared.RetiredTools))
+            : RawChangeSet.Create(PullRequestLeanChecks.ExpandReleasePaths(root, supplied, prepared?.Revision));
         if (prepared is not null)
         {
             // A copy source appears in --find-copies-harder output as provenance
