@@ -269,7 +269,7 @@ def regenerate(root, *command):
         raise ValueError('report state must not be a symlink')
     if generated.exists():
         for path in generated.iterdir():
-            if path.name in {'producer', 'interface', 'reg', 'judge-inputs'}:
+            if path.name in {'producer', 'interface', 'reg', 'reg-interface', 'judge-inputs'}:
                 continue
             if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path)
