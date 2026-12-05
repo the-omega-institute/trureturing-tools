@@ -110,7 +110,8 @@ internal static class PullRequestLeanChecks
             path => snapshot.TryGetFile(path, out var file) ? file.RawBytes.ToArray() : null, scribePaths);
         if (!selected.IsSuccess) throw new InvalidDataException(selected.Failure);
         var definitions = selected.Paths.IsEmpty ? ImmutableDictionary<string, string[]>.Empty
-            : ScribeLeanInputs.ByDefinition(root, selected);
+            : ScribeLeanInputs.ByDefinition(root, selected,
+                RegisteredCheckMaterials.ReadScribeSdkRules(snapshot, changes, AppContext.BaseDirectory));
         targets.UnionWith(definitions.Values.SelectMany(static roots => roots));
         var projectionAffected = installedProjection?.Invoke() ?? StatementProjectionReconciliation.IsAffectedBy(snapshot, changes);
         if (projectionAffected)
