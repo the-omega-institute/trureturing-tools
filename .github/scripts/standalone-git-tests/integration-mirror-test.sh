@@ -1,10 +1,10 @@
 #!/bin/bash
 # Behavior tests use real Git in linked fixture worktrees and stub GitHub.
 # CI lifetimes advance a logical clock through the native watcher stub.
-# Usage: bash tools/scripts/agent/integration-mirror-test.sh
+# Usage: bash .github/scripts/standalone-git-tests/integration-mirror-test.sh
 set -euo pipefail
 
-SUBJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/integration-mirror.sh"
+SUBJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/tools/scripts/agent/integration-mirror.sh"
 [[ -f "$SUBJECT" ]] || { echo "missing $SUBJECT" >&2; exit 2; }
 for tool in git jq; do command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 2; }; done
 WORK="$(mktemp -d)"

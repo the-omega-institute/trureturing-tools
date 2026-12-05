@@ -28,6 +28,13 @@ def lean_path(module):
 
 
 def select(root, base, modules):
+    if (root / ".config/mise/conf.d/fork-scope.toml").is_file():
+        environment = dict(os.environ, MISE_ACTIVATE_AGGRESSIVE="1")
+        result = run(["mise", "-C", str(root), "exec", "http:trureturing-fork-scope",
+                      "--", "trureturing-fork-scope", base, *modules],
+                     root, env=environment, capture=True)
+        scope = json.loads(result.stdout)
+        return scope["roots"], scope["paths"]
     changed = set(git(root, "diff", "--name-only", "-z", base, "--").split("\0"))
     changed.update(git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"))
     changed.discard("")
@@ -56,6 +63,49 @@ def select(root, base, modules):
     return sorted(roots), sorted(paths)
 
 
+def build_scribe(root, dotnet, environment, artifacts, *properties):
+    run([dotnet, "build", "tools/StrataLint.Scribe/StrataLint.Scribe.csproj",
+         "--configuration", "Release", "--nologo", "--verbosity", "quiet",
+         "--artifacts-path", str(artifacts), *properties], root, env=environment)
+    return artifacts / "bin/StrataLint.Scribe/release/StrataLint.Scribe.dll"
+
+
+def installed_fork_audit(root):
+    component = root / "Meta/fork-audit"
+    if (component / "mise.toml").is_file():
+        return ["mise", "-C", str(component), "exec", "http:trureturing-scribe-fork-audit",
+                "--", "trureturing-scribe-fork-audit"]
+    return None
+
+
+def read_scribe_inputs(root, dotnet, environment, manifest, artifacts):
+    component = root / "Meta/fork-scribe-inputs"
+    if (component / "mise.toml").is_file():
+        reader = ["mise", "-C", str(component), "exec", "http:trureturing-scribe-lean-inputs",
+                  "--", "trureturing-scribe"]
+    else:
+        reader = installed_fork_audit(root)
+        if reader is None:
+            reader = [dotnet, str(build_scribe(root, dotnet, environment, artifacts))]
+    return run([*reader, "lean-inputs", "--paths-from", str(manifest)],
+               root, env=environment, capture=True).stdout.splitlines()
+
+
+def run_fork_audit(root, dotnet, environment, scratch, request):
+    audit = installed_fork_audit(root)
+    if audit is None:
+        assets = Path(__file__).resolve().parents[1] / "assets"
+        source = scratch / "ScopedHost.cs"
+        shutil.copyfile(assets / "ScopedHost.cs.template", source)
+        host = build_scribe(root, dotnet, environment, scratch / "artifacts",
+                            "-p:DirectoryBuildTargetsPath=" + str(assets / "ScopedHost.targets"),
+                            "-p:ForkScopedHostSource=" + str(source))
+        audit = [dotnet, str(host)]
+    else:
+        audit.append("fork-audit")
+    run([*audit, str(request)], root, env=environment)
+
+
 def check(args):
     root = Path(git(args.repository, "rev-parse", "--show-toplevel").strip()).resolve()
     git_dir = Path(git(root, "rev-parse", "--absolute-git-dir").strip()).resolve()
@@ -65,7 +115,6 @@ def check(args):
     base = git(root, "rev-parse", "--verify", args.base + "^{commit}").strip()
     run(["git", "merge-base", "--is-ancestor", base, "HEAD"], root)
     roots, paths = select(root, base, args.module)
-    assets = Path(__file__).resolve().parents[1] / "assets"
     environment = os.environ.copy()
     dotnet = shutil.which("dotnet")
     if not dotnet:
@@ -78,9 +127,8 @@ def check(args):
         scribe_inputs = []
         if any(path.endswith(".scribe.cs") for path in paths):
             run(["make", "emit", "BASE=" + base, "PATHS=" + str(manifest)], root, env=environment)
-            scribe_dll = root / "tools/StrataLint.Scribe/bin/Release/net10.0/StrataLint.Scribe.dll"
-            scribe_inputs = run([dotnet, str(scribe_dll), "lean-inputs", "--paths-from", str(manifest)],
-                                root, env=environment, capture=True).stdout.splitlines()
+            scribe_inputs = read_scribe_inputs(root, dotnet, environment, manifest,
+                                              scratch / "reader-artifacts")
         roots = sorted(set(roots) | {lean_path(module) for module in scribe_inputs})
         targets = " ".join(path.removesuffix(".lean").replace("/", ".") for path in roots)
         run(["make", "lean-report-prepare", "LEAN_TARGETS=" + targets], root, env=environment)
@@ -97,16 +145,7 @@ def check(args):
             "Report": str(root / ".lake/build/stratalint/scoped-lean-report.json"),
             "Paths": paths, "Roots": roots, "Baseline": str(baseline),
         }))
-        source = scratch / "ScopedHost.cs"
-        shutil.copyfile(assets / "ScopedHost.cs.template", source)
-        artifacts = scratch / "artifacts"
-        run([dotnet, "build", "tools/StrataLint.Scribe/StrataLint.Scribe.csproj",
-             "--configuration", "Release", "--nologo", "--verbosity", "quiet",
-             "--artifacts-path", str(artifacts),
-             "-p:DirectoryBuildTargetsPath=" + str(assets / "ScopedHost.targets"),
-             "-p:ForkScopedHostSource=" + str(source)], root, env=environment)
-        host = artifacts / "bin/StrataLint.Scribe/release/StrataLint.Scribe.dll"
-        run([dotnet, str(host), str(request)], root, env=environment)
+        run_fork_audit(root, dotnet, environment, scratch, request)
     print("FORK_CHECK_OK base=" + base + " targets=" + targets)
 
 
