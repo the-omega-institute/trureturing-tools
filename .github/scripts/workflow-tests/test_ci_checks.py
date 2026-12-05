@@ -11,12 +11,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).parent))
+ROOT = Path.cwd()
+sys.path.append(str(ROOT / "tools/scripts/workflow"))
 import ci_checks as checks
 import ci_contract as contract
 import ci_pr_lean
-
-ROOT = Path(__file__).resolve().parents[3]
 
 
 class CheckTests(unittest.TestCase):
@@ -349,7 +348,7 @@ class CheckTests(unittest.TestCase):
             root = Path(directory)
             scripts = root / "tools/scripts/workflow"
             scripts.mkdir(parents=True)
-            for path in Path(__file__).parent.glob("*.py"):
+            for path in (ROOT / "tools/scripts/workflow").glob("*.py"):
                 if not path.name.startswith("test_"):
                     shutil.copy2(path, scripts / path.name)
             (scripts / "ci_pr_lean.py").write_text(
