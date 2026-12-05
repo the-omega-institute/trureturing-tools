@@ -1073,6 +1073,7 @@ pathlib.Path.open, tarfile.copyfileobj = open_path, copy
         self.assertIn('"status":"miss"', result.stdout)
         self.assertIn("fcntl", result.stdout)
         self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse((self.root / "build").exists())
 
     def test_missing_publisher_dependency_fails_after_build_success(self):
         write(self.bin / "sitecustomize.py", 'import sys\nsys.modules["lean_artifact_inventory"] = None\n')
@@ -1095,6 +1096,26 @@ pathlib.Path.open, tarfile.copyfileobj = open_path, copy
         self.assertEqual(19, failed.returncode, failed.stdout + failed.stderr)
         self.assertEqual([], list(self.remote.iterdir()))
         self.assertEqual([COMPILER_BUILD, COMPILER_BUILD], (self.root / "build-runs").read_text().splitlines())
+        self.assertFalse((self.root / "build").exists())
+
+    def test_configured_install_lock_refuses_release_work_before_build(self):
+        import fcntl
+
+        config = self.bin / "controller"
+        write(config / "reg-workspace.toml", "")
+        lock_path = self.root / "build/tools-releases/install.lock"
+        write(lock_path, "")
+        with lock_path.open("a") as installer:
+            fcntl.flock(installer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for operation, exit_code, status in (("fetch", 1, "miss"), ("publish", 2, "failed")):
+                with self.subTest(operation=operation):
+                    result = self.transport(operation, TRURETURING_REG_CONFIG_DIR=str(config))
+                    self.assertEqual(exit_code, result.returncode, result.stdout + result.stderr)
+                    self.assertIn(f'"status":"{status}"', result.stdout)
+                    self.assertIn("tools installation guard is busy", result.stdout)
+                    self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse((self.root / "build-runs").exists())
+        self.assertEqual([], list(self.remote.iterdir()))
 
     def test_fetch_cannot_enable_cross_partition_selection(self):
         self.assertEqual(0, self.transport("publish").returncode)
