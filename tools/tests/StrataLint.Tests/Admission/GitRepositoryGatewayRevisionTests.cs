@@ -224,7 +224,6 @@ public sealed class GitRepositoryGatewayRevisionTests
         }
         if (scenario == "concurrent change") Write("extra", "a second delta path\n");
         if (scenario == "live tools") Write(other, "still live\n");
-        if (scenario == "corrupt archive") File.WriteAllText(archivePath, "damaged");
 
         var selector = Path.Combine(input.Path, "trureturing-admission");
         File.WriteAllText(selector, "");
@@ -248,6 +247,13 @@ public sealed class GitRepositoryGatewayRevisionTests
         });
 
         var gateway = new GitRepositoryGateway(root, mock, "git", TimeSpan.FromSeconds(120), selector);
+        if (scenario is "corrupt archive" or "indexed absent pin")
+        {
+            File.WriteAllBytes(archivePath, payload);
+            AssertEntry(Assert.Single(gateway.ReadRevision(revision, [source]).Entries), source, body);
+            if (scenario == "corrupt archive") File.WriteAllText(archivePath, "damaged");
+            else File.Delete(archivePath);
+        }
         var current = AdmissionRepositoryInputs.ReadCurrent(gateway);
         if (scenario != "retirement")
         {
