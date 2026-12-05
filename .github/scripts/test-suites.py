@@ -69,8 +69,8 @@ def standalone():
         test_project(name, "--no-build")
     for proof in ("banned-api-proof", "capability-proof"):
         check("make", "-C", "tools", "compile-proof", f"PROOF={proof}")
-    check("bash", "tools/scripts/agent/integration-mirror-test.sh")
-    check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/lean-fork-contribute/tests")
+    check("bash", ".github/scripts/standalone-git-tests/integration-mirror-test.sh")
+    check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/standalone-git-tests", "-p", "test_check.py")
 
 
 LEAN_PROJECT = "StrataLint.Lean.Tests"
