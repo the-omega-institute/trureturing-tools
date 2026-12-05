@@ -150,13 +150,16 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
 
         ImmutableArray<string> retired = default;
         ProtectedDeltaBaseline? deltaBaseline = null;
-        var changes = ReadRawChanges(revision, current is null ? null : (count, pinKind) =>
+        var changes = ReadRawChanges(revision, out var gitChanges, current is null ? null : (count, pinKind) =>
         {
             if (!delta) return retired = ReadRetiredTools(revision, current);
             (retired, deltaBaseline) = ReadRetiredDelta(revision, current, count, pinKind);
             return retired;
         });
-        return new PreparedRepository(revision, RawChangeSet.CreateWithKinds(changes), retired, deltaBaseline);
+        return new PreparedRepository(revision, RawChangeSet.CreateWithKinds(changes), retired, deltaBaseline)
+        {
+            GitChangesBeforeReleaseExpansion = gitChanges,
+        };
     }
 
     public IReadOnlySet<string>? ChangedPathsBetween(string fromCommit, string toCommit)
@@ -176,12 +179,13 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
     // git for provenance only: its working-tree bytes are unchanged, so it is not a change here.
     // Prepare keeps the raw record because admission consumers classify Copied themselves.
     public RawChangeSet ReadChanges(string revision) =>
-        RawChangeSet.CreateWithKinds(ReadRawChanges(revision)
+        RawChangeSet.CreateWithKinds(ReadRawChanges(revision, out _)
             .Where(static change => change.Kind != RawChangeKind.Copied));
 
-    private (string Path, RawChangeKind Kind)[] ReadRawChanges(string revision,
+    private (string Path, RawChangeKind Kind)[] ReadRawChanges(string revision, out RawChangeSet? gitChanges,
         Func<int, RawChangeKind, ImmutableArray<string>>? readRetiredTools = null)
     {
+        gitChanges = null;
         var changes = ParseChanges(ReadNameStatus(revision))
             .GroupBy(static change => change.Path, StringComparer.Ordinal)
             .ToDictionary(static group => group.Key,
@@ -195,6 +199,11 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
         if (retained.Count > 0) ReconcileRetainedFiles(revision, retained, changes);
         if (changes.TryGetValue(ToolsRelease.PinPath, out var pinKind))
         {
+            // Inspector can use verified installed sources for retired archive members.
+            // An actual Git source change must survive the substitution below.
+            if (pinKind == RawChangeKind.Deleted && readRetiredTools is not null)
+                gitChanges = RawChangeSet.CreateWithKinds(changes.Where(static item => item.Value != RawChangeKind.Copied)
+                    .Select(static item => (item.Key, item.Value)));
             var retired = readRetiredTools?.Invoke(changes.Count, pinKind) ?? default;
             foreach (var path in changes.Keys.Where(path => path.StartsWith("tools/", StringComparison.Ordinal)).ToArray())
                 changes.Remove(path);
