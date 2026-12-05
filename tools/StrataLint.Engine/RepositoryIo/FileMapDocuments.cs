@@ -102,8 +102,7 @@ internal static class FileMapDocuments
                 if (match >= 0) return false;
                 match = index;
             }
-            if (match < 0) return false;
-            var item = files.Items.GetChild(match);
+            if (match < 0 || files.Items.GetChild(match) is not { } item) return false;
             var start = item.Span.Offset;
             while (start > 0 && text[start - 1] is ' ' or '\t') start--;
             var end = item.Span.Offset + item.Span.Length;

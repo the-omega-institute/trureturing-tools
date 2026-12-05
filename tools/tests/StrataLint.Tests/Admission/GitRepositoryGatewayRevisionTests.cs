@@ -277,7 +277,7 @@ public sealed class GitRepositoryGatewayRevisionTests
         {
             Assert.Equal(digest, request.GetProperty("digest").GetString());
             var count = request.GetProperty("change_count").GetInt32();
-            var registrationRemoved = request.GetProperty("registration_removed").GetBoolean();
+            var registrationRemoved = request.TryGetProperty("registration_removed", out var removed) && removed.GetBoolean();
             Assert.Equal(scenario is "pin and registration" or "pin and late FILEMAP edit", registrationRemoved);
             var clean = (count == 1 || count == 2 && registrationRemoved)
                 && request.GetProperty("pin_deleted").GetBoolean()

@@ -64,18 +64,25 @@ internal sealed partial class GitRepositoryGateway
         var digest = ToolsRelease.ReadDigest(pin.Bytes.AsMemory());
         var archive = $"build/tools-releases/{digest}.tar.gz";
         if (!IsDeltaPathAbsent(archive)) return default;
-        var request = JsonSerializer.SerializeToUtf8Bytes(new
+        var registrationRemoved = includesDeclaration && RemovedPinRegistration(previous, current);
+        var request = new Dictionary<string, object>
         {
-            digest,
-            change_count = changes.Count,
-            registration_removed = includesDeclaration && RemovedPinRegistration(previous, current),
-            pin_deleted = changes[ToolsRelease.PinPath] == RawChangeKind.Deleted,
-            candidate_has_release_paths = HasActiveReleasePaths(current) || HasReleaseObstruction(),
-        });
+            ["digest"] = digest,
+            ["change_count"] = changes.Count,
+            ["pin_deleted"] = changes[ToolsRelease.PinPath] == RawChangeKind.Deleted,
+            ["candidate_has_release_paths"] = HasActiveReleasePaths(current) || HasReleaseObstruction(),
+        };
+        if (registrationRemoved) request["registration_removed"] = true;
         var result = processRunner.Run(admissionExecutable, ["protected-delta-inputs"], root,
-            BoundedProcessRunner.HangDetectionBudget, 4 * 1024 * 1024, request);
+            BoundedProcessRunner.HangDetectionBudget, 4 * 1024 * 1024, JsonSerializer.SerializeToUtf8Bytes(request));
         if (result.ExitCode != 0 || result.StandardError.Length != 0)
-            throw new InvalidDataException("protected delta inputs: " + StrictUtf8.GetString(result.StandardError).TrimEnd());
+        {
+            var message = StrictUtf8.GetString(result.StandardError).TrimEnd();
+            // Older released selectors reject this optional fact. Restore their original archive path.
+            if (registrationRemoved && result.ExitCode == 1 && result.StandardOutput.Length == 0
+                && message.StartsWith("unknown field `registration_removed`,", StringComparison.Ordinal)) return default;
+            throw new InvalidDataException("protected delta inputs: " + message);
+        }
         var inputs = JsonSerializer.Deserialize<RetiredDeltaInputs>(result.StandardOutput);
         if (inputs is null) return default;
 
