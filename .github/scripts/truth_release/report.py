@@ -74,13 +74,35 @@ def write_changed_row(artifact, name, output, materials, publication):
         output.write(materials.canonical_json(row)[:-1])
 
 
+def selected_modules(root, publication):
+    inventory = os.environ.get("TRUTH_RELEASE_REPORT_MODULES")
+    if inventory is None:
+        return publication.selection.Selection(root).modules()
+
+    def unique_object(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate module in the report inventory")
+        return result
+
+    modules = json.loads(Path(inventory).read_bytes(), object_pairs_hook=unique_object)
+    if not isinstance(modules, dict):
+        raise ValueError("expected a module/source map from validate-inputs")
+    for name, path in modules.items():
+        if (not isinstance(path, str) or not path.endswith(".lean")
+                or "\\" in path or any(part in ("", ".", "..") for part in path.split("/"))
+                or not all(name.split(".")) or name != path[:-5].replace("/", ".")):
+            raise ValueError(f"invalid module/source binding in the report inventory: {name!r}")
+    return modules
+
+
 def assemble(root, destination):
-    sys.path.insert(0, str(root / "tools/lean-inspector"))
+    sys.path.insert(0, os.environ.get("TRUTH_RELEASE_INSPECTOR") or str(root / "tools/lean-inspector"))
     import materials
     import native
     import publication
 
-    modules = sorted(publication.selection.Selection(root).modules())
+    modules = sorted(selected_modules(root, publication))
     if not modules:
         raise ValueError("the configured report has no modules")
     artifacts = native.state(root) / "modules"
