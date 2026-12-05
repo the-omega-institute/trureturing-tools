@@ -4,6 +4,8 @@ This repository supplies the StrataLint CLI, Lean inspectors, scripts and tests 
 
 The [architecture guide](ARCHITECTURE.md) describes the trust boundaries and frozen declaration measurements. The [hard-code ledger](HARDCODE-LEDGER.md) records executable guards and outstanding findings.
 
+The [issue-backed research contract](https://github.com/the-omega-institute/trureturing-harness-ci/blob/a7b3585b75521ca035496a110eb96de9ea3a0f3a/research-readouts/README.md#preregistration-block) describes registration and settlement inputs. The [compiled dependency contract](https://github.com/the-omega-institute/trureturing-harness-lean/blob/bb4d1fdf37d892ad6d3353e8986d3cddb451cc76/compiled-dependencies/README.md#finite-domain-and-reported-paths) describes finite Lean domains, evidence gaps and path counts.
+
 ## Build and test
 
 Use Git, Python 3.12 or newer, and the .NET SDK selected by `global.json`.

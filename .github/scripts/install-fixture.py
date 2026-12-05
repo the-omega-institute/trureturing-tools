@@ -23,6 +23,7 @@ lines = filemap.read_text().splitlines(keepends=True)
 for retired in (
         "tools/ARCHITECTURE.md",
         "tools/Architecture/HARDCODE-LEDGER.md",
+        "tools/scripts/agent/research_readouts/README.md",
         "tools/consumer/tests/*.py",
         "tools/lean-inspector/tests/test_cached_roots.py",
         "tools/lean-inspector/tests/test_program_inputs.py",
