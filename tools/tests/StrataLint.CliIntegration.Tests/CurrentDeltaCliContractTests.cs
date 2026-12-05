@@ -196,19 +196,16 @@ public sealed class CurrentDeltaCliContractTests
         var reports = Write(input.Path, "reports.nul", report + "\0");
 
         if (scenario == "projected") File.Delete(archive!);
-        var result = TestProcessRunner.Classify(() => BoundedProcessRunner.Run("dotnet",
-            [Path.Combine(cli, Path.GetFileName(assembler)), "check-delta", "--protected-base", revision,
+        var result = TestProcessRunner.Run("env",
+            ["-i", "PATH=" + Environment.GetEnvironmentVariable("PATH"),
+                "TRURETURING_SCRIBE_CONTENT=" + selector,
+                "TRURETURING_DELTA_SCRIBE_PROJECTION=" + projection,
+                "TRURETURING_ADMISSION_REPORT_WORKSPACE=" + verifier,
+                "TRURETURING_TEST_INSPECTOR_REQUEST=" + requestPath,
+                "TRURETURING_TEST_INSPECTOR_VERIFIED=" + verified,
+                "dotnet", Path.Combine(cli, Path.GetFileName(assembler)), "check-delta", "--protected-base", revision,
                 "--changed-paths-from", changed, "--scoped-reports-from", reports],
-            repository.Path, TestBudgets.ScriptProcessHangGuard, 64 * 1024,
-            environment: new Dictionary<string, string>
-            {
-                ["PATH"] = Environment.GetEnvironmentVariable("PATH")!,
-                ["TRURETURING_SCRIBE_CONTENT"] = selector,
-                ["TRURETURING_DELTA_SCRIBE_PROJECTION"] = projection,
-                ["TRURETURING_ADMISSION_REPORT_WORKSPACE"] = verifier,
-                ["TRURETURING_TEST_INSPECTOR_REQUEST"] = requestPath,
-                ["TRURETURING_TEST_INSPECTOR_VERIFIED"] = verified,
-            }), "check-delta");
+            repository.Path, TestBudgets.ScriptProcessHangGuard, 64 * 1024);
         var error = Encoding.UTF8.GetString(result.StandardError);
         if (supplemented)
             Assert.True(File.Exists(verified), error);
