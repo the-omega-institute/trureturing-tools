@@ -50,28 +50,39 @@ internal sealed partial class GitRepositoryGateway
         [property: JsonPropertyName("sources")] Dictionary<string, string> Sources);
 
     private (ImmutableArray<string> Paths, ProtectedDeltaBaseline? Baseline) ReadRetiredDelta(
-        string revision, RawRepositorySnapshot current, int changeCount, RawChangeKind pinKind)
+        string revision, RawRepositorySnapshot current, IReadOnlyDictionary<string, RawChangeKind> changes)
     {
         if (!File.Exists(admissionExecutable)) return default;
-        var previous = ReadSelectedRevision(revision, ["tools", ToolsRelease.PinPath], includeInventory: false,
-            expandRelease: false);
+        const string manifest = AdmissionPlanePolicy.FileMapPath;
+        var includesDeclaration = changes.Count == 2 && changes.TryGetValue(manifest, out var change)
+            && change == RawChangeKind.Modified;
+        var previous = ReadSelectedRevision(revision, includesDeclaration ? ["tools", ToolsRelease.PinPath, manifest]
+            : ["tools", ToolsRelease.PinPath], includeInventory: includesDeclaration, expandRelease: false);
         if (previous.Entries.SingleOrDefault(entry => entry.Path == ToolsRelease.PinPath) is not { } pin
             || previous.Entries.Any(entry => ToolsRelease.IsTool(entry.Path))) return default;
 
         var digest = ToolsRelease.ReadDigest(pin.Bytes.AsMemory());
         var archive = $"build/tools-releases/{digest}.tar.gz";
         if (!IsDeltaPathAbsent(archive)) return default;
-        var request = JsonSerializer.SerializeToUtf8Bytes(new
+        var registrationRemoved = includesDeclaration && RemovedPinRegistration(previous, current);
+        var request = new Dictionary<string, object>
         {
-            digest,
-            change_count = changeCount,
-            pin_deleted = pinKind == RawChangeKind.Deleted,
-            candidate_has_release_paths = HasActiveReleasePaths(current) || HasReleaseObstruction(),
-        });
+            ["digest"] = digest,
+            ["change_count"] = changes.Count,
+            ["pin_deleted"] = changes[ToolsRelease.PinPath] == RawChangeKind.Deleted,
+            ["candidate_has_release_paths"] = HasActiveReleasePaths(current) || HasReleaseObstruction(),
+        };
+        if (registrationRemoved) request["registration_removed"] = true;
         var result = processRunner.Run(admissionExecutable, ["protected-delta-inputs"], root,
-            BoundedProcessRunner.HangDetectionBudget, 4 * 1024 * 1024, request);
+            BoundedProcessRunner.HangDetectionBudget, 4 * 1024 * 1024, JsonSerializer.SerializeToUtf8Bytes(request));
         if (result.ExitCode != 0 || result.StandardError.Length != 0)
-            throw new InvalidDataException("protected delta inputs: " + StrictUtf8.GetString(result.StandardError).TrimEnd());
+        {
+            var message = StrictUtf8.GetString(result.StandardError).TrimEnd();
+            // Older released selectors reject this optional fact. Restore their original archive path.
+            if (registrationRemoved && result.ExitCode == 1 && result.StandardOutput.Length == 0
+                && message.StartsWith("unknown field `registration_removed`,", StringComparison.Ordinal)) return default;
+            throw new InvalidDataException("protected delta inputs: " + message);
+        }
         var inputs = JsonSerializer.Deserialize<RetiredDeltaInputs>(result.StandardOutput);
         if (inputs is null) return default;
 
@@ -89,9 +100,24 @@ internal sealed partial class GitRepositoryGateway
         if (!IsDeltaPathAbsent(archive) || HasReleaseObstruction()) return default;
         // Recheck the live index and unignored paths after selection. The original
         // snapshot remains the input for the rest of admission.
-        var live = GitRepositorySnapshotReader.ReadCurrent(root, readContents: static _ => false,
-            pathspecs: ["tools", ToolsRelease.PinPath]);
-        return HasActiveReleasePaths(live) ? default : ([.. inputs.Paths], new(projected, inputs.Projects));
+        var live = GitRepositorySnapshotReader.ReadCurrent(root, readContents: path => includesDeclaration && path == manifest,
+            pathspecs: includesDeclaration ? ["tools", ToolsRelease.PinPath, manifest] : ["tools", ToolsRelease.PinPath]);
+        if (HasActiveReleasePaths(live) || (includesDeclaration && !RemovedPinRegistration(previous, live))) return default;
+        return ([.. inputs.Paths], new(projected, inputs.Projects));
+    }
+
+    private static bool RemovedPinRegistration(RawRepositorySnapshot previous, RawRepositorySnapshot current)
+    {
+        const string path = AdmissionPlanePolicy.FileMapPath;
+        if (current.PathInventory.IsDefault || previous.PathInventory.IsDefault) return false;
+        var before = previous.PathInventory.FirstOrDefault(entry => entry.Path == path);
+        var after = current.PathInventory.FirstOrDefault(entry => entry.Path == path);
+        if (before?.EffectiveMode != "100644" || after?.IndexMode != before.EffectiveMode
+            || after.EffectiveMode != before.EffectiveMode) return false;
+        var original = previous.Entries.FirstOrDefault(entry => entry.Path == path && entry.ContentWasRead);
+        var candidate = current.Entries.FirstOrDefault(entry => entry.Path == path && entry.ContentWasRead);
+        return original is not null && candidate is not null
+            && FileMapDocuments.RemovesOnlyRegistration(original.Bytes.AsSpan(), candidate.Bytes.AsSpan(), ToolsRelease.PinPath);
     }
 
     private static bool HasActiveReleasePaths(RawRepositorySnapshot snapshot)

@@ -150,10 +150,10 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
 
         ImmutableArray<string> retired = default;
         ProtectedDeltaBaseline? deltaBaseline = null;
-        var changes = ReadRawChanges(revision, out var gitChanges, current is null ? null : (count, pinKind) =>
+        var changes = ReadRawChanges(revision, out var gitChanges, current is null ? null : changes =>
         {
             if (!delta) return retired = ReadRetiredTools(revision, current);
-            (retired, deltaBaseline) = ReadRetiredDelta(revision, current, count, pinKind);
+            (retired, deltaBaseline) = ReadRetiredDelta(revision, current, changes);
             return retired;
         });
         return new PreparedRepository(revision, RawChangeSet.CreateWithKinds(changes), retired, deltaBaseline)
@@ -183,7 +183,7 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
             .Where(static change => change.Kind != RawChangeKind.Copied));
 
     private (string Path, RawChangeKind Kind)[] ReadRawChanges(string revision, out RawChangeSet? gitChanges,
-        Func<int, RawChangeKind, ImmutableArray<string>>? readRetiredTools = null)
+        Func<IReadOnlyDictionary<string, RawChangeKind>, ImmutableArray<string>>? readRetiredTools = null)
     {
         gitChanges = null;
         var changes = ParseChanges(ReadNameStatus(revision))
@@ -204,7 +204,7 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
             if (pinKind == RawChangeKind.Deleted && readRetiredTools is not null)
                 gitChanges = RawChangeSet.CreateWithKinds(changes.Where(static item => item.Value != RawChangeKind.Copied)
                     .Select(static item => (item.Key, item.Value)));
-            var retired = readRetiredTools?.Invoke(changes.Count, pinKind) ?? default;
+            var retired = readRetiredTools?.Invoke(changes) ?? default;
             foreach (var path in changes.Keys.Where(path => path.StartsWith("tools/", StringComparison.Ordinal)).ToArray())
                 changes.Remove(path);
             var releaseChanges = retired.IsDefault ? ToolsRelease.Changes(root, revision)

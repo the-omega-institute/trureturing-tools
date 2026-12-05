@@ -83,6 +83,41 @@ internal static class FileMapDocuments
             throw new FileMapParseException(location, "bytes must be strict UTF-8 without BOM/CR and end in LF");
     }
 
+    internal static bool RemovesOnlyRegistration(ReadOnlySpan<byte> previous, ReadOnlySpan<byte> current, string path)
+    {
+        try
+        {
+            var text = StrictUtf8.GetString(previous);
+            var syntax = SyntaxParser.ParseStrict(text, validate: true);
+            var files = syntax.KeyValues.FirstOrDefault(pair => pair.Key?.ToString().Trim() == "files")?.Value
+                as Tomlyn.Syntax.ArraySyntax;
+            var table = TomlSerializer.Deserialize<TomlTable>(text);
+            if (files is null || table?["files"] is not TomlArray rows || rows.Count != files.Items.ChildrenCount)
+                return false;
+            var match = -1;
+            for (var index = 0; index < rows.Count; index++)
+            {
+                if (rows[index] is not TomlTable row || !row.TryGetValue("pattern", out var pattern)
+                    || pattern is not string literal || literal != path) continue;
+                if (match >= 0) return false;
+                match = index;
+            }
+            if (match < 0 || files.Items.GetChild(match) is not { } item) return false;
+            var start = item.Span.Offset;
+            while (start > 0 && text[start - 1] is ' ' or '\t') start--;
+            var end = item.Span.Offset + item.Span.Length;
+            while (end < text.Length && text[end] is ' ' or '\t') end++;
+            // Remove the actual array member on its own line. Comments, include directives,
+            // surrounding formatting, and every other registration retain their exact bytes.
+            return (start == 0 || text[start - 1] == '\n') && end < text.Length && text[end] == '\n'
+                && text.Remove(start, end - start + 1) == StrictUtf8.GetString(current);
+        }
+        catch (Exception error) when (error is TomlException or DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
     private static FileMapDocument Decode(ReadOnlySpan<byte> bytes, string location)
     {
         try
