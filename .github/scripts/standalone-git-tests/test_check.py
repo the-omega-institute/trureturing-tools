@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-ENTRY = Path(__file__).resolve().parents[1] / "scripts/check.py"
+ENTRY = Path(__file__).resolve().parents[3] / "tools/scripts/lean-fork-contribute/scripts/check.py"
 SPEC = importlib.util.spec_from_file_location("fork_check", ENTRY)
 fork_check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(fork_check)

@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 import lean_compile_layers as layers
 import lean_actions_shards as shards
 from lean_artifact_inventory import Module, required_compiler_paths
