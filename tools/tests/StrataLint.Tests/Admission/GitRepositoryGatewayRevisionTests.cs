@@ -155,12 +155,20 @@ public sealed class GitRepositoryGatewayRevisionTests
 
     [Theory]
     [InlineData("retirement")]
+    [InlineData("generated workspace")]
+    [InlineData("empty tools directory")]
     [InlineData("corrupt archive")]
     [InlineData("unsupported history")]
     [InlineData("indexed absent pin")]
     [InlineData("concurrent change")]
     [InlineData("live tools")]
     [InlineData("indexed absent tool")]
+    [InlineData("ignored legacy marker")]
+    [InlineData("tools file obstruction")]
+    [InlineData("ignored tools directory link")]
+    [InlineData("ignored nested link")]
+    [InlineData("late indexed absent tool")]
+    [InlineData("late legacy marker")]
     [InlineData("unavailable Reg body")]
     public void ProtectedDeltaUsesHistoricalInputsOnlyForCleanRetirement(string scenario)
     {
@@ -193,7 +201,9 @@ public sealed class GitRepositoryGatewayRevisionTests
         var payload = archive.ToArray();
         var digest = Convert.ToHexStringLower(SHA256.HashData(payload));
         var pin = Write(ToolsRelease.PinPath, JsonSerializer.Serialize(new { sha256 = digest }));
-        Write(".gitignore", "/build/\n");
+        var ignoredTools = scenario is "generated workspace" or "ignored legacy marker" or "late legacy marker"
+            or "ignored tools directory link" or "ignored nested link";
+        Write(".gitignore", ignoredTools ? "/build/\n/tools\n" : "/build/\n");
         var cache = Directory.CreateDirectory(Path.Combine(root, "build", "tools-releases")).FullName;
         var archivePath = Path.Combine(cache, digest + ".tar.gz");
         Write("Reg/lakefile.toml", """
@@ -224,6 +234,21 @@ public sealed class GitRepositoryGatewayRevisionTests
         }
         if (scenario == "concurrent change") Write("extra", "a second delta path\n");
         if (scenario == "live tools") Write(other, "still live\n");
+        if (scenario == "generated workspace")
+        {
+            Write(source, body);
+            Write("tools/StrataLint.Engine/Admission/Admission.cs", "runtime source\n");
+        }
+        if (scenario == "empty tools directory") Directory.CreateDirectory(Path.Combine(root, "tools"));
+        if (scenario == "ignored legacy marker") Write("tools/.release-sha256", digest + "\n");
+        if (scenario == "tools file obstruction") Write("tools", "obstruction\n");
+        if (scenario == "ignored tools directory link")
+            Directory.CreateSymbolicLink(Path.Combine(root, "tools"), input.Path);
+        if (scenario == "ignored nested link")
+        {
+            var target = Write(source, body);
+            File.CreateSymbolicLink(Path.Combine(root, "tools", "dangling"), target + ".missing");
+        }
 
         var selector = Path.Combine(input.Path, "trureturing-admission");
         File.WriteAllText(selector, "");
@@ -237,6 +262,13 @@ public sealed class GitRepositoryGatewayRevisionTests
             var clean = request.GetProperty("change_count").GetInt32() == 1
                 && request.GetProperty("pin_deleted").GetBoolean()
                 && !request.GetProperty("candidate_has_release_paths").GetBoolean();
+            if (clean && scenario == "late legacy marker") Write("tools/.release-sha256", digest + "\n");
+            if (clean && scenario == "late indexed absent tool")
+            {
+                var added = Write(other, "late indexed input\n");
+                TestGit.Run(root, "add", other);
+                File.Delete(added);
+            }
             return !clean || scenario == "unsupported history" ? "null" : JsonSerializer.Serialize(new
             {
                 paths = members.Keys,
@@ -255,7 +287,7 @@ public sealed class GitRepositoryGatewayRevisionTests
             else File.Delete(archivePath);
         }
         var current = AdmissionRepositoryInputs.ReadCurrent(gateway);
-        if (scenario != "retirement")
+        if (scenario is not ("retirement" or "generated workspace" or "empty tools directory"))
         {
             var error = Record.Exception(() => gateway.PrepareDelta(revision, current));
             if (scenario == "corrupt archive")
@@ -268,6 +300,7 @@ public sealed class GitRepositoryGatewayRevisionTests
             {
                 Assert.Contains(digest + ".tar.gz", Assert.IsAssignableFrom<IOException>(error).Message,
                     StringComparison.Ordinal);
+                Assert.Equal(1, mock.Calls);
             }
             return;
         }

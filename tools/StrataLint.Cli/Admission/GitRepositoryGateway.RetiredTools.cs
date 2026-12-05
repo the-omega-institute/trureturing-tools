@@ -59,20 +59,14 @@ internal sealed partial class GitRepositoryGateway
             || previous.Entries.Any(entry => ToolsRelease.IsTool(entry.Path))) return default;
 
         var digest = ToolsRelease.ReadDigest(pin.Bytes.AsMemory());
-        var archive = Path.Combine(root, "build", "tools-releases", digest + ".tar.gz");
-        if (!IsAbsent(archive)) return default;
-        var currentPin = Path.Combine(root, ToolsRelease.PinPath);
-        var tools = Path.Combine(root, "tools");
-        static bool IsReleasePath(string path) => path == ToolsRelease.PinPath || ToolsRelease.IsTool(path);
-        bool CandidateAbsent() => IsAbsent(currentPin) && IsAbsent(tools);
+        var archive = $"build/tools-releases/{digest}.tar.gz";
+        if (!IsDeltaPathAbsent(archive)) return default;
         var request = JsonSerializer.SerializeToUtf8Bytes(new
         {
             digest,
             change_count = changeCount,
             pin_deleted = pinKind == RawChangeKind.Deleted,
-            candidate_has_release_paths = current.Entries.Any(entry => IsReleasePath(entry.Path))
-                || current.PathInventory.IsDefault || current.PathInventory.Any(entry => IsReleasePath(entry.Path))
-                || !CandidateAbsent(),
+            candidate_has_release_paths = HasActiveReleasePaths(current) || HasReleaseObstruction(),
         });
         var result = processRunner.Run(admissionExecutable, ["protected-delta-inputs"], root,
             BoundedProcessRunner.HangDetectionBudget, 4 * 1024 * 1024, request);
@@ -92,7 +86,58 @@ internal sealed partial class GitRepositoryGateway
         if (SnapshotDecoder.Decode(projected) is SnapshotDecodeOutcome.Decoded decoded
             && !RegImplementationBoundary.CanReadHistoricalClosure(decoded.Snapshot))
             return default;
-        return IsAbsent(archive) && CandidateAbsent() ? ([.. inputs.Paths], new(projected, inputs.Projects)) : default;
+        if (!IsDeltaPathAbsent(archive) || HasReleaseObstruction()) return default;
+        // Recheck the live index and unignored paths after selection. The original
+        // snapshot remains the input for the rest of admission.
+        var live = GitRepositorySnapshotReader.ReadCurrent(root, readContents: static _ => false,
+            pathspecs: ["tools", ToolsRelease.PinPath]);
+        return HasActiveReleasePaths(live) ? default : ([.. inputs.Paths], new(projected, inputs.Projects));
+    }
+
+    private static bool HasActiveReleasePaths(RawRepositorySnapshot snapshot)
+    {
+        static bool IsReleasePath(string path) => path is ToolsRelease.PinPath or "tools" || ToolsRelease.IsTool(path);
+        return snapshot.PathInventory.IsDefault || snapshot.PathInventory.Any(entry => IsReleasePath(entry.Path))
+            || snapshot.Entries.Any(entry => IsReleasePath(entry.Path));
+    }
+
+    private bool HasReleaseObstruction()
+    {
+        if (!IsDeltaPathAbsent(ToolsRelease.PinPath)) return true;
+        var tools = Path.Combine(root, "tools");
+        if (IsAbsent(tools)) return false;
+        // The independently installed report runtime stages ignored files here.
+        // The legacy installer leaves its own stamp. Obstructions and links
+        // still disqualify the archive-free comparison, even under an ignore rule.
+        if (!IsAbsent(Path.Combine(tools, ".release-sha256"))) return true;
+        try
+        {
+            var pending = new Stack<string>();
+            pending.Push(tools);
+            while (pending.TryPop(out var directory))
+            {
+                if ((File.GetAttributes(directory) & (FileAttributes.Directory | FileAttributes.ReparsePoint))
+                    != FileAttributes.Directory)
+                    return true;
+                foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+                {
+                    if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0) return true;
+                    if (entry is DirectoryInfo) pending.Push(entry.FullName);
+                }
+            }
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    private bool IsDeltaPathAbsent(string path)
+    {
+        if (!IsAbsent(Path.Combine(root, path))) return false;
+        FileMapSymlinkPolicy.RequirePlainAncestors(root, path, new HashSet<string>(StringComparer.Ordinal));
+        return true;
     }
 
     private static bool IsAbsent(string path)
