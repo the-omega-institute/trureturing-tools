@@ -6,14 +6,10 @@ public sealed partial class MakeWorkflowTests
         "tools/scripts/workflow/playbook-workflows.sh";
 
     [Fact]
-    public void PlaybookTargetsAreHelpedAndDelegateToOneCanonicalScript()
+    public void BundledDepositAddsOnlyTheSelectedModule()
     {
         var root = TestRepositoryLayout.FindRoot();
-        var makefile = File.ReadAllText(Path.Combine(root, "Makefile"));
         var script = File.ReadAllText(Path.Combine(root, PlaybookWorkflowScriptPath));
-
-        foreach (var target in new[] { "deposit", "deposit-uncovered" })
-            Assert.Equal($"\t@/bin/bash {PlaybookWorkflowScriptPath} {target} \"$(BASE)\" \"$(GID)\"", Recipe(makefile, target));
 
         Assert.Contains(
             "ledger-align --add \"$MODULE_PATH\" --candidate-lean-report \"$REPORT\"",

@@ -26,7 +26,8 @@ public sealed partial class DepositCoverWorkflowScriptTests
         Assert.NotEqual(0, result.ExitCode);
         Assert.Equal(0, fixture.FreezeCount());
         Assert.Empty(fixture.CallKinds());
-        Assert.Contains("usage: playbook-workflows.sh", Diagnostics(result), StringComparison.Ordinal);
+        Assert.Contains("usage:", Diagnostics(result), StringComparison.Ordinal);
+        Assert.Contains("deposit-uncovered", Diagnostics(result), StringComparison.Ordinal);
     }
 
     [Theory]
