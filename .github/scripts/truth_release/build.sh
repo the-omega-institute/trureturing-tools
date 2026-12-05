@@ -16,15 +16,22 @@ issuer="$tool_root/tools/StrataLint.Cli/bin/Release/net10.0/StrataLint.dll"
 report="$temp/raw-lean-report.json"
 python3 -B "$scripts/report.py" "$report"
 pack="$temp/scribe-resources.zip"
+scribe_pin=.config/mise/conf.d/scribe.toml
+[[ -f "$scribe_pin" ]] || scribe_pin=Meta/tools-release.json
 if [[ -n "${TRUTH_RELEASE_SCRIBE_CACHE:-}" ]]; then
   export TRUTH_RELEASE_SCRIBE_RECEIPT="$temp/scribe-cache-result"
   TRUTH_RELEASE_SCRIBE_INPUT="$(
-    { git ls-tree HEAD -- Meta/tools-release.json Golden/Projection global.json Directory.Build.props Directory.Build.targets Directory.Packages.props NuGet.Config NuGet.config; dotnet --version; } | git hash-object --stdin
+    { git ls-tree HEAD -- "$scribe_pin" Golden/Projection global.json Directory.Build.props Directory.Build.targets Directory.Packages.props NuGet.Config NuGet.config; dotnet --version; } | git hash-object --stdin
   )"
   export TRUTH_RELEASE_SCRIBE_INPUT
 fi
-dotnet run --project tools/StrataLint.Scribe/StrataLint.Scribe.csproj --configuration Release -- \
-  resources pack --out "$pack"
+if [[ "$scribe_pin" != Meta/tools-release.json ]]; then
+  make scribe-release
+  pack=Generated/scribe-release/scribe-resources.zip
+else
+  dotnet run --project tools/StrataLint.Scribe/StrataLint.Scribe.csproj --configuration Release -- \
+    resources pack --out "$pack"
+fi
 digest="$(unzip -p "$pack" manifest.json | jq -er .totalSha256)"
 if [[ -f "$temp/scribe-cache-result" ]]; then
   cat "$temp/scribe-cache-result"
