@@ -11,10 +11,13 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
+
+sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 
 from lean_artifact_inventory import Module, PROJECT_BUILD, compiler_path, plugin_outputs
 from lean_module_shards import (ARTIFACT_HASH_READER, DEFAULT_CAPACITY, archive_imports, artifact_hash_reader, mismatched_imports,
