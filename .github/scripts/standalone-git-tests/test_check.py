@@ -129,5 +129,59 @@ class ScribeReaderTests(unittest.TestCase):
         )
 
 
+class ForkAuditSelectionTests(ScribeReaderTests):
+    def audit_pin(self):
+        component = self.root / "Meta/fork-audit"
+        component.mkdir(parents=True)
+        pin = component / "mise.toml"
+        pin.touch()
+        self.addCleanup(pin.unlink, missing_ok=True)
+        return pin
+
+    def installed(self):
+        return ["mise", "-C", str(self.root / "Meta/fork-audit"), "exec",
+                "http:trureturing-scribe-fork-audit", "--", "trureturing-scribe-fork-audit"]
+
+    def test_terminal_pin_owns_only_the_terminal_dispatch(self):
+        pin = self.audit_pin()
+        request = self.root / "request.json"
+        self.artifacts.mkdir()
+        with mock.patch.object(fork_check, "build_scribe") as build, mock.patch.object(fork_check, "run") as run:
+            fork_check.run_fork_audit(self.root, self.dotnet, self.environment, self.artifacts, request)
+            run.assert_called_once_with([*self.installed(), "fork-audit", str(request)],
+                                        self.root, env=self.environment)
+            build.assert_not_called()
+            pin.unlink()
+            run.reset_mock()
+            dll = self.artifacts / "StrataLint.Scribe.dll"
+            build.return_value = dll
+            fork_check.run_fork_audit(self.root, self.dotnet, self.environment, self.artifacts, request)
+            self.assertEqual((self.artifacts / "ScopedHost.cs").read_bytes(),
+                             (ENTRY.parents[1] / "assets/ScopedHost.cs.template").read_bytes())
+            self.assertIn("-p:ForkScopedHostSource=" + str(self.artifacts / "ScopedHost.cs"), build.call_args.args)
+            run.assert_called_once_with([self.dotnet, str(dll), str(request)], self.root, env=self.environment)
+
+    def test_terminal_failure_propagates_without_a_legacy_rebuild(self):
+        self.audit_pin()
+        error = subprocess.CalledProcessError(2, self.installed())
+        with mock.patch.object(fork_check, "run", side_effect=error) as run, mock.patch.object(fork_check, "build_scribe") as build:
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                fork_check.run_fork_audit(self.root, self.dotnet, self.environment, self.artifacts, self.root / "request.json")
+            self.assertIs(raised.exception, error)
+            run.assert_called_once()
+            build.assert_not_called()
+
+    def test_audit_package_can_read_inputs_when_its_dedicated_pin_is_absent(self):
+        self.audit_pin()
+        with mock.patch.object(fork_check, "run", return_value=subprocess.CompletedProcess([], 0, stdout="D5.Old\n")) as run:
+            self.assertEqual(self.read_inputs(), ["D5.Old"])
+            run.assert_called_once_with([*self.installed(), "lean-inputs", "--paths-from", str(self.manifest)],
+                                        self.root, env=self.environment, capture=True)
+
+    def test_separately_pinned_reader_takes_precedence(self):
+        self.audit_pin()
+        super().test_pinned_reader_runs_without_a_local_build()
+
+
 if __name__ == "__main__":
     unittest.main()
