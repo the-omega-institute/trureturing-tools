@@ -30,6 +30,34 @@ public sealed class ScribeSdkDiagnosticsTests
     public void GuidBannedSymbolsReportRS0030() =>
         Reject("public Guid BannedProbe() => Guid.NewGuid();", "RS0030");
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScopedPlanUsesRegisteredSdkRulesAndPreservesTheirDiagnostics(bool banned)
+    {
+        using var root = Root();
+        var definition = Definition(banned ? "public Guid BannedProbe() => Guid.NewGuid();" : "");
+        Write(root, Entry, definition);
+        var files = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var name in new[] { "BannedSymbols.txt", "BannedSymbols.Determinism.txt", "BannedSymbols.Guid.txt" })
+        {
+            var path = "tools/Architecture/" + name;
+            files[path] = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(root.Resolve(path))));
+            File.Delete(root.Resolve(path));
+        }
+        var manifest = System.Text.Json.JsonSerializer.Serialize(new { schema = "managed-analyzer-inputs-v1", files });
+        var raw = RawRepositorySnapshot.Create([RawRepositoryEntry.FromText(Entry, definition),
+            RawRepositoryEntry.FromText("Meta/ReportProducers/managed-analyzer-inputs.json", manifest)]);
+        var snapshot = Assert.IsType<SnapshotDecodeOutcome.Decoded>(SnapshotDecoder.Decode(raw)).Snapshot;
+        PullRequestLeanPlan Plan() => PullRequestLeanChecks.CreatePlan(root.Path, snapshot,
+            RawChangeSet.Create([Entry]), () => false);
+        if (banned)
+            Assert.Contains("RS0030", Assert.Throws<InvalidOperationException>(() => Plan()).Message, StringComparison.Ordinal);
+        else
+            Assert.Contains(Entry, Plan().Paths);
+        Assert.All(files.Keys, path => Assert.False(File.Exists(root.Resolve(path))));
+    }
+
     [Fact]
     public void SelectedDefinitionCannotReferenceAnotherDefinition()
     {

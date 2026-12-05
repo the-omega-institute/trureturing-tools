@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
+using StrataLint.Engine;
 
 namespace StrataLint.Scribe;
 
@@ -29,7 +30,10 @@ public static class ScribeSdkAdmission
     /// Empty selections do not need an SDK.
     /// </summary>
     public static ScribeSdkAdmissionResult Check(string repositoryRoot, IEnumerable<string> executionPaths,
-        string? dotnetPath = null)
+        string? dotnetPath = null) => Check(repositoryRoot, executionPaths, dotnetPath, null);
+
+    internal static ScribeSdkAdmissionResult Check(string repositoryRoot, IEnumerable<string> executionPaths,
+        string? dotnetPath, IEnumerable<RepositoryFile>? publishedRules)
     {
         var paths = executionPaths.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
         if (paths.IsEmpty) return new(0, paths, [], null);
@@ -38,7 +42,7 @@ public static class ScribeSdkAdmission
             var host = dotnetPath ?? ResolveDotnet();
             if (string.IsNullOrWhiteSpace(host) || !Path.IsPathFullyQualified(host) || !File.Exists(host))
                 return new(2, paths, [], "a readable absolute SDK host path is required (SCRIBE_DOTNET or DOTNET_ROOT)");
-            using var batch = ScribeSdkBatch.Create(repositoryRoot, paths);
+            using var batch = ScribeSdkBatch.Create(repositoryRoot, paths, publishedRules);
             var start = new ProcessStartInfo(host)
             {
                 WorkingDirectory = Path.GetFullPath(repositoryRoot),

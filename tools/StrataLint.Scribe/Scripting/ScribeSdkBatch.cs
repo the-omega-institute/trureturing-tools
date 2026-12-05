@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Reflection;
 using System.Text.Json;
 using System.Xml.Linq;
+using StrataLint.Engine;
 
 namespace StrataLint.Scribe;
 
@@ -18,14 +19,16 @@ internal sealed class ScribeSdkBatch : IDisposable
 
     internal string ProjectPath => Path.Combine(directory, "batch.proj");
 
-    internal static ScribeSdkBatch Create(string repositoryRoot, ImmutableArray<string> paths)
+    internal static ScribeSdkBatch Create(string repositoryRoot, ImmutableArray<string> paths,
+        IEnumerable<RepositoryFile>? publishedRules = null)
     {
         var root = Path.GetFullPath(repositoryRoot);
         var configurationPaths = new[] { "Directory.Build.props", ".editorconfig", "Directory.Packages.props", "global.json",
             "tools/Architecture/BannedSymbols.txt", "tools/Architecture/BannedSymbols.Determinism.txt",
             "tools/Architecture/BannedSymbols.Guid.txt" };
+        var published = (publishedRules ?? []).ToDictionary(file => file.Path.Value, StringComparer.Ordinal);
         foreach (var path in configurationPaths)
-            if (!File.Exists(Path.Combine(root, path)))
+            if (!published.ContainsKey(path) && !File.Exists(Path.Combine(root, path)))
                 throw new FileNotFoundException("SDK admission configuration is missing: " + path);
         var constants = typeof(ScribeScriptHost).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .Single(attribute => attribute.Key == "ScribeScriptDefineConstants").Value;
@@ -49,6 +52,17 @@ internal sealed class ScribeSdkBatch : IDisposable
         var projectPaths = new List<string>();
         try
         {
+            var rulePaths = new List<string>();
+            foreach (var path in configurationPaths.Where(path => path.StartsWith("tools/Architecture/", StringComparison.Ordinal)))
+            {
+                var rulePath = Path.Combine(root, path);
+                if (published.TryGetValue(path, out var verified))
+                {
+                    rulePath = Path.Combine(directory, Path.GetFileName(path));
+                    File.WriteAllBytes(rulePath, verified.RawBytes.AsSpan());
+                }
+                rulePaths.Add(rulePath);
+            }
             var nuget = Path.Combine(directory, "NuGet.Config");
             File.WriteAllText(nuget, "<configuration><packageSources><clear /></packageSources></configuration>");
             foreach (var entry in paths)
@@ -74,8 +88,8 @@ internal sealed class ScribeSdkBatch : IDisposable
                         new XElement("HintPath", path), new XElement("Private", "false")))),
                     new XElement("ItemGroup", analyzers.Select(path =>
                         new XElement("Analyzer", new XAttribute("Include", path)))),
-                    new XElement("ItemGroup", configurationPaths.Where(path => path.StartsWith("tools/Architecture/", StringComparison.Ordinal))
-                        .Select(path => new XElement("AdditionalFiles", new XAttribute("Include", Path.Combine(root, path))))));
+                    new XElement("ItemGroup", rulePaths.Select(path =>
+                        new XElement("AdditionalFiles", new XAttribute("Include", path)))));
                 project.Save(projectPath);
                 File.WriteAllText(Path.Combine(projectDirectory, "packages.lock.json"),
                     "{\"version\":1,\"dependencies\":{\"net10.0\":{}}}");

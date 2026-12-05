@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using StrataLint.Engine;
 
 namespace StrataLint.Scribe;
 
@@ -8,12 +9,13 @@ internal static class ScribeLeanInputs
         ByDefinition(root, ScribeDefinitionSelector.Select(root, paths)).Values.SelectMany(static targets => targets)
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
 
-    internal static ImmutableDictionary<string, string[]> ByDefinition(string root, ScribeDefinitionSelection selection)
+    internal static ImmutableDictionary<string, string[]> ByDefinition(string root, ScribeDefinitionSelection selection,
+        IEnumerable<RepositoryFile>? publishedRules = null)
     {
         if (!selection.IsSuccess) throw new InvalidOperationException(selection.Failure);
         if (selection.Paths.IsEmpty)
             throw new InvalidOperationException("Scribe Lean input scope is empty.");
-        var admission = ScribeSdkAdmission.Check(root, selection.Paths);
+        var admission = ScribeSdkAdmission.Check(root, selection.Paths, null, publishedRules);
         if (admission.ExitCode != 0)
         {
             var error = new StringWriter();
