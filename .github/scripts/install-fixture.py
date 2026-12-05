@@ -22,6 +22,7 @@ filemap = fixture / "Meta/FILEMAP.toml"
 lines = filemap.read_text().splitlines(keepends=True)
 for retired in (
         "tools/consumer/tests/*.py",
+        "tools/lean-inspector/tests/test_cached_roots.py",
         "tools/lean-inspector/tests/test_program_inputs.py",
         "tools/lean-inspector/tests/test_report_trace.py",
         "tools/lean-inspector/tests/test_report_workspace.py",
@@ -49,15 +50,13 @@ for retired in (
         raise ValueError(f"duplicate FILEMAP pattern in fixture: {retired}")
     if declarations:
         lines.remove(declarations[0])
-for owner, added in (
-        ("tools/lean-inspector/scoped.py", "tools/lean-inspector/cached_roots.py"),
-        ("tools/lean-inspector/tests/test_streaming.py", "tools/lean-inspector/tests/test_cached_roots.py")):
-    declaration, = (line for line in lines if f'pattern = "{owner}"' in line)
-    required = declaration.replace(f'pattern = "{owner}"', f'pattern = "{added}"')
-    if required not in lines:
-        index = next(i for i, line in enumerate(lines)
-                     if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
-        lines.insert(index, required)
+owner, added = "tools/lean-inspector/scoped.py", "tools/lean-inspector/cached_roots.py"
+declaration, = (line for line in lines if f'pattern = "{owner}"' in line)
+required = declaration.replace(f'pattern = "{owner}"', f'pattern = "{added}"')
+if required not in lines:
+    index = next(i for i, line in enumerate(lines)
+                 if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
+    lines.insert(index, required)
 filemap.write_text("".join(lines))
 subprocess.run(["git", "add", "--", lock, filemap], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
