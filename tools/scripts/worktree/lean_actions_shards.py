@@ -28,7 +28,7 @@ from lean_artifact_inventory import (
     PROJECT_BUILD, build_inventory, retired_report_path, import_closure, lake_configuration, project_imports,
     required_compiler_paths, workspace_modules,
 )
-from lean_cache_release import cache_guard, has_unsafe_parent, install_scoped, report_selection
+from lean_cache_release import cache_guard, has_unsafe_parent, install_scoped, report_selection, tools_install_guard
 from lean_cache_release_io import archive_sha, check_native_products, copy_chunks
 from lean_cache_shards import group_identity, make_layout
 from lean_release_index import safe_path, valid_digest
@@ -555,6 +555,14 @@ def main():
     if args.preparation and (args.state != "complete" or args.operation != "install" or targets is not None):
         parser.error("preparation requires a complete, unscoped install")
     root = args.repository.resolve()
+    # Direct commands keep the installed sources and cache stable from binding
+    # through selection, restore or packing. Hosted library callers own their
+    # checkout and can use the same helpers with a fixed installation.
+    with tools_install_guard(root):
+        run(args, parser, root, targets)
+
+
+def run(args, parser, root, targets):
     identity = binding(root, args.state)
     if args.operation == "identity":
         print(json.dumps({**index_addresses(identity), "owner": current_owner(root)}))
