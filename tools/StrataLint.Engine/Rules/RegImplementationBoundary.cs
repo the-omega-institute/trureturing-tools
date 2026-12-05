@@ -27,7 +27,7 @@ internal static class RegImplementationBoundary
         try
         {
             var baseline = Collect(context.Baseline);
-            var candidate = Collect(context.Current);
+            var candidate = CollectCurrent(context.Current, context.ReadCurrentRegInterface);
             foreach (var edge in candidate.Except(baseline).OrderBy(e => e.Path, StringComparer.Ordinal)
                 .ThenBy(e => e.Dependency, StringComparer.Ordinal))
                 findings.Add(new(edge.Path, $"REG-IMPLEMENTATION: forbidden dependency {edge.Dependency}"));
@@ -50,7 +50,14 @@ internal static class RegImplementationBoundary
         return findings.ToImmutable();
     }
 
-    private static HashSet<Edge> Collect(RepositorySnapshot snapshot, bool requireHistoricalToolBodies = false)
+    private static HashSet<Edge> CollectCurrent(RepositorySnapshot current, Func<RepositorySnapshot>? readInterface) =>
+        CollectImports(current, false, readInterface);
+
+    private static HashSet<Edge> Collect(RepositorySnapshot snapshot, bool requireHistoricalToolBodies = false) =>
+        CollectImports(snapshot, requireHistoricalToolBodies, null);
+
+    private static HashSet<Edge> CollectImports(RepositorySnapshot snapshot, bool requireHistoricalToolBodies,
+        Func<RepositorySnapshot>? readInterface)
     {
         var edges = new HashSet<Edge>();
         // RegManifestAgreement owns the missing-package/configuration diagnostic.
@@ -110,6 +117,16 @@ internal static class RegImplementationBoundary
                 throw new UnavailableSource();
             foreach (var import in LeanSourceCatalog.ParseFileImports(source))
             {
+                if (readInterface is not null && import.StartsWith("LeanInformationAuditInterface.", StringComparison.Ordinal)
+                    && !pathsByModule.ContainsKey(import))
+                {
+                    snapshot = readInterface();
+                    readInterface = null;
+                    foreach (var item in snapshot.Files.Keys.Where(path =>
+                        path.Value.StartsWith("tools/lean-inspector-interface/", StringComparison.Ordinal)
+                        && path.Value.EndsWith(".lean", StringComparison.Ordinal)))
+                        pathsByModule.TryAdd(LeanImportClosure.ModuleName(item), item.Value);
+                }
                 var hasSource = pathsByModule.TryGetValue(import, out var dependency);
                 if (ImplementationModule(import) || hasSource
                     && dependency!.StartsWith("tools/lean-inspector/", StringComparison.Ordinal))
