@@ -169,6 +169,11 @@ public sealed class GitRepositoryGatewayRevisionTests
     [InlineData("ignored nested link")]
     [InlineData("late indexed absent tool")]
     [InlineData("late legacy marker")]
+    [InlineData("pin and registration")]
+    [InlineData("pin and other registration")]
+    [InlineData("pin and edited policy")]
+    [InlineData("pin registration and third path")]
+    [InlineData("pin and late FILEMAP edit")]
     [InlineData("unavailable Reg body")]
     public void ProtectedDeltaUsesHistoricalInputsOnlyForCleanRetirement(string scenario)
     {
@@ -216,11 +221,23 @@ public sealed class GitRepositoryGatewayRevisionTests
             project, "Fixture", "production", ["tools/**/*.cs"], OwnedTestAssembly: "Fixture.Tests"));
         Write(EngineeringRegistrationFixture.Path, registration);
         Write("Meta/FILEMAP.fragment.toml", "original Git fragment\n");
+        const string lockRow = "  { pattern = 'Meta/tools-release.json' },\n";
+        const string otherRow = "  { pattern = 'Reg.lean' },\n";
+        var manifest = "schema_version = 6\nfiles = [\n" + lockRow + otherRow + "]\n";
+        if (scenario.StartsWith("pin ", StringComparison.Ordinal)) Write(AdmissionPlanePolicy.FileMapPath, manifest);
 
         TestGit.Run(root, "add", ".");
         TestGit.Run(root, "commit", "-qm", "protected base");
         var revision = TestGit.Run(root, "rev-parse", "HEAD").Trim();
         File.Delete(pin);
+        if (scenario.StartsWith("pin ", StringComparison.Ordinal))
+        {
+            var removed = scenario == "pin and other registration" ? otherRow : lockRow;
+            var candidate = manifest.Replace(removed, "", StringComparison.Ordinal);
+            if (scenario == "pin and edited policy") candidate = "# additional change\n" + candidate;
+            Write(AdmissionPlanePolicy.FileMapPath, candidate);
+            if (scenario == "pin registration and third path") Write("additional.txt", "independent change\n");
+        }
         if (scenario != "indexed absent pin")
         {
             TestGit.Run(root, "add", "-u");
@@ -259,9 +276,13 @@ public sealed class GitRepositoryGatewayRevisionTests
         var mock = new HistoricalInputsRunner(request =>
         {
             Assert.Equal(digest, request.GetProperty("digest").GetString());
-            var clean = request.GetProperty("change_count").GetInt32() == 1
+            var count = request.GetProperty("change_count").GetInt32();
+            var registrationRemoved = request.GetProperty("registration_removed").GetBoolean();
+            Assert.Equal(scenario is "pin and registration" or "pin and late FILEMAP edit", registrationRemoved);
+            var clean = (count == 1 || count == 2 && registrationRemoved)
                 && request.GetProperty("pin_deleted").GetBoolean()
                 && !request.GetProperty("candidate_has_release_paths").GetBoolean();
+            if (clean && scenario == "pin and late FILEMAP edit") Write(AdmissionPlanePolicy.FileMapPath, manifest);
             if (clean && scenario == "late legacy marker") Write("tools/.release-sha256", digest + "\n");
             if (clean && scenario == "late indexed absent tool")
             {
@@ -287,7 +308,7 @@ public sealed class GitRepositoryGatewayRevisionTests
             else File.Delete(archivePath);
         }
         var current = AdmissionRepositoryInputs.ReadCurrent(gateway);
-        if (scenario is not ("retirement" or "generated workspace" or "empty tools directory"))
+        if (scenario is not ("retirement" or "generated workspace" or "empty tools directory" or "pin and registration"))
         {
             var error = Record.Exception(() => gateway.PrepareDelta(revision, current));
             if (scenario == "corrupt archive")
@@ -307,6 +328,12 @@ public sealed class GitRepositoryGatewayRevisionTests
 
         var projected = gateway.PrepareDelta(revision, current);
         var projectedBase = Assert.IsType<ProtectedDeltaBaseline>(projected.DeltaBaseline);
+        if (scenario == "pin and registration")
+        {
+            AssertEntry(Assert.Single(projectedBase.Snapshot.Entries, entry => entry.Path == AdmissionPlanePolicy.FileMapPath),
+                AdmissionPlanePolicy.FileMapPath, manifest);
+            Assert.True(projected.Changes.ContainsPath(AdmissionPlanePolicy.FileMapPath));
+        }
         Assert.Equal(1, mock.Calls);
         AssertEntry(Assert.Single(projectedBase.Snapshot.Entries, entry => entry.Path == source), source, body);
         Assert.False(Assert.Single(projectedBase.Snapshot.Entries, entry => entry.Path == other).ContentWasRead);
