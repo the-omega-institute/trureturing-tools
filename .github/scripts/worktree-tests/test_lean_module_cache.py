@@ -23,6 +23,33 @@ from lean_artifact_inventory import Module, PROJECT_BUILD
 from lean_module_shards import pack_shard, restore_shard
 
 
+class PinnedReportUtilityInputs(unittest.TestCase):
+    def test_pinned_utility_parser_uses_same_target_and_scope_arguments(self):
+        from lean_generation_facets import utility_inputs
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            dll = root / 'test producer.dll'
+            dll.touch()
+            scope = {}
+            answers = [b'[{"modulePath":"A.lean","inputModules":["B"]}]',
+                       b'[{"modulePath":"A.lean","claimModule":"B"}]']
+            with patch.dict(os.environ, STRATALINT_LEAN_PRODUCER_DLL=str(dll)), \
+                    patch.object(subprocess, 'run', side_effect=AssertionError('unexpected build')), \
+                    patch.object(subprocess, 'check_output', side_effect=answers) as invoke:
+                rows = utility_inputs(root, ['B', 'A'], scope_inputs=scope)
+            self.assertEqual(scope, {'A.lean': ['B']})
+            self.assertEqual(rows['A.lean']['claimModule'], 'B')
+            self.assertEqual([call.args[0] for call in invoke.call_args_list], [
+                ['dotnet', str(dll), 'lean-utility-input', '--scope', '--targets', 'A B'],
+                ['dotnet', str(dll), 'lean-utility-input', '--targets', 'A B'],
+            ])
+            for bad in ('relative.dll', str(root / 'missing.dll')):
+                with patch.dict(os.environ, STRATALINT_LEAN_PRODUCER_DLL=bad), \
+                        self.assertRaisesRegex(ValueError, 'invalid pinned Lean report producer DLL'):
+                    utility_inputs(root)
+
+
 class MemoryRemote:
     from lean_module_remote import Remote
     compiler_evidence = Remote.compiler_evidence

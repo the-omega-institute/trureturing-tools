@@ -49,11 +49,15 @@ def facet_paths(name):
 
 
 def utility_inputs(root, requested=None, *, scope_inputs=None):
-    project = 'tools/StrataLint.Lean/StrataLint.Lean.csproj'
-    # Run the snapshot's own utility parser to bind claims outside Lean imports.
-    subprocess.run(['dotnet', 'build', project, '-c', 'Release', '--nologo',
-                    '--verbosity', 'quiet'], cwd=root, check=True, stdout=subprocess.DEVNULL)
-    dll = 'tools/StrataLint.Lean/bin/Release/net10.0/StrataLint.Lean.dll'
+    dll = os.environ.get('STRATALINT_LEAN_PRODUCER_DLL')
+    if dll:
+        if not Path(dll).is_absolute() or not Path(dll).is_file():
+            raise ValueError('invalid pinned Lean report producer DLL')
+    else:
+        project = 'tools/StrataLint.Lean/StrataLint.Lean.csproj'
+        subprocess.run(['dotnet', 'build', project, '-c', 'Release', '--nologo',
+                        '--verbosity', 'quiet'], cwd=root, check=True, stdout=subprocess.DEVNULL)
+        dll = 'tools/StrataLint.Lean/bin/Release/net10.0/StrataLint.Lean.dll'
     command = ['dotnet', dll, 'lean-utility-input']
     args = [] if requested is None else ['--targets', ' '.join(sorted(requested))]
     if scope_inputs is not None:
