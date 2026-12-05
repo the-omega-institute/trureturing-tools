@@ -47,9 +47,15 @@ internal sealed partial class TransactionFixture : IDisposable
         freezeProbePath = Path.Combine(Root, "freeze-probes");
         Directory.CreateDirectory(binPath);
         CopyScript();
-        File.Copy(
-            Path.Combine(TestRepositoryLayout.FindRoot(), "Makefile"),
-            Path.Combine(Root, "Makefile"));
+        var consumer = TestRepositoryLayout.FindRoot();
+        File.Copy(Path.Combine(consumer, "Makefile"), Path.Combine(Root, "Makefile"));
+        var profile = Path.Combine("Meta", "lean-deposit", "mise.toml");
+        if (File.Exists(Path.Combine(consumer, profile)))
+        {
+            var destination = Path.Combine(Root, profile);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.Copy(Path.Combine(consumer, profile), destination);
+        }
         WriteFile(
             ".gitignore",
             ".lake/\n.report-source\nbin/\ncalls\nfreeze-probes\nfail-ledger-once\n.ledger-frozen-status\n");
@@ -438,7 +444,7 @@ internal sealed partial class TransactionFixture
                 $"PLAYBOOK_USE_CANONICAL_FROZEN_QUERY={(realCliPath is not null ? "1" : "0")}",
                 $"PLAYBOOK_REAL_CLI={(realCliPath is null ? "" : RealCliPath(realCliPath))}",
                 .. (throughMake
-                    ? new[] { "/usr/bin/make", "-o", "install-tools", command, $"BASE={baseRevision ?? "HEAD"}", $"GID={gid}" }
+                    ? new[] { $"MISE_TRUSTED_CONFIG_PATHS={Root}", "/usr/bin/make", "-o", "install-tools", command, $"BASE={baseRevision ?? "HEAD"}", $"GID={gid}" }
                         .Concat(atomId is null ? [] : new[] { $"ATOM_ID={atomId}" })
                     : new[] { "/bin/bash", Path.Combine(Root, ScriptPath), command }
                         .Concat(command == "cover"
