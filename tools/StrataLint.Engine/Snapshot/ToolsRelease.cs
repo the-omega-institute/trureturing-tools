@@ -16,8 +16,8 @@ internal sealed class ToolsRelease
     internal IReadOnlyDictionary<string, Member> Files { get; }
     private ToolsRelease(Dictionary<string, Member> files) => Files = files;
 
-    // One invocation may compare a base and a candidate repeatedly. Keep only the
-    // most recent pair, addressed by the SHA-256 of their complete compressed bytes.
+    // One invocation may compare a base and a candidate repeatedly. Cache the most
+    // recent pair of parsed releases, keyed by the SHA-256 of their compressed bytes.
     private static readonly object CacheLock = new();
     private static readonly Dictionary<string, ToolsRelease> Cache = new(StringComparer.Ordinal);
 
@@ -41,13 +41,15 @@ internal sealed class ToolsRelease
     private static ToolsRelease Read(string root, ReadOnlyMemory<byte> pin)
     {
         var digest = ReadDigest(pin);
+        var path = Path.Combine(root, "build", "tools-releases", digest + ".tar.gz");
+        // Authenticate the archive in this checkout on every read, including cache hits.
+        using var archive = File.OpenRead(path);
+        if (Convert.ToHexStringLower(SHA256.HashData(archive)) != digest)
+            throw new InvalidDataException($"tools release digest mismatch: {path}");
+
         lock (CacheLock)
         {
             if (Cache.TryGetValue(digest, out var cached)) return cached;
-            var path = Path.Combine(root, "build", "tools-releases", digest + ".tar.gz");
-            using var archive = File.OpenRead(path);
-            if (Convert.ToHexStringLower(SHA256.HashData(archive)) != digest)
-                throw new InvalidDataException($"tools release digest mismatch: {path}");
             archive.Position = 0;
             using var gzip = new GZipStream(archive, CompressionMode.Decompress);
             using var tar = new TarReader(gzip);

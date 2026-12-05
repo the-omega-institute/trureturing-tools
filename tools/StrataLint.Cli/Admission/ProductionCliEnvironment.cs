@@ -6,7 +6,13 @@ using StrataLint.Scribe;
 namespace StrataLint.Cli;
 
 internal sealed record PreparedRepository(string Revision, RawChangeSet Changes,
-    ImmutableArray<string> RetiredTools = default);
+    ImmutableArray<string> RetiredTools = default, ProtectedDeltaBaseline? DeltaBaseline = null)
+{
+    internal RawChangeSet? GitChangesBeforeReleaseExpansion { get; init; }
+}
+
+internal sealed record ProtectedDeltaBaseline(RawRepositorySnapshot Snapshot,
+    IReadOnlyDictionary<string, string> Projects);
 
 internal sealed record FrozenRevisionIdentity(string Revision, string CommitOid, string TreeOid);
 
@@ -21,6 +27,8 @@ internal interface IRepositoryGateway
     AdmissionTopologyOutcome InspectAdmissionTopology();
 
     PreparedRepository Prepare(string? protectedBase);
+
+    PreparedRepository PrepareDelta(string revision, RawRepositorySnapshot current) => Prepare(revision);
 
     PreparedRepository PrepareSourceOrScope(string revision, RawRepositorySnapshot current) => Prepare(revision);
 

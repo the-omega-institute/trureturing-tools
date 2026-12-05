@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using StrataLint.Engine;
 using StrataLint.Runtime;
 
@@ -40,6 +42,102 @@ internal sealed partial class GitRepositoryGateway
         var entries = snapshot.Entries.Concat(prepared.RetiredTools.Select(path =>
             new RawRepositoryEntry(path, [], ContentWasRead: false)));
         return RawRepositorySnapshot.Create(entries.OrderBy(entry => entry.Path, StringComparer.Ordinal), snapshot.PathInventory);
+    }
+
+    private sealed record RetiredDeltaInputs(
+        [property: JsonPropertyName("paths")] string[] Paths,
+        [property: JsonPropertyName("projects")] Dictionary<string, string> Projects,
+        [property: JsonPropertyName("sources")] Dictionary<string, string> Sources);
+
+    private (ImmutableArray<string> Paths, ProtectedDeltaBaseline? Baseline) ReadRetiredDelta(
+        string revision, RawRepositorySnapshot current, int changeCount, RawChangeKind pinKind)
+    {
+        if (!File.Exists(admissionExecutable)) return default;
+        var previous = ReadSelectedRevision(revision, ["tools", ToolsRelease.PinPath], includeInventory: false,
+            expandRelease: false);
+        if (previous.Entries.SingleOrDefault(entry => entry.Path == ToolsRelease.PinPath) is not { } pin
+            || previous.Entries.Any(entry => ToolsRelease.IsTool(entry.Path))) return default;
+
+        var digest = ToolsRelease.ReadDigest(pin.Bytes.AsMemory());
+        var archive = $"build/tools-releases/{digest}.tar.gz";
+        if (!IsDeltaPathAbsent(archive)) return default;
+        var request = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            digest,
+            change_count = changeCount,
+            pin_deleted = pinKind == RawChangeKind.Deleted,
+            candidate_has_release_paths = HasActiveReleasePaths(current) || HasReleaseObstruction(),
+        });
+        var result = processRunner.Run(admissionExecutable, ["protected-delta-inputs"], root,
+            BoundedProcessRunner.HangDetectionBudget, 4 * 1024 * 1024, request);
+        if (result.ExitCode != 0 || result.StandardError.Length != 0)
+            throw new InvalidDataException("protected delta inputs: " + StrictUtf8.GetString(result.StandardError).TrimEnd());
+        var inputs = JsonSerializer.Deserialize<RetiredDeltaInputs>(result.StandardOutput);
+        if (inputs is null) return default;
+
+        var snapshot = ReadRevisionProjection(revision, AdmissionRepositoryInputs.NeedsBody, null, expandRelease: false);
+        var entries = snapshot.Entries.Concat(inputs.Paths.Select(path => inputs.Sources.TryGetValue(path, out var source)
+            ? RawRepositoryEntry.FromText(path, source)
+            : new RawRepositoryEntry(path, [], ContentWasRead: false)));
+        // Released members have no Git index identity. Keep the original Git inventory,
+        // including both FILEMAP policy and tracked topology endpoints.
+        var projected = RawRepositorySnapshot.Create(entries.OrderBy(entry => entry.Path, StringComparer.Ordinal),
+            snapshot.PathInventory);
+        if (SnapshotDecoder.Decode(projected) is SnapshotDecodeOutcome.Decoded decoded
+            && !RegImplementationBoundary.CanReadHistoricalClosure(decoded.Snapshot))
+            return default;
+        if (!IsDeltaPathAbsent(archive) || HasReleaseObstruction()) return default;
+        // Recheck the live index and unignored paths after selection. The original
+        // snapshot remains the input for the rest of admission.
+        var live = GitRepositorySnapshotReader.ReadCurrent(root, readContents: static _ => false,
+            pathspecs: ["tools", ToolsRelease.PinPath]);
+        return HasActiveReleasePaths(live) ? default : ([.. inputs.Paths], new(projected, inputs.Projects));
+    }
+
+    private static bool HasActiveReleasePaths(RawRepositorySnapshot snapshot)
+    {
+        static bool IsReleasePath(string path) => path is ToolsRelease.PinPath or "tools" || ToolsRelease.IsTool(path);
+        return snapshot.PathInventory.IsDefault || snapshot.PathInventory.Any(entry => IsReleasePath(entry.Path))
+            || snapshot.Entries.Any(entry => IsReleasePath(entry.Path));
+    }
+
+    private bool HasReleaseObstruction()
+    {
+        if (!IsDeltaPathAbsent(ToolsRelease.PinPath)) return true;
+        var tools = Path.Combine(root, "tools");
+        if (IsAbsent(tools)) return false;
+        // The independently installed report runtime stages ignored files here.
+        // The legacy installer leaves its own stamp. Obstructions and links
+        // still disqualify the archive-free comparison, even under an ignore rule.
+        if (!IsAbsent(Path.Combine(tools, ".release-sha256"))) return true;
+        try
+        {
+            var pending = new Stack<string>();
+            pending.Push(tools);
+            while (pending.TryPop(out var directory))
+            {
+                if ((File.GetAttributes(directory) & (FileAttributes.Directory | FileAttributes.ReparsePoint))
+                    != FileAttributes.Directory)
+                    return true;
+                foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+                {
+                    if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0) return true;
+                    if (entry is DirectoryInfo) pending.Push(entry.FullName);
+                }
+            }
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    private bool IsDeltaPathAbsent(string path)
+    {
+        if (!IsAbsent(Path.Combine(root, path))) return false;
+        FileMapSymlinkPolicy.RequirePlainAncestors(root, path, new HashSet<string>(StringComparer.Ordinal));
+        return true;
     }
 
     private static bool IsAbsent(string path)

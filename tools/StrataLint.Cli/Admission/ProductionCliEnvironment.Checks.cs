@@ -23,9 +23,9 @@ internal sealed partial class ProductionCliEnvironment
                 throw CheckUsage();
 
             var raw = timing.Measure("repository-read", () => AdmissionRepositoryInputs.ReadCurrent(repository));
-            var prepared = delta ? timing.Measure("repository-prepare", () => repository.Prepare(options.ProtectedBase)) : null;
+            var prepared = delta ? timing.Measure("repository-prepare", () => repository.PrepareDelta(options.ProtectedBase!, raw)) : null;
             var baselineRaw = prepared is null ? null : timing.Measure("repository-read-base",
-                () => AdmissionRepositoryInputs.ReadBaseline(repository, prepared.Revision));
+                () => prepared.DeltaBaseline?.Snapshot ?? AdmissionRepositoryInputs.ReadBaseline(repository, prepared.Revision));
             var observedPlane = ImmutableArray<Diagnostic>.Empty;
             var planeFailure = prepared is null ? null
                 : timing.Measure("admission-plane", () => EvaluateAdmissionPlane(raw, baselineRaw!, prepared.Changes, out observedPlane));
@@ -44,7 +44,8 @@ internal sealed partial class ProductionCliEnvironment
                 repositoryRoot, current, changes, string.IsNullOrEmpty(projection) ? null
                     : () => InstalledScribeProjection.Read(projection, repositoryRoot, current, changes)));
             var report = timing.Measure("lean-report-load", () =>
-                ScopedAdmissionReports.Read(repositoryRoot, current, plan.Targets, options.ScopedReports, changes));
+                ScopedAdmissionReports.Read(repositoryRoot, current, plan.Targets, options.ScopedReports,
+                    scopeBase?.GitChangesBeforeReleaseExpansion ?? changes));
             var policy = timing.Measure("policy-load", () => RepositoryPolicyLoader.Load(current) switch
             {
                 PolicyLoadOutcome.Accepted accepted => accepted.Policy,
@@ -60,7 +61,8 @@ internal sealed partial class ProductionCliEnvironment
             if (prepared is not null)
             {
                 var baseline = timing.Measure("snapshot-load-base", () => Decode(baselineRaw!));
-                var topology = timing.Measure("test-topology", () => RepositoryRules.EvaluateSnapshots(baseline, current), static outcome => !outcome.IsAccepted);
+                var topology = timing.Measure("test-topology", () => RepositoryRules.EvaluateSnapshots(
+                    baseline, current, prepared.DeltaBaseline?.Projects), static outcome => !outcome.IsAccepted);
                 if (!topology.IsAccepted)
                     return new(1, RenderPlaneObservations(planeObservations) + "TEST_PROJECT_TOPOLOGY " + topology.Message + "\n", "");
                 var meta = BootstrapGate.Evaluate(prepared.Changes) switch
