@@ -22,7 +22,7 @@ def package(output):
         name = Path(staging.name)
     try:
         with name.open("wb") as stream, gzip.GzipFile(
-            fileobj=stream, mode="wb", filename="", mtime=0,
+            fileobj=stream, mode="wb", filename="", mtime=0, compresslevel=9,
         ) as compressed, tarfile.open(fileobj=compressed, mode="w") as archive:
             for raw_path in sorted([b"LICENSE", *files]):
                 relative = os.fsdecode(raw_path)
