@@ -51,17 +51,9 @@ internal static class RegisteredCheckMaterials
             throw new InvalidDataException($"missing check material registration: {path}: {id}");
         try
         {
-            var manifest = JsonSerializer.Deserialize<Manifest>(file.Text, Options);
-            if (manifest is null || manifest.Schema != "ci-check-input-registration-v2"
-                || manifest.Checks is null || manifest.Checks.Any(check => check is null || string.IsNullOrWhiteSpace(check.Id))
-                || manifest.Checks.Select(check => check.Id).Distinct(StringComparer.Ordinal).Count() != manifest.Checks.Length)
-                throw new InvalidDataException($"invalid check material registration: {path}: {id}");
-            var check = manifest.Checks.SingleOrDefault(check => check.Id == id)
-                ?? throw new InvalidDataException($"missing check material registration: {path}: {id}");
-            EngineeringProjectRegistry.ValidateMaterials(check.Materials, check.MaterialExcludes, id);
+            var check = ReadDeclaration(file, id);
             Dictionary<string, string>? publishedHashes = null;
-            if (path == ManifestPath && id is ("SL-003" or "SL-015")
-                && !snapshot.TryGetFile(ToolsRelease.PinPath, out _) && !IsIndexed(snapshot, ToolsRelease.PinPath))
+            if (path == ManifestPath && id is ("SL-003" or "SL-015") && !HasToolsReleasePin(snapshot))
                 publishedHashes = ReadPublishedMaterialHashes(file.Text);
             var published = ReadPublishedMembers(snapshot, check, publishedHashes, applicationDirectory);
             var materials = EngineeringProjectRegistry.ExpandInputs(
@@ -74,6 +66,42 @@ internal static class RegisteredCheckMaterials
         {
             throw new InvalidDataException($"invalid check material registration: {path}: {id}: {exception.Message}", exception);
         }
+    }
+
+    internal static RepositoryFile? TryReadPublishedTower(RepositorySnapshot snapshot, string applicationDirectory)
+    {
+        const string tower = RepositoryRules.TowerManifestPath;
+        if (snapshot.TryGetFile(tower, out _) || IsIndexed(snapshot, tower) || HasToolsReleasePin(snapshot)
+            || !snapshot.TryGetFile(ManifestPath, out var registration))
+            return null;
+
+        try
+        {
+            var check = ReadDeclaration(registration, "SL-015");
+            if (!check.Materials.Contains(tower, StringComparer.Ordinal)
+                || ReadPublishedMaterialHashes(registration.Text) is not { } hashes
+                || !hashes.TryGetValue(tower, out var hash))
+                return null;
+            return ReadPublishedCheckMember(applicationDirectory, tower, hash);
+        }
+        catch (Exception exception) when (exception is JsonException or FormatException or InvalidDataException)
+        {
+            // SL-015 reports registration and authentication failures for its required literal.
+            return null;
+        }
+    }
+
+    private static MaterialDeclaration ReadDeclaration(RepositoryFile file, string id)
+    {
+        var manifest = JsonSerializer.Deserialize<Manifest>(file.Text, Options);
+        if (manifest is null || manifest.Schema != "ci-check-input-registration-v2"
+            || manifest.Checks is null || manifest.Checks.Any(check => check is null || string.IsNullOrWhiteSpace(check.Id))
+            || manifest.Checks.Select(check => check.Id).Distinct(StringComparer.Ordinal).Count() != manifest.Checks.Length)
+            throw new InvalidDataException($"invalid check material registration: {file.Path.Value}: {id}");
+        var check = manifest.Checks.SingleOrDefault(check => check.Id == id)
+            ?? throw new InvalidDataException($"missing check material registration: {file.Path.Value}: {id}");
+        EngineeringProjectRegistry.ValidateMaterials(check.Materials, check.MaterialExcludes, id);
+        return check;
     }
 
     private static Dictionary<string, RepositoryFile> ReadPublishedMembers(RepositorySnapshot snapshot,
@@ -97,8 +125,7 @@ internal static class RegisteredCheckMaterials
             else if (publishedHashes is not null && publishedHashes.TryGetValue(material, out var hash)
                 && !IsIndexed(snapshot, material))
             {
-                published.Add(material, ReadPublishedMember(applicationDirectory, material,
-                    $"{PublishedMaterialsDirectory}/{material}", hash, "published material"));
+                published.Add(material, ReadPublishedCheckMember(applicationDirectory, material, hash));
             }
             else
             {
@@ -107,6 +134,12 @@ internal static class RegisteredCheckMaterials
         }
         return published;
     }
+
+    private static RepositoryFile ReadPublishedCheckMember(string applicationDirectory, string material, string hash) =>
+        ReadPublishedMember(applicationDirectory, material, $"{PublishedMaterialsDirectory}/{material}", hash, "published material");
+
+    private static bool HasToolsReleasePin(RepositorySnapshot snapshot) =>
+        snapshot.TryGetFile(ToolsRelease.PinPath, out _) || IsIndexed(snapshot, ToolsRelease.PinPath);
 
     private static bool IsIndexed(RepositorySnapshot snapshot, string path) =>
         !snapshot.PathInventory.IsDefaultOrEmpty
