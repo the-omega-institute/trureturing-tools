@@ -19,7 +19,7 @@ public sealed class PublishedCheckMaterialsTests
     ];
 
     [Fact]
-    public void FiveLocksSatisfyCapacityAndOnlyFormulaRequiresTower()
+    public void FiveLocksSatisfyCapacityAndFormulaAuthenticatesTheRequiredTower()
     {
         using var package = new Package();
         string[] inputs = [.. Locks, Tower];
@@ -49,6 +49,46 @@ public sealed class PublishedCheckMaterialsTests
             Assert.Equal(Encoding.UTF8.GetString(originals[file.Path.Value]), file.Text);
             Assert.False(six.TryGetFile(file.Path.Value, out _));
         }
+    }
+
+    [Theory]
+    [InlineData("missing_required: []\n", "invalid TOWER schema: tower root keys are not canonical")]
+    [InlineData("missing_required: []", "structured artifact must end with exactly one LF")]
+    public void LedgerChecksAuthenticatedTowerWithTheSameDiagnosticsAsTrackedTower(string text, string diagnostic)
+    {
+        using var package = new Package();
+        var binding = Bind(Tower, package.Write(Tower, Encoding.UTF8.GetBytes(text)));
+        var published = Snapshot(binding, [], [Tower]);
+        var tracked = Snapshot(binding, [], [Tower], (Tower, text));
+
+        Assert.Equal(new RuleFinding(Tower, diagnostic), Assert.Single(CheckLedger(published, package.Root)));
+        Assert.Equal(CheckLedger(tracked, package.Root).AsEnumerable(), CheckLedger(published, package.Root).AsEnumerable());
+
+        File.Delete(Path.Combine(package.Root, "CheckMaterials", Tower));
+        Assert.DoesNotContain(CheckLedger(published, package.Root), finding => finding.Path == Tower);
+        Assert.Equal(new RuleFinding(Tower, diagnostic), Assert.Single(CheckLedger(tracked, package.Root)));
+        Assert.Contains("missing, empty or non-regular published member", Failure(published, "SL-015", package.Root));
+    }
+
+    [Fact]
+    public void LedgerKeepsPublishedTowerOutsideTrackedAndHistoricalScopes()
+    {
+        using var package = new Package();
+        var valid = System.IO.File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(), Tower));
+        var binding = Bind(Tower, package.Write(Tower, "missing_required: []\n"u8.ToArray()));
+        var published = Snapshot(binding, [], [Tower]);
+        var indexed = RepositorySnapshot.Create(published.Files,
+            [new RepositoryPathInventoryEntry(Tower, "100644", "absent", null, null)]);
+        Assert.Empty(CheckLedger(indexed, package.Root));
+        Assert.Empty(CheckLedger(Snapshot(binding, [], []), package.Root));
+        Assert.Empty(CheckLedger(Snapshot(binding, [], [Tower], (Tower, valid)), package.Root));
+        Assert.Empty(CheckLedger(Snapshot(binding, [], [Tower], (ToolsRelease.PinPath, "{}"), (Tower, valid)), package.Root));
+
+        package.Write(Tower, Encoding.UTF8.GetBytes(valid));
+        Assert.Empty(CheckLedger(published, package.Root));
+        Assert.Contains("published member SHA-256 mismatch", Failure(published, "SL-015", package.Root));
+        Assert.Empty(CheckLedger(Snapshot(Bind(Tower, package.Write(Tower, Encoding.UTF8.GetBytes(valid))), [], [Tower]),
+            package.Root));
     }
 
     [Theory]
@@ -221,6 +261,16 @@ public sealed class PublishedCheckMaterialsTests
         var selection = CurrentRuleSelection.Create(
             RuleCatalog.Default.CurrentPredicateIds.Select(id => id.Value).ToArray(), ["SL-015"]);
         return RepositoryRules.ValidateRegisteredFormulas(CurrentRuleContext.CreateWithoutLean(snapshot, policy, null, selection), root);
+    }
+
+    private static ImmutableArray<RuleFinding> CheckLedger(RepositorySnapshot snapshot, string root)
+    {
+        var manifest = new FileMapManifest(new("test", "test", 0, "test"), [],
+            ImmutableDictionary<ArtifactKindId, ArtifactPolicy>.Empty);
+        var policy = ValidatedPolicy.Create(manifest, [new("Carrier", "S0", "Test domain")]);
+        var selection = CurrentRuleSelection.Create(
+            RuleCatalog.Default.CurrentPredicateIds.Select(id => id.Value).ToArray(), ["SL-019"]);
+        return RepositoryRules.ValidateLedger(CurrentRuleContext.CreateWithoutLean(snapshot, policy, null, selection), root);
     }
 
     private sealed class Package : IDisposable
