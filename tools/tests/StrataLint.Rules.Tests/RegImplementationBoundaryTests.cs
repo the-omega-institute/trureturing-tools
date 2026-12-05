@@ -40,6 +40,32 @@ public sealed class RegImplementationBoundaryTests
     }
 
     [Fact]
+    public void CurrentInterfaceSourcesAreTraversedOnceForTransitiveImplementationImports()
+    {
+        const string path = "tools/lean-inspector-interface/LeanInformationAuditInterface/Helper.lean";
+        var head = Files((Source, "import LeanInformationAuditInterface.Helper\n"));
+        var expanded = new Dictionary<string, string>(head) { [path] = $"import {Judge}\n" };
+        var calls = 0;
+        var context = Context(Files(), head, Reports(), readCurrentRegInterface: () =>
+        {
+            calls++;
+            return Tree(expanded);
+        });
+        var diagnostics = RuleCatalog.Default.EvaluateSingle(RuleId.CreateKnown(1), context).Diagnostics;
+        AssertBlock(diagnostics, path, Judge);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void ResolvedCurrentImportsUseTheSnapshot()
+    {
+        var head = Files((Source, $"import {Judge}\n"));
+        var context = Context(Files(), head, Reports(), readCurrentRegInterface: () =>
+            throw new InvalidOperationException("unexpected external read"));
+        AssertBlock(RuleCatalog.Default.EvaluateSingle(RuleId.CreateKnown(1), context).Diagnostics, Source, Judge);
+    }
+
+    [Fact]
     public void NonDefaultLibraryIsPartOfRegPackage()
     {
         var head = Files(("tools/lean-inspector/Extra/Probe.lean", $"import {Judge}\n"));
@@ -241,7 +267,8 @@ public sealed class RegImplementationBoundaryTests
             Context(baseline, head, report, changedPaths)).Diagnostics;
 
     private static DeltaRuleContext Context(Dictionary<string, string> baseline,
-        Dictionary<string, string> head, LeanAxiomReport report, string[]? changedPaths = null)
+        Dictionary<string, string> head, LeanAxiomReport report, string[]? changedPaths = null,
+        Func<RepositorySnapshot>? readCurrentRegInterface = null)
     {
         var registration = EngineeringRegistrationFixture.Manifest();
         baseline[EngineeringRegistrationFixture.Path] = registration;
@@ -259,7 +286,7 @@ public sealed class RegImplementationBoundaryTests
             _ => throw new InvalidOperationException("invalid synthetic bootstrap"),
         };
         return DeltaRuleContext.Create(Tree(head), Tree(baseline), policy,
-            AcceptedLeanClosure.Create(report), changes, meta);
+            AcceptedLeanClosure.Create(report), changes, meta, readCurrentRegInterface: readCurrentRegInterface);
     }
 
     private static RepositorySnapshot Tree(Dictionary<string, string> files) =>
