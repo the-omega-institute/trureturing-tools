@@ -58,7 +58,7 @@ class ReleaseReportTests(unittest.TestCase):
         for name in sorted(rows):
             encoded = io.BytesIO()
             native.aggregate_module(name, self.artifacts / (name + '.zip'), encoded, io.BytesIO(), {})
-            expected_rows.append(encoded.getvalue())
+            expected_rows.append(encoded.getvalue().removesuffix(b'\n'))
         expected = report.PREFIX + b', '.join(expected_rows) + b'], "schema": "stratalint-raw-lean-report-v4"}\n'
         self.assertEqual(previous.read_bytes(), expected)
         self.assertFalse(Path(str(previous) + '.materials.zip').exists())
@@ -96,6 +96,22 @@ class ReleaseReportTests(unittest.TestCase):
             report.assemble(self.root, self.root / 'incompatible.json')
         (self.root / 'reuse.json').write_text('[]')
         report.assemble(self.root, self.root / 'cold.json')
+
+    def test_issued_inventory_uses_existing_codec_and_refuses_ambiguous_bindings(self):
+        self.write_zip('A.Valid', 'one')
+        inventory = self.root / 'inventory.json'
+        inventory.write_text('{"A.Valid": "A/Valid.lean"}')
+        self.enterContext(patch.dict(os.environ, TRUTH_RELEASE_REPORT_MODULES=str(inventory)))
+        report.assemble(self.root, self.root / 'issued.json')
+        self.selection.modules.assert_not_called()
+
+        for damaged in ('{"A.Valid":"A/Valid.lean","A.Valid":"A/Valid.lean"}',
+                        '{"A.Valid":"A/Other.lean"}', '{"A.Valid":true}'):
+            with self.subTest(damaged=damaged):
+                inventory.write_text(damaged)
+                with self.assertRaises(ValueError):
+                    report.assemble(self.root, self.root / 'damaged.json')
+                self.assertFalse((self.root / 'damaged.json').exists())
 
 
 if __name__ == '__main__':
