@@ -16,12 +16,19 @@ internal static partial class RepositoryRules
             DomainsPolicyPath,
             FileMapPolicyPath);
 
-    private static ImmutableArray<RuleFinding> Ledger(CurrentRuleContext context)
+    private static ImmutableArray<RuleFinding> Ledger(CurrentRuleContext context) =>
+        ValidateLedger(context, AppContext.BaseDirectory);
+
+    internal static ImmutableArray<RuleFinding> ValidateLedger(CurrentRuleContext context, string applicationDirectory)
     {
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
         HashSet<string>? tasks = null;
-        foreach (var (path, file) in context.Current.Files)
+        IEnumerable<RepositoryFile> files = context.Current.Files.Values;
+        if (RegisteredCheckMaterials.TryReadPublishedTower(context.Current, applicationDirectory) is { } tower)
+            files = files.Append(tower);
+        foreach (var file in files)
         {
+            var path = file.Path;
             if (HistoricalTheoryPaths.IsAuxiliaryData(path)) continue;
             var governed = IsGovernedStructured(path, context.Policy);
             if (governed)
