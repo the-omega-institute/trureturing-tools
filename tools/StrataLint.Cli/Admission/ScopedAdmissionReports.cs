@@ -29,7 +29,7 @@ internal static class ScopedAdmissionReports
     }
 
     internal static LeanAxiomReport Read(string repositoryRoot, RepositorySnapshot snapshot,
-        ImmutableArray<string> expectedTargets, string? manifest, RawChangeSet? changes = null)
+        ImmutableArray<string> expectedTargets, string? manifest, RawChangeSet? sourceChanges = null)
     {
         var paths = manifest is null ? [] : ReadManifest(manifest)
             .Select(path => Path.GetFullPath(path, repositoryRoot)).ToArray();
@@ -40,8 +40,8 @@ internal static class ScopedAdmissionReports
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var files = new Dictionary<string, LeanFileReport>(StringComparer.Ordinal);
         var digests = new Dictionary<RepoPath, string>();
-        var reportSnapshot = paths.Length > 0 && changes is not null
-            ? InstalledReportDependencySources.Read(repositoryRoot, snapshot, changes) : snapshot;
+        var reportSnapshot = paths.Length > 0 && sourceChanges is not null
+            ? InstalledReportDependencySources.Read(repositoryRoot, snapshot, sourceChanges) : snapshot;
         var reportWorkspace = snapshot.TryGetFile(ToolsRelease.PinPath, out _) ? null
             : Environment.GetEnvironmentVariable("TRURETURING_ADMISSION_REPORT_WORKSPACE");
         foreach (var path in paths)

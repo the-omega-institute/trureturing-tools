@@ -6,7 +6,10 @@ using StrataLint.Scribe;
 namespace StrataLint.Cli;
 
 internal sealed record PreparedRepository(string Revision, RawChangeSet Changes,
-    ImmutableArray<string> RetiredTools = default, ProtectedDeltaBaseline? DeltaBaseline = null);
+    ImmutableArray<string> RetiredTools = default, ProtectedDeltaBaseline? DeltaBaseline = null)
+{
+    internal RawChangeSet? GitChangesBeforeReleaseExpansion { get; init; }
+}
 
 internal sealed record ProtectedDeltaBaseline(RawRepositorySnapshot Snapshot,
     IReadOnlyDictionary<string, string> Projects);
