@@ -57,6 +57,25 @@ public sealed class RegImplementationBoundaryTests
     }
 
     [Fact]
+    public void ProtectedAndCandidateInterfaceSourcesUseTheirOwnSnapshots()
+    {
+        const string path = "tools/lean-inspector-interface/LeanInformationAuditInterface/Helper.lean";
+        var tree = Files((Source, "import LeanInformationAuditInterface.Helper\n"));
+        var baseline = new Dictionary<string, string>(tree) { [path] = "import " + Judge + "\n" };
+        var current = new Dictionary<string, string>(tree) { [path] = "import " + OtherJudge + "\n" };
+        var protectedReads = 0;
+        var currentReads = 0;
+        var context = Context(tree, tree, Reports(),
+            readCurrentRegInterface: () => { currentReads++; return Tree(current); },
+            readProtectedRegInterface: () => { protectedReads++; return Tree(baseline); });
+        var diagnostics = RuleCatalog.Default.EvaluateSingle(RuleId.CreateKnown(1), context).Diagnostics;
+        AssertBlock(diagnostics, path, OtherJudge);
+        Assert.DoesNotContain(diagnostics, item => item.Message.Contains("forbidden dependency import:" + Judge));
+        Assert.Equal(1, protectedReads);
+        Assert.Equal(1, currentReads);
+    }
+
+    [Fact]
     public void ResolvedCurrentImportsUseTheSnapshot()
     {
         var head = Files((Source, $"import {Judge}\n"));
@@ -268,7 +287,8 @@ public sealed class RegImplementationBoundaryTests
 
     private static DeltaRuleContext Context(Dictionary<string, string> baseline,
         Dictionary<string, string> head, LeanAxiomReport report, string[]? changedPaths = null,
-        Func<RepositorySnapshot>? readCurrentRegInterface = null)
+        Func<RepositorySnapshot>? readCurrentRegInterface = null,
+        Func<RepositorySnapshot>? readProtectedRegInterface = null)
     {
         var registration = EngineeringRegistrationFixture.Manifest();
         baseline[EngineeringRegistrationFixture.Path] = registration;
@@ -286,7 +306,8 @@ public sealed class RegImplementationBoundaryTests
             _ => throw new InvalidOperationException("invalid synthetic bootstrap"),
         };
         return DeltaRuleContext.Create(Tree(head), Tree(baseline), policy,
-            AcceptedLeanClosure.Create(report), changes, meta, readCurrentRegInterface: readCurrentRegInterface);
+            AcceptedLeanClosure.Create(report), changes, meta, readCurrentRegInterface: readCurrentRegInterface,
+            readProtectedRegInterface: readProtectedRegInterface);
     }
 
     private static RepositorySnapshot Tree(Dictionary<string, string> files) =>

@@ -289,6 +289,8 @@ public sealed class DeltaRuleContext
 
     internal RepositorySnapshot Current { get; }
 
+    internal Func<RepositorySnapshot>? ReadProtectedRegInterface { get; private init; }
+
     internal Func<RepositorySnapshot>? ReadCurrentRegInterface { get; private init; }
 
     internal CurrentRuleContext CurrentFacts => CurrentRuleContext.Create(Current, Policy, Lean, VerifiedScribeEmissions);
@@ -346,7 +348,8 @@ public sealed class DeltaRuleContext
         VerifiedScribeEmissions? verifiedScribeEmissions = null,
         CandidateCommonResults? commonResults = null,
         RawChangeSet? ruleInputChanges = null,
-        Func<RepositorySnapshot>? readCurrentRegInterface = null) =>
+        Func<RepositorySnapshot>? readCurrentRegInterface = null,
+        Func<RepositorySnapshot>? readProtectedRegInterface = null) =>
         new(
             current,
             baseline,
@@ -356,7 +359,7 @@ public sealed class DeltaRuleContext
             metaEvaluation,
             verifiedScribeEmissions,
             commonResults,
-            ruleInputChanges) { ReadCurrentRegInterface = readCurrentRegInterface };
+            ruleInputChanges) { ReadCurrentRegInterface = readCurrentRegInterface, ReadProtectedRegInterface = readProtectedRegInterface };
 }
 
 internal sealed class RepositoryRule(

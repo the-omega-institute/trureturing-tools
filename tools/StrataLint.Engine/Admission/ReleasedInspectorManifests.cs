@@ -66,5 +66,5 @@ internal static partial class ReleasedInspectorManifests
 
     [GeneratedRegex(@"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?\z",
         RegexOptions.CultureInvariant)]
-    private static partial Regex ReleaseVersion();
+    internal static partial Regex ReleaseVersion();
 }
