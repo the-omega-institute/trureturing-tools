@@ -26,8 +26,8 @@ internal static class RegImplementationBoundary
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
         try
         {
-            var baseline = Collect(context.Baseline);
-            var candidate = CollectCurrent(context.Current, context.ReadCurrentRegInterface);
+            var baseline = CollectImports(context.Baseline, false, context.ReadProtectedRegInterface);
+            var candidate = CollectImports(context.Current, false, context.ReadCurrentRegInterface);
             foreach (var edge in candidate.Except(baseline).OrderBy(e => e.Path, StringComparer.Ordinal)
                 .ThenBy(e => e.Dependency, StringComparer.Ordinal))
                 findings.Add(new(edge.Path, $"REG-IMPLEMENTATION: forbidden dependency {edge.Dependency}"));
@@ -49,9 +49,6 @@ internal static class RegImplementationBoundary
         }
         return findings.ToImmutable();
     }
-
-    private static HashSet<Edge> CollectCurrent(RepositorySnapshot current, Func<RepositorySnapshot>? readInterface) =>
-        CollectImports(current, false, readInterface);
 
     private static HashSet<Edge> Collect(RepositorySnapshot snapshot, bool requireHistoricalToolBodies = false) =>
         CollectImports(snapshot, requireHistoricalToolBodies, null);

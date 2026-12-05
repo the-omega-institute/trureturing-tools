@@ -74,7 +74,8 @@ internal sealed partial class ProductionCliEnvironment
                 result = timing.Measure("rule-passes", () => AdmissionPipeline.CheckDelta(
                     DeltaRuleContext.Create(current, baseline, policy, lean, prepared.Changes, meta,
                         ruleInputChanges: PullRequestLeanChecks.SemanticChanges(prepared.Changes),
-                        readCurrentRegInterface: () => CurrentRegInterface.Read(repositoryRoot, current)),
+                        readCurrentRegInterface: () => CurrentRegInterface.Read(repositoryRoot, current),
+                        readProtectedRegInterface: () => CurrentRegInterface.ReadProtected(baseline)),
                     MeasureRule), Blocked);
             }
             else
