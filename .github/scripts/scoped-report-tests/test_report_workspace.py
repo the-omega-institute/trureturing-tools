@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path.cwd() / "tools/lean-inspector"))
 import report_workspace
 
 
@@ -18,7 +18,7 @@ class PreparedWorkspaceTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix='report-layout.')
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        toolchain = Path(__file__).resolve().parents[3] / 'lean-toolchain'
+        toolchain = Path.cwd() / 'lean-toolchain'
         shutil.copyfile(toolchain, self.root / 'lean-toolchain')
         self.lean = shutil.which('lean')
         self.lake = os.environ.get('STRATALINT_NATIVE_LAKE_BIN') or shutil.which('lake')
@@ -41,7 +41,7 @@ lean_exe reportInspector where
 lean_exe inputDiscovery where
   root := `Discover
 """)
-        inspector = Path(__file__).resolve().parents[1]
+        inspector = Path(report_workspace.__file__).parent
         shutil.copyfile(inspector / 'ReportWorkspace.lean', self.root / 'ReportWorkspace.lean')
         production = (inspector / 'lakefile.lean').read_text()
         with (self.root / 'lakefile.lean').open('a') as config:
