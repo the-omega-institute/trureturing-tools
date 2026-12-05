@@ -2,6 +2,8 @@
 
 This repository supplies the StrataLint CLI, Lean inspectors, scripts and tests used by trureturing. Each GitHub Release contains a source archive named `trureturing-tools.tar.gz`. The consumer pins its release tag and SHA-256 in `Meta/tools-release.json` and installs the archive under `tools/`.
 
+The [architecture guide](ARCHITECTURE.md) describes the trust boundaries and frozen declaration measurements. The [hard-code ledger](HARDCODE-LEDGER.md) records executable guards and outstanding findings.
+
 ## Build and test
 
 Use Git, Python 3.12 or newer, and the .NET SDK selected by `global.json`.
