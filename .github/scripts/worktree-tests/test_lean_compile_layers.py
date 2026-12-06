@@ -1,15 +1,19 @@
 """Regression tests for transport of compiler outputs between independent runners."""
 
 from io import BytesIO
+import fcntl
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 import lean_compile_layers as layers
+import lean_actions_shards as shards
 from lean_artifact_inventory import Module, required_compiler_paths
 
 
@@ -58,6 +62,29 @@ class CompilePartitions(unittest.TestCase):
             self.assertLessEqual(sum(len(t.encode()) + 1 for t in portion), 48 * 1024)
             output.extend(portion)
         self.assertEqual(output, [f"@leanInspector/+{name}:olean" for name in names])
+
+    def test_direct_recovery_and_shard_commands_refuse_a_busy_install_before_inventory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Meta").mkdir()
+            (root / "Meta/tools-release.json").touch()
+            lock = root / "build/tools-releases/install.lock"
+            lock.parent.mkdir(parents=True)
+            with lock.open("ab") as installer:
+                fcntl.flock(installer, fcntl.LOCK_EX)
+                commands = (
+                    [layers.__file__, "recover", "--stage", "0", "--artifacts", "absent"],
+                    [shards.__file__, "restore-plan", "--target", "Reg.A"],
+                    [shards.__file__, "install", "--target", "Reg.A"],
+                    [shards.__file__, "prepare"],
+                )
+                for command in commands:
+                    with self.subTest(command=command):
+                        result = subprocess.run([sys.executable, "-B", *command], cwd=root, text=True,
+                                                capture_output=True, timeout=10)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("tools installation guard is busy", result.stderr)
+                        self.assertFalse((root / ".lake").exists())
 
 
 class CompileTransport(unittest.TestCase):
