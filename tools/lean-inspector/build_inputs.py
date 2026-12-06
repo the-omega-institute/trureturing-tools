@@ -227,6 +227,13 @@ def main():
     parser.add_argument('--targets', default='')
     parser.add_argument('--regenerate', action='store_true')
     args = parser.parse_args()
+    if args.action == 'prepare' and args.targets:
+        profile = ROOT / 'Meta/report-prepare/mise.toml'
+        if profile.is_file():
+            subprocess.run(['mise', '-C', str(profile.parent), 'exec', 'http:trureturing-report-prepare', '--',
+                            '/usr/bin/env', '-C', str(ROOT), 'trureturing-report-prepare', '--targets', args.targets],
+                           cwd=ROOT, env=dict(os.environ, MISE_ACTIVATE_AGGRESSIVE='1'), check=True)
+            return
     if args.action == 'compile-scope-with-writer':
         compile_scope(args.targets)
         return

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path.cwd() / "tools/lean-inspector"))
 import report_trace
 from projection_cache import prepare_projections
 import report_workspace
@@ -20,7 +20,7 @@ class ReportTracesTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        shutil.copyfile(Path(__file__).resolve().parents[3] / 'lean-toolchain', self.root / 'lean-toolchain')
+        shutil.copyfile(Path.cwd() / 'lean-toolchain', self.root / 'lean-toolchain')
         self.lake = os.environ.get('STRATALINT_NATIVE_LAKE_BIN') or shutil.which('lake')
         (self.root / 'lakefile.lean').write_text("""
 import Lake
