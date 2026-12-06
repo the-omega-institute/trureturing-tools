@@ -38,6 +38,10 @@ REPOSITORY="$(cd "$REPOSITORY" && pwd -P)"
 if [[ "$COMMAND" == "verify-scoped" ]]; then
   [[ "$REPORT" == /* && "$TARGETS" =~ [^[:space:]] ]] \
     || { echo 'lean-report-input: verify-scoped requires an absolute --report and nonempty --targets' >&2; exit 2; }
+  if [[ -f "$REPOSITORY/.config/mise/conf.d/lean-emission-verifier.toml" ]]; then
+    exec mise -C "$REPOSITORY" exec http:trureturing-lean-emission -- trureturing-lean-report verify \
+      --repository "$REPOSITORY" --report "$REPORT" --targets "$TARGETS"
+  fi
   SCRIPT_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
   exec python3 -B "$SCRIPT_DIRECTORY/../../lean-inspector/scoped.py" verify \
     --repository "$REPOSITORY" --report "$REPORT" --targets "$TARGETS"

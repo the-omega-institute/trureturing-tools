@@ -22,6 +22,9 @@ filemap = fixture / "Meta/FILEMAP.toml"
 lines = filemap.read_text().splitlines(keepends=True)
 for retired in (
         "tools/consumer/tests/*.py",
+        "tools/lean-inspector/tests/test_program_inputs.py",
+        "tools/lean-inspector/tests/test_report_trace.py",
+        "tools/lean-inspector/tests/test_report_workspace.py",
         "tools/scripts/agent/integration-mirror-test.sh",
         "tools/scripts/lean-fork-contribute/tests/*.py",
         "tools/scripts/workflow/ci-entry-test.sh",
