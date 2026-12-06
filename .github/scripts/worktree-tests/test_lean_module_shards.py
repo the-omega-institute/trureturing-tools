@@ -2,6 +2,7 @@
 
 import copy
 from dataclasses import replace
+import gzip
 import hashlib
 import io
 import json
@@ -10,15 +11,18 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
 
+sys.path.append(str(Path("tools/scripts/worktree").resolve()))
+
 from lean_artifact_inventory import Module, PROJECT_BUILD, compiler_path, plugin_outputs
 from lean_module_shards import (ARTIFACT_HASH_READER, DEFAULT_CAPACITY, archive_imports, artifact_hash_reader, mismatched_imports,
                                 inspector_publication, lookup_shard, pack_shard,
-                                plan_shards, report_paths, restore_shard)
+                                plan_shards, report_fact_path, report_paths, restore_shard)
 
 
 class NamespaceLayout(unittest.TestCase):
@@ -341,6 +345,76 @@ module_facet report (mod : Module) : System.FilePath := withCurrPackage mod.pkg 
         self.assertEqual(restore_shard(self.archive, self.descriptor, [name], self.modules, conflict, root=self.root), set())
         self.assertEqual((conflict / archive).read_bytes(), b'local report')
         self.assertFalse((conflict / 'lib/lean/Demo/A.olean').exists())
+
+    def test_protected_report_unit_installs_only_requested_facts_without_reopening_statements(self):
+        names = ['Demo.A', 'Demo.B']
+        for name in names:
+            self.prepare_report(name)
+            facts = self.build / report_fact_path(name)
+            facts.parent.mkdir(exist_ok=True, parents=True)
+            facts.write_bytes(gzip.compress(json.dumps({'module': name}).encode(), mtime=0))
+        descriptor = pack_shard(self.root, self.modules, names, self.archive, 'd' * 64,
+                                kind='report', report_facts=names)
+        dest = self.root / 'consumer' / PROJECT_BUILD
+        with patch('lean_module_shards.verify_backend_hashes', side_effect=AssertionError('rechecked report')):
+            self.assertEqual(restore_shard(self.archive, descriptor, ['Demo.A'], self.modules, dest,
+                                           root=self.root, kind='report', trusted_report_cache=True), {'Demo.A'})
+            self.assertEqual(json.loads(gzip.decompress((dest / report_fact_path('Demo.A')).read_bytes())),
+                             {'module': 'Demo.A'})
+            self.assertFalse((dest / report_fact_path('Demo.B')).exists())
+            with self.assertRaises(ValueError):
+                restore_shard(self.archive, dict(descriptor, sha256='0' * 64), ['Demo.A'], self.modules, dest,
+                              root=self.root, kind='report', trusted_report_cache=True)
+
+    def test_protected_report_cache_checks_existing_facts_and_local_traces(self):
+        name = 'Demo.A'
+        self.prepare_report(name)
+        facts = report_fact_path(name)
+        (self.build / facts).parent.mkdir(parents=True)
+        (self.build / facts).write_bytes(gzip.compress(b'{}', mtime=0))
+        descriptor = pack_shard(self.root, self.modules, [name], self.archive, 'd' * 64,
+                                kind='report', report_facts=[name])
+        dest = self.root / 'consumer' / PROJECT_BUILD
+
+        def restore(**options):
+            return restore_shard(self.archive, descriptor, [name], self.modules, dest,
+                                 root=self.root, kind='report', trusted_report_cache=True, **options)
+
+        with self.assertRaisesRegex(ValueError, 'exact Report archive'):
+            restore(report_candidates=[name])
+        (dest / facts).parent.mkdir(parents=True)
+        (dest / facts).write_bytes(b'local')
+        self.assertEqual(restore(), set())
+        self.assertEqual((dest / facts).read_bytes(), b'local')
+        self.assertFalse((dest / report_paths(name)[0]).exists())
+        (dest / facts).unlink()
+        (dest / facts).symlink_to(self.build / facts)
+        with self.assertRaisesRegex(ValueError, 'unsafe local'):
+            restore()
+        (dest / facts).unlink()
+
+        trace = report_paths(name)[2]
+        (dest / trace).parent.mkdir(parents=True)
+        document = json.loads((self.build / trace).read_bytes())
+        (dest / trace).write_text(json.dumps(dict(document, inputs='malformed')))
+        self.assertEqual(restore(), set())
+        self.assertFalse((dest / facts).exists())
+        (dest / trace).write_text(json.dumps(document, indent=2))
+        self.assertEqual(restore(), {name})
+        self.assertEqual((dest / facts).read_bytes(), (self.build / facts).read_bytes())
+
+    def test_legacy_report_triplet_restores_without_facts(self):
+        name = 'Demo.A'
+        self.prepare_report(name)
+        descriptor = pack_shard(self.root, self.modules, [name], self.archive, 'd' * 64, kind='report')
+        dest = self.root / 'consumer' / PROJECT_BUILD
+        self.assertEqual(restore_shard(self.archive, descriptor, [name], self.modules, dest, root=self.root,
+                                       kind='report', trusted_report_cache=True), {name})
+        self.assertFalse((dest / report_fact_path(name)).exists())
+        with self.assertRaisesRegex(ValueError, 'Report facts must belong'):
+            pack_shard(self.root, self.modules, [name], self.archive, 'd' * 64, kind='report', report_facts=['Demo.B'])
+        with self.assertRaisesRegex(ValueError, 'missing or unsafe Report facts'):
+            pack_shard(self.root, self.modules, [name], self.archive, 'd' * 64, kind='report', report_facts=[name])
 
     def test_cross_key_reports_are_scoped_authenticated_candidates(self):
         import lean_module_cache as cache

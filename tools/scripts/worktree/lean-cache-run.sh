@@ -1,10 +1,95 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
-# A current Release driver can compile an older checkout with its own installed cache tools.
-if [[ "${1:-}" == --build-release ]]; then ROOT="$(pwd -P)"; fi
 [[ $# -gt 0 ]] || { echo 'lean-cache-run: COMMAND is required' >&2; exit 2; }
+launcher="${BASH_SOURCE[0]}"
+[[ "$launcher" == /* ]] || launcher="$PWD/$launcher"
+# Resolve the host without walking through tools/, which can be between renames.
+case "$launcher" in
+  */tools/scripts/worktree/lean-cache-run.sh) launcher_root="${launcher%/tools/scripts/worktree/lean-cache-run.sh}" ;;
+  *) launcher_root="$(dirname "$launcher")/../../.." ;;
+esac
+launcher_root="$(cd "${launcher_root:-/}" && pwd -P)"
+ROOT="$launcher_root"
+# A current Release driver can compile an older checkout with its own installed cache tools.
+if [[ "$1" == --build-release ]]; then ROOT="$(pwd -P)"; fi
 cd "$ROOT"
+
+# Use the host installer's lock before the common build lock and cache writer.
+# Match RegWorkspaceCommand.RequiresInstallGuard for source-only workspaces.
+if [[ "${FUNCNAME[1]:-}" != lean_cache_run_with_install_guard ]]; then
+  install_roots=()
+  reg_config="${TRURETURING_REG_CONFIG_DIR:-$ROOT/.config/mise/conf.d}"
+  if [[ -f "$ROOT/Meta/tools-release.json" || -f "$reg_config/reg-workspace.toml" ]]; then
+    install_roots+=("$ROOT")
+  fi
+  if [[ "$launcher_root" != "$ROOT" && -f "$launcher_root/Meta/tools-release.json" ]]; then
+    install_roots+=("$launcher_root")
+  fi
+  if [[ ${#install_roots[@]} != 0 ]]; then
+    # Reopen the launcher under the guard. Bash may have opened the previous
+    # release before activation started.
+    exec python3 -I -c '
+from contextlib import ExitStack
+import fcntl
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+count = int(sys.argv[1])
+roots = sys.argv[2:2 + count]
+bash, invoked_as, launcher, *args = sys.argv[2 + count:]
+
+def forward_signal(signum, _):
+    if child is None:
+        pending_signals.append(signum)
+    else:
+        try:
+            os.kill(child.pid, signum)
+        except ProcessLookupError:
+            pass
+
+with ExitStack() as snapshot:
+    try:
+        for root in roots:
+            build = Path(root) / "build"
+            cache = build / "tools-releases"
+            for directory in (build, cache):
+                if directory.is_symlink():
+                    raise OSError(f"unexpected symbolic link at {directory}")
+                directory.mkdir(exist_ok=True)
+            lock = snapshot.enter_context(open(cache / "install.lock", "a",
+                opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW)))
+            # Release drivers and the .NET reader also take shared locks.
+            # Never queue behind an installer which may be waiting for us.
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError as error:
+        print(f"lean-cache-run: tools installation guard is busy or unavailable: {error}", file=sys.stderr)
+        sys.exit(2)
+
+    # The guard lives in this process so a descendant cannot keep an installer
+    # waiting after the reader exits. Keep the original foreground process group.
+    child = None
+    pending_signals = []
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, forward_signal)
+    with subprocess.Popen([bash, "-c", """
+lean_cache_run_with_install_guard() {
+    local launcher=$1
+    shift
+    source "$launcher"
+}
+lean_cache_run_with_install_guard "$@"
+""", invoked_as, launcher, *args]) as child:
+        for signum in pending_signals:
+            forward_signal(signum, None)
+        status = child.wait()
+sys.exit(status if status >= 0 else 128 - status)
+' "${#install_roots[@]}" "${install_roots[@]}" "$BASH" "$0" "$launcher" "$@"
+  fi
+fi
+
 # Full Release and report preparation keep full cache admission for their named targets.
 if [[ "$1" == --build-release ]]; then
   [[ "${FULL_BUILD:-0}" == 1 && $# == 1 ]] || { echo 'lean-cache-run: Release compilation requires FULL_BUILD=1' >&2; exit 2; }

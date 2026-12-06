@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 import lean_actions_shards as legacy
 from lean_artifact_inventory import Artifact, PROJECT_BUILD, Module, required_compiler_paths
 from lean_cache_release_io import archive_sha

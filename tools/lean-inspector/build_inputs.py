@@ -203,7 +203,13 @@ def compile_scope(roots):
         entry = scoped.Entry(ROOT, temporary, temporary, driver='lake')
         entry.provision()
         scope, _ = entry.discover(roots, writer_owned=True)
-        subprocess.run(entry.lake_workspace('--log-level=error', 'build', *TOOLS, *scoped.preparation_targets(scope)),
+        selector = os.environ.get('STRATALINT_LEAN_SCOPE_SELECTOR')
+        if selector:
+            targets = json.loads(subprocess.check_output(
+                [selector, '--preparation-targets'], input=json.dumps(scope).encode()))
+        else:
+            targets = scoped.preparation_targets(scope)
+        subprocess.run(entry.lake_workspace('--log-level=error', 'build', *TOOLS, *targets),
                        cwd=ROOT, env=entry.environment, check=True)
         prepare_server(environment=entry.environment)
 
@@ -221,6 +227,13 @@ def main():
     parser.add_argument('--targets', default='')
     parser.add_argument('--regenerate', action='store_true')
     args = parser.parse_args()
+    if args.action == 'prepare' and args.targets:
+        profile = ROOT / 'Meta/report-prepare/mise.toml'
+        if profile.is_file():
+            subprocess.run(['mise', '-C', str(profile.parent), 'exec', 'http:trureturing-report-prepare', '--',
+                            '/usr/bin/env', '-C', str(ROOT), 'trureturing-report-prepare', '--targets', args.targets],
+                           cwd=ROOT, env=dict(os.environ, MISE_ACTIVATE_AGGRESSIVE='1'), check=True)
+            return
     if args.action == 'compile-scope-with-writer':
         compile_scope(args.targets)
         return

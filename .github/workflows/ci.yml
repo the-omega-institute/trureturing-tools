@@ -63,7 +63,7 @@ jobs:
       - name: Test the release bootstrap and pinning
         if: matrix.shard == '0'
         working-directory: fixture
-        run: python3 -m unittest discover -s tools/consumer/tests
+        run: python3 -m unittest discover -s ../candidate/.github/scripts/consumer-tests
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: fixture/global.json

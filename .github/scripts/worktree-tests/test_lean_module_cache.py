@@ -10,9 +10,12 @@ import json
 import shutil
 import subprocess
 import tarfile
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+
+sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 
 import lean_module_cache as cache
 from lean_module_dag import SeedShardArchives, assigned_units, group_units, worker_modules
@@ -171,6 +174,30 @@ class LakeSeedRestore(unittest.TestCase):
             self.remote.publication_layout.assert_called_once_with(index['version'], COMPILER_PLAN)
             self.remote.download.assert_called_once()
             self.assertEqual(shard.call_args.kwargs['lake_seeds'], {self.name})
+
+    def test_component_checks_exact_requested_root_before_install_and_can_be_reverted(self):
+        index = self.release_before_pin_update()
+        directory = self.root / 'component'
+        guard = Mock(side_effect=ValueError('component rejected'))
+        destination = self.root / 'build'
+        with patch.dict(cache.os.environ, {'TRURETURING_COMPILER_CACHE_COMPONENT': str(directory)}), \
+             patch.object(cache.runpy, 'run_path', return_value={'admit_staged': guard}) as load, \
+             patch.object(cache, 'restore_shard', return_value={self.name}) as install:
+            with self.assertRaisesRegex(ValueError, 'component rejected'):
+                cache.restore_published(self.root, index, [self.name], self.remote, destination, 'compiler')
+            load.assert_called_once_with(str(directory / 'restore.py'))
+            self.assertEqual(len(guard.call_args.args), 7)
+            self.assertEqual(guard.call_args.args[1:3], (self.name, self.modules[self.name].source))
+            install.assert_not_called()
+            guard.side_effect = None
+            self.assertEqual(cache.restore_published(
+                self.root, index, [self.name], self.remote, destination, 'compiler')['restored'], 1)
+            self.assertEqual(guard.call_count, 2)
+            with patch.dict(cache.os.environ, {'TRURETURING_COMPILER_CACHE_COMPONENT': ''}):
+                self.assertEqual(cache.restore_published(
+                    self.root, index, [self.name], self.remote, destination, 'compiler')['restored'], 1)
+            self.assertEqual(guard.call_count, 2)
+            self.assertEqual(install.call_count, 2)
 
     def test_seed_requires_the_published_plan_and_matching_environment(self):
         index = self.release_before_pin_update()
