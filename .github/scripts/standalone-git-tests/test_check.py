@@ -1,11 +1,12 @@
-"""Exercise contribution scope against real Git baseline/worktree changes."""
+"""Exercise contribution scope and Scribe reader selection."""
 import importlib.util
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
-ENTRY = Path(__file__).resolve().parents[1] / "scripts/check.py"
+ENTRY = Path(__file__).resolve().parents[3] / "tools/scripts/lean-fork-contribute/scripts/check.py"
 SPEC = importlib.util.spec_from_file_location("fork_check", ENTRY)
 fork_check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(fork_check)
@@ -73,6 +74,59 @@ class ScopeTests(unittest.TestCase):
         for invalid in ("", "D5", "Reg", "D5.*", "D5.Foo;other", "../D5.Foo"):
             with self.assertRaises(ValueError):
                 fork_check.lean_path(invalid)
+
+
+class ScribeReaderTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="fork scribe ")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.artifacts = self.root / "reader artifacts"
+        self.manifest = self.root / "paths.nul"
+        self.manifest.write_bytes(b"Blueprint/D5/Old.scribe.cs\0")
+        self.dotnet = "dotnet"
+        self.environment = {"SCRIBE_DOTNET": "/test/dotnet"}
+
+    def read_inputs(self):
+        return fork_check.read_scribe_inputs(self.root, self.dotnet, self.environment,
+                                            self.manifest, self.artifacts)
+
+    def test_unpinned_reader_builds_from_source_before_reading(self):
+        dll = self.artifacts / "bin/StrataLint.Scribe/release/StrataLint.Scribe.dll"
+        with mock.patch.object(fork_check, "run") as run:
+            run.side_effect = [
+                subprocess.CompletedProcess([], 0),
+                subprocess.CompletedProcess([], 0, stdout="D5.Old\n"),
+            ]
+            self.assertEqual(self.read_inputs(), ["D5.Old"])
+        self.assertEqual(run.call_args_list, [
+            mock.call([self.dotnet, "build", "tools/StrataLint.Scribe/StrataLint.Scribe.csproj",
+                       "--configuration", "Release", "--nologo", "--verbosity", "quiet",
+                       "--artifacts-path", str(self.artifacts)], self.root, env=self.environment),
+            mock.call([self.dotnet, str(dll), "lean-inputs", "--paths-from", str(self.manifest)],
+                      self.root, env=self.environment, capture=True),
+        ])
+
+    def test_unpinned_reader_stops_on_build_failure(self):
+        error = subprocess.CalledProcessError(1, [self.dotnet, "build"])
+        with mock.patch.object(fork_check, "run", side_effect=error) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.read_inputs()
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0][:2], [self.dotnet, "build"])
+
+    def test_pinned_reader_runs_without_a_local_build(self):
+        component = self.root / "Meta/fork-scribe-inputs"
+        component.mkdir(parents=True)
+        (component / "mise.toml").touch()
+        with mock.patch.object(fork_check, "run",
+                               return_value=subprocess.CompletedProcess([], 0, stdout="D5.Old\n")) as run:
+            self.assertEqual(self.read_inputs(), ["D5.Old"])
+        run.assert_called_once_with(
+            ["mise", "-C", str(component), "exec", "http:trureturing-scribe-lean-inputs",
+             "--", "trureturing-scribe", "lean-inputs", "--paths-from", str(self.manifest)],
+            self.root, env=self.environment, capture=True,
+        )
 
 
 if __name__ == "__main__":
