@@ -49,7 +49,7 @@ internal static partial class RawLeanReportArtifact
     }
 
     internal static LeanAxiomReport Read(ReadOnlySpan<byte> bytes, RepositorySnapshot snapshot)
-        => Read(bytes, snapshot, materialPath: null, validateMaterials: false, scope: null);
+        => Read(bytes.ToArray(), snapshot, materialPath: null, validateMaterials: false, scope: null);
 
     internal static LeanAxiomReport ReadFileForScope(
         string path,
@@ -72,36 +72,44 @@ internal static partial class RawLeanReportArtifact
         LeanReportScope scope)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        return Read(bytes, scope.SourceSnapshot, materialPath: null, validateMaterials: false, scope);
+        return Read(bytes.ToArray(), scope.SourceSnapshot, materialPath: null, validateMaterials: false, scope);
     }
 
-    private static JsonDocument ReadCanonicalDocument(ReadOnlySpan<byte> bytes)
+    private static JsonDocument ParseReport(ReadOnlyMemory<byte> bytes)
     {
-        var text = StrictUtf8.GetString(bytes);
-        ImmutableArray<byte> canonical;
+        // Validate every UTF-8 byte, including strings the report reader may never access.
+        _ = StrictUtf8.GetCharCount(bytes.Span);
         try
         {
-            canonical = StructuredCanonicalWriter.WriteJson(text);
+            return JsonDocument.Parse(bytes);
         }
         catch (JsonException exception)
         {
             throw new FormatException("Raw Lean report is not valid JSON.", exception);
         }
+    }
 
-        if (!canonical.AsSpan().SequenceEqual(bytes))
+    private static void RequireCanonicalBytes(JsonElement root, ReadOnlyMemory<byte> bytes)
+    {
+        var offset = 0;
+        StructuredCanonicalWriter.WriteJson(root, expected =>
         {
-            var mismatch = FirstMismatch(canonical.AsSpan(), bytes);
-            throw new FormatException(
-                "Raw Lean report bytes are not canonical JSON at byte "
-                + $"{mismatch}: expected {ByteAt(canonical.AsSpan(), mismatch)}, "
-                + $"actual {ByteAt(bytes, mismatch)}.");
-        }
+            var actual = bytes.Span[offset..];
+            var matched = expected.CommonPrefixLength(actual);
+            if (matched < expected.Length)
+                throw Mismatch(offset + matched, ByteAt(expected, matched), ByteAt(actual, matched));
+            offset += matched;
+        });
 
-        return JsonDocument.Parse(text);
+        if (offset < bytes.Length)
+            throw Mismatch(offset, "end-of-file", ByteAt(bytes.Span, offset));
+
+        static FormatException Mismatch(int offset, string expected, string actual) =>
+            new($"Raw Lean report bytes are not canonical JSON at byte {offset}: expected {expected}, actual {actual}.");
     }
 
     private static LeanAxiomReport Read(
-        ReadOnlySpan<byte> bytes,
+        ReadOnlyMemory<byte> bytes,
         RepositorySnapshot snapshot,
         string? materialPath,
         bool validateMaterials,
@@ -109,8 +117,9 @@ internal static partial class RawLeanReportArtifact
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         Reading.Value?.Invoke();
-        using var document = ReadCanonicalDocument(bytes);
+        using var document = ParseReport(bytes);
         var root = document.RootElement;
+        RequireCanonicalBytes(root, bytes);
         RequireProperties(root, ["modules", "schema"], scope is null ? "raw Lean report" : "scoped Lean report");
         var expectedSchema = scope is null ? Schema : ScopedSchema;
         var schema = RequiredString(root, "schema");
@@ -751,17 +760,6 @@ internal static partial class RawLeanReportArtifact
         {
             throw new FormatException($"Raw Lean report {context} must be sorted and unique.");
         }
-    }
-
-    private static int FirstMismatch(ReadOnlySpan<byte> expected, ReadOnlySpan<byte> actual)
-    {
-        var shared = Math.Min(expected.Length, actual.Length);
-        for (var index = 0; index < shared; index++)
-        {
-            if (expected[index] != actual[index]) return index;
-        }
-
-        return shared;
     }
 
     private static string ByteAt(ReadOnlySpan<byte> bytes, int index) =>
