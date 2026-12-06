@@ -160,6 +160,9 @@ class ReleaseVerificationCases:
         def call(command="select-base", *args, **changes):
             return self.transport(command, run="124", arguments=("--mode", "production", "--source-ref",
                 "refs/heads/dev", "--source-commit", producer, *args), **(env | changes))
+        # The protected controller may run a source whose interface is still bundled.
+        self.assertFalse((self.root / ".lake/packages/leanInspectorInterface").exists())
+        env["TRURETURING_INTERFACE_INVENTORY"] = str(self.root / "uninstalled-interface-inventory")
         selected = call()
         self.assertEqual(0, selected.returncode, selected.stdout + selected.stderr)
         self.assertIn('"indexed":"true"', selected.stdout)

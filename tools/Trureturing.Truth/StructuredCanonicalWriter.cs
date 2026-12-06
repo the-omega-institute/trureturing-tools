@@ -24,15 +24,20 @@ public static class StructuredCanonicalWriter
     public static ImmutableArray<byte> WriteJson(JsonElement element)
     {
         using var output = new MemoryStream();
-        WriteJsonValue(output, element);
-        output.Write("\n"u8);
+        WriteJson(element, output.Write);
         return ImmutableArray.Create(output.GetBuffer(), 0, checked((int)output.Length));
+    }
+
+    public static void WriteJson(JsonElement element, Action<ReadOnlySpan<byte>> write)
+    {
+        WriteJsonValue(write, element);
+        write("\n"u8);
     }
 
     public static ImmutableArray<byte> WriteJson(IReadOnlyDictionary<string, string?> properties)
     {
         using var output = new MemoryStream();
-        WriteJsonObject(output, properties, WriteJsonString);
+        WriteJsonObject(output.Write, properties, WriteJsonString);
         output.Write("\n"u8);
         return ImmutableArray.Create(output.GetBuffer(), 0, checked((int)output.Length));
     }
@@ -59,47 +64,47 @@ public static class StructuredCanonicalWriter
         return JsonElement.DeepEquals(leftElement, rightElement);
     }
 
-    private static void WriteJsonValue(Stream output, JsonElement element)
+    private static void WriteJsonValue(Action<ReadOnlySpan<byte>> write, JsonElement element)
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
-                WriteJsonObject(output, element.EnumerateObject()
+                WriteJsonObject(write, element.EnumerateObject()
                     .Select(static property => KeyValuePair.Create(property.Name, property.Value)), WriteJsonValue);
                 break;
             case JsonValueKind.Array:
-                output.Write("["u8);
+                write("["u8);
                 var index = 0;
                 foreach (var child in element.EnumerateArray())
                 {
-                    if (index++ > 0) output.Write(", "u8);
-                    WriteJsonValue(output, child);
+                    if (index++ > 0) write(", "u8);
+                    WriteJsonValue(write, child);
                 }
 
-                output.Write("]"u8);
+                write("]"u8);
                 break;
             case JsonValueKind.String:
-                WriteJsonString(output, element.GetString());
+                WriteJsonString(write, element.GetString());
                 break;
             case JsonValueKind.Number:
-                output.Write(StrictUtf8.GetBytes(CanonicalNumber(element)));
+                write(StrictUtf8.GetBytes(CanonicalNumber(element)));
                 break;
             case JsonValueKind.True:
-                output.Write("true"u8);
+                write("true"u8);
                 break;
             case JsonValueKind.False:
-                output.Write("false"u8);
+                write("false"u8);
                 break;
             case JsonValueKind.Null:
-                output.Write("null"u8);
+                write("null"u8);
                 break;
             default:
                 throw new FormatException("JSON contains an unsupported value kind.");
         }
     }
 
-    private static void WriteJsonObject<T>(Stream output,
-        IEnumerable<KeyValuePair<string, T>> properties, Action<Stream, T> writeValue)
+    private static void WriteJsonObject<T>(Action<ReadOnlySpan<byte>> write,
+        IEnumerable<KeyValuePair<string, T>> properties, Action<Action<ReadOnlySpan<byte>>, T> writeValue)
     {
         var entries = properties.OrderBy(static property => property.Key, StringComparer.Ordinal).ToArray();
         if (entries.Select(static property => property.Key).Distinct(StringComparer.Ordinal).Count()
@@ -108,30 +113,30 @@ public static class StructuredCanonicalWriter
             throw new FormatException("JSON object contains duplicate keys.");
         }
 
-        output.Write("{"u8);
+        write("{"u8);
         var index = 0;
         foreach (var property in entries)
         {
-            if (index++ > 0) output.Write(", "u8);
-            WriteJsonString(output, property.Key);
-            output.Write(": "u8);
-            writeValue(output, property.Value);
+            if (index++ > 0) write(", "u8);
+            WriteJsonString(write, property.Key);
+            write(": "u8);
+            writeValue(write, property.Value);
         }
 
-        output.Write("}"u8);
+        write("}"u8);
     }
 
-    private static void WriteJsonString(Stream output, string? value)
+    private static void WriteJsonString(Action<ReadOnlySpan<byte>> write, string? value)
     {
         if (value is null)
         {
-            output.Write("null"u8);
+            write("null"u8);
             return;
         }
 
-        output.Write("\""u8);
-        WriteJsonStringContent(output.Write, value);
-        output.Write("\""u8);
+        write("\""u8);
+        WriteJsonStringContent(write, value);
+        write("\""u8);
     }
 
     /// <summary>Writes escaped UTF-8 JSON string content without the enclosing quotes.</summary>

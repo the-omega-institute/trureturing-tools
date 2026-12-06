@@ -10,9 +10,12 @@ import json
 import shutil
 import subprocess
 import tarfile
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+
+sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 
 import lean_module_cache as cache
 from lean_module_dag import SeedShardArchives, assigned_units, group_units, worker_modules
