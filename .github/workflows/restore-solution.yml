@@ -4,6 +4,7 @@ on:
     branches: [dev]
     paths:
       - package_release.py
+      - prepare_worktree.py
       - .github/scripts/compare-restore-inputs.py
       - .github/workflows/restore-solution.yml
       - 'tools/**/*.csproj'
@@ -40,12 +41,14 @@ jobs:
           global-json-file: global.json
       - run: python3 package_release.py --restore-solution
       - run: python3 .github/scripts/compare-restore-inputs.py build/stratalint-restore-inputs.tar.gz build/restore.json
+      - run: cp prepare_worktree.py build/stratalint-prepare-worktree
       - uses: actions/upload-artifact@v4
         with:
           name: restore-inputs-${{ matrix.runner }}
           path: |
             build/stratalint-restore-inputs.tar.gz
             build/restore.json
+            build/stratalint-prepare-worktree
           if-no-files-found: error
   publish:
     if: github.ref_type == 'tag'
@@ -65,9 +68,13 @@ jobs:
           set -eu
           asset=stratalint-restore-inputs.tar.gz
           cp "evidence/restore-inputs-ubuntu-24.04/$asset" "$asset"
+          adapter=stratalint-prepare-worktree
+          cp "evidence/restore-inputs-ubuntu-24.04/$adapter" "$adapter"
+          chmod +x "$adapter"
           for platform in ubuntu-24.04 ubuntu-24.04-arm macos-26; do
+            cmp "$adapter" "evidence/restore-inputs-$platform/$adapter"
             cmp "$asset" "evidence/restore-inputs-$platform/$asset"
             digest=$(jq -er .sha "evidence/restore-inputs-$platform/restore.json")
             echo "$digest  $asset" | sha256sum -c -
           done
-          gh release create "$TAG" "$asset" --verify-tag --repo "$GITHUB_REPOSITORY" --prerelease --title "$TAG" --notes 'Inputs to dotnet restore --locked-mode for the StrataLint solution.'
+          gh release create "$TAG" "$asset" "$adapter" --verify-tag --repo "$GITHUB_REPOSITORY" --prerelease --title "$TAG" --notes 'Inputs to dotnet restore --locked-mode for the StrataLint solution.'
