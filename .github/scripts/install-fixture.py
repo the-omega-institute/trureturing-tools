@@ -28,6 +28,7 @@ for retired in (
         "tools/lean-inspector/tests/test_report_workspace.py",
         "tools/scripts/agent/integration-mirror-test.sh",
         "tools/scripts/lean-fork-contribute/tests/*.py",
+        "tools/scripts/pr.sh",
         "tools/scripts/workflow/ci-entry-test.sh",
         "tools/scripts/workflow/ci-entry.sh",
         "tools/scripts/workflow/ci_required.py",
@@ -44,6 +45,9 @@ for retired in (
         "tools/scripts/worktree/test_lean_module_shards.py",
         "tools/scripts/worktree/test_lean_release_volumes.py",
         "tools/scripts/worktree/test_restore_observations.py",
+        "tools/tests/StrataLint.PrScript.Tests/**/*.cs",
+        "tools/tests/StrataLint.PrScript.Tests/**/*.csproj",
+        "tools/tests/StrataLint.PrScript.Tests/**/*.json",
 ):
     declarations = [line for line in lines if f'pattern = "{retired}"' in line]
     if len(declarations) > 1:
@@ -60,7 +64,12 @@ for owner, added in (
                      if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
         lines.insert(index, required)
 filemap.write_text("".join(lines))
-subprocess.run(["git", "add", "--", lock, filemap], cwd=fixture, check=True)
+projects = fixture / "Meta/engineering-projects.json"
+registry = json.loads(projects.read_bytes())
+registry["projects"] = [entry for entry in registry["projects"]
+                        if entry["path"] != "tools/tests/StrataLint.PrScript.Tests/StrataLint.PrScript.Tests.csproj"]
+projects.write_text(json.dumps(registry, indent=2, ensure_ascii=False) + "\n")
+subprocess.run(["git", "add", "--", lock, filemap, projects], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
                 "commit", "--allow-empty", "-qm", "Test the candidate release"], cwd=fixture, check=True)
 subprocess.run([sys.executable, "-I", "-B", ".github/scripts/install-tools.py", "--archive",
