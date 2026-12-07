@@ -6,7 +6,8 @@
 # Run from the consumer fixture after installing the candidate archive.
 set -euo pipefail
 
-SUBJECT="$PWD/tools/scripts/workflow/ci-entry.sh"
+SUBJECT="$(dirname "${BASH_SOURCE[0]}")/fixtures/ci-entry.sh"
+WORKFLOW_TOOLS="$PWD/tools/scripts/workflow"
 [[ -f "$SUBJECT" ]] || { echo "missing $SUBJECT" >&2; exit 2; }
 REAL_GIT="$(command -v git)" || { echo "git is required" >&2; exit 2; }
 WORK="$(mktemp -d)"
@@ -21,7 +22,7 @@ new_repo() {
   local repo="$WORK/$1"
   mkdir -p "$repo/tools/scripts/workflow" "$repo/docs"
   cp "$SUBJECT" "$repo/tools/scripts/workflow/ci-entry.sh"
-  cp "$(dirname "$SUBJECT")"/ci_contract.py "$(dirname "$SUBJECT")"/ci_detect.py "$repo/tools/scripts/workflow/"
+  cp "$WORKFLOW_TOOLS/ci_contract.py" "$WORKFLOW_TOOLS/ci_detect.py" "$repo/tools/scripts/workflow/"
   (
     cd "$repo"
     export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
