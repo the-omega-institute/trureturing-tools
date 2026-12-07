@@ -348,7 +348,7 @@ class CompilerDispatchWidth(unittest.TestCase):
 
     def test_only_the_matrix_publication_has_a_256_worker_limit(self):
         import lean_module_remote as transport
-        from test_lean_module_remote import Service
+        from lean_release_test_service import Service
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / 'lean-toolchain').write_text('leanprover/lean4:v4.35.0')
