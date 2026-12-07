@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).with_name("ci_detect.py")
+SCRIPT = Path.cwd() / "tools/scripts/workflow/ci_detect.py"
 
 
 class CiDetectTests(unittest.TestCase):
