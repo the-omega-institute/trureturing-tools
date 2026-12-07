@@ -19,6 +19,7 @@ def executed(command, root):
 def compare(program, root):
     fixtures = root / "tools/tests/StrataLint.ScriptTests/Fixtures"
     suites = {
+        "judge-producer": ("judge_producer_contract", "JudgeProducerContracts"),
         "partition": ("lean_input_contract", "PartitionTests"),
         "pr": ("pr_cache_contract", "PrCacheContracts"),
         "snapshot": ("cache_snapshot_contract", "SnapshotContracts"),
