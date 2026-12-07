@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using StrataLint.Runtime;
 
 namespace StrataLint.Engine;
 
@@ -56,15 +57,57 @@ internal static class RegisteredCheckMaterials
             if (path == ManifestPath && id is ("SL-003" or "SL-015") && !HasToolsReleasePin(snapshot))
                 publishedHashes = ReadPublishedMaterialHashes(file.Text);
             var published = ReadPublishedMembers(snapshot, check, publishedHashes, applicationDirectory);
-            var materials = EngineeringProjectRegistry.ExpandInputs(
-                snapshot.Files.Keys.Select(path => path.Value).Concat(published.Keys),
-                check.Materials, check.MaterialExcludes, id);
+            var paths = snapshot.Files.Keys.Select(path => path.Value).Concat(published.Keys);
+            var selector = Environment.GetEnvironmentVariable("TRURETURING_CHECK_MATERIALS");
+            var materials = string.IsNullOrEmpty(selector)
+                ? EngineeringProjectRegistry.ExpandInputs(paths, check.Materials, check.MaterialExcludes, id)
+                : SelectRegisteredMaterials(selector, paths, check);
             return materials.Select(material => snapshot.TryGetFile(material, out var tracked)
                 ? tracked : published[material]).ToArray();
         }
         catch (Exception exception) when (exception is JsonException or FormatException or InvalidDataException)
         {
             throw new InvalidDataException($"invalid check material registration: {path}: {id}: {exception.Message}", exception);
+        }
+    }
+
+    private static string[] SelectRegisteredMaterials(string selector, IEnumerable<string> paths, MaterialDeclaration check)
+    {
+        if (!Path.IsPathFullyQualified(selector))
+            throw new InvalidOperationException("registered check material selector needs an absolute executable path");
+        var available = paths.ToHashSet(StringComparer.Ordinal);
+        var request = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            paths = available,
+            materials = check.Materials,
+            material_excludes = check.MaterialExcludes
+        });
+        var result = BoundedProcessRunner.Run(selector, ["registered-check-materials", check.Id],
+            AppContext.BaseDirectory, BoundedProcessRunner.HangDetectionBudget, 64 * 1024 * 1024, request);
+        if (result.ExitCode == 1)
+        {
+            var finding = Encoding.UTF8.GetString(result.StandardError);
+            throw new InvalidDataException(finding.EndsWith('\n') ? finding[..^1] : finding);
+        }
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException($"registered check material selector failed ({result.ExitCode}): {Encoding.UTF8.GetString(result.StandardError).TrimEnd()}");
+        try
+        {
+            var selected = JsonSerializer.Deserialize<string[]>(result.StandardOutput);
+            if (selected is null)
+                throw new InvalidOperationException("registered check material selector returned an invalid path array");
+            string? previous = null;
+            foreach (var path in selected)
+            {
+                if (!available.Contains(path) || string.CompareOrdinal(previous, path) >= 0)
+                    throw new InvalidOperationException("registered check material selector returned an invalid path array");
+                previous = path;
+            }
+            return selected;
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidOperationException("registered check material selector returned invalid JSON", exception);
         }
     }
 
