@@ -332,6 +332,50 @@ class VersionedShards(unittest.TestCase):
             with patch.dict(transport.os.environ, GITHUB_EVENT_NAME='push'), self.assertRaises(ValueError):
                 publisher('compiler-worker')
 
+    def test_pinned_compiler_upload_recovers_space_and_publishes_its_observed_shard(self):
+        version = self.remote.version('a' * 40)
+        plan = self.plan('a' * 40)
+        attempts = []
+
+        def stage(command, deadline):
+            program, operation, repo, rid, name, digest, path = command
+            self.assertEqual((program, operation, repo), ('pinned-stage', 'stage-release-asset', transport.host.REPO))
+            self.assertEqual(deadline, self.remote.deadline)
+            self.assertEqual(digest, hashlib.sha256(Path(path).read_bytes()).hexdigest())
+            attempts.append(rid)
+            if len(attempts) == 1:
+                # A different worker consumed the last slot since this lane read the catalog.
+                self.service.releases[version]['assets'].append({'name': 'peer-shard', 'state': 'uploaded'})
+                raise transport.host.GitHubCommandError(1, command, stderr='asset missing')
+            url = f'https://uploads.github.com/repos/{repo}/releases/{rid}/assets?name={name}'
+            return subprocess.CompletedProcess(command, 0, self.service.request(url, method='POST', path=Path(path)).read())
+
+        with patch.dict(transport.os.environ, TRURETURING_COMPILER_SHARD_STAGER='pinned-stage'), \
+             patch.object(transport.host, 'checked_run', side_effect=stage), patch.object(transport, 'CAPACITY', 1):
+            saved = self.save(plan, b'compiler payload')
+            self.assertEqual(self.save(plan, b'compiler payload'), saved)
+            self.assertEqual(attempts, ['1', '2'])
+            self.assertEqual(saved['version'], version + '-part-2')
+            index = {**plan, 'shards': {'Small': saved}}
+            self.remote.publish(index)
+            self.assertEqual(self.remote.latest(), index)
+
+    def test_compiler_component_rejection_does_not_accept_conflicting_catalog_or_write_cache(self):
+        plan = self.plan('a' * 40)
+
+        def reject(command, deadline):
+            name = plan['shards']['Small']['asset']
+            self.service.releases[plan['version']]['assets'].append(
+                {'name': name, 'state': 'uploaded', 'digest': 'sha256:' + '0'*64, 'size': 1})
+            raise transport.host.GitHubCommandError(1, command, stderr='immutable release asset identity differs')
+
+        with patch.dict(transport.os.environ, TRURETURING_COMPILER_SHARD_STAGER='pinned-stage'), \
+             patch.object(transport.host, 'checked_run', side_effect=reject), \
+             self.assertRaisesRegex(transport.host.GitHubCommandError, 'identity differs'):
+            self.save(plan, b'compiler payload')
+        self.assertFalse(self.ci)
+        self.assertFalse(self.service.files)
+
     def test_shard_and_split_checkpoints_follow_selected_compiler_outputs(self):
         original = self.plan('a' * 40)
         old = self.save(original, b'original')
