@@ -42,6 +42,7 @@ for retired in (
         "tools/scripts/worktree/test_lean_generation_plan.py",
         "tools/scripts/worktree/test_lean_generation_seed.py",
         "tools/scripts/worktree/test_lean_module_cache.py",
+        "tools/scripts/worktree/test_lean_module_remote.py",
         "tools/scripts/worktree/test_lean_module_shards.py",
         "tools/scripts/worktree/test_lean_release_volumes.py",
         "tools/scripts/worktree/test_restore_observations.py",

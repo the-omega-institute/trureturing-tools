@@ -53,32 +53,59 @@ public sealed class LedgerAlignWriterTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void OrdinaryAlignmentRetainsAnnotationsOnlyForTheSamePin(bool changesPin)
+    [InlineData(false, true, null)]
+    [InlineData(true, true, null)]
+    [InlineData(true, true, "axioms")]
+    [InlineData(true, true, "libraries")]
+    [InlineData(true, false, null)]
+    public void OrdinaryChangedPinRemeasuresSharedAnnotatedDeclarations(
+        bool changesPin, bool hasSharedIdentity, string? emptyMeasuredField)
     {
         var baseline = Module("A");
-        var current = changesPin ? baseline with { StatementMaterial = "True = True" } : baseline;
+        var current = changesPin ? baseline with
+        {
+            StatementMaterial = "True = True",
+            Axioms = ["Quot.sound"],
+            Declarations = hasSharedIdentity ? baseline.Declarations : ["replacement"],
+            Source = hasSharedIdentity ? baseline.Source : "theorem replacement : True := by trivial\n",
+        } : baseline;
         using var fixture = new AlignFixture(current);
         fixture.Install(BuildCatalog(baseline));
         var path = fixture.StateFile("A");
         var record = JsonNode.Parse(File.ReadAllText(path))!;
         var declaration = record["declarations"]![0]!;
-        declaration["libraries"] = new JsonArray("Init");
-        declaration["axioms"] = new JsonArray("propext");
+        if (emptyMeasuredField is null)
+        {
+            declaration["libraries"] = new JsonArray("Init");
+            declaration["axioms"] = new JsonArray("propext");
+        }
+        else
+        {
+            declaration[emptyMeasuredField] = new JsonArray();
+        }
         var annotated = record.ToJsonString() + "\n";
         File.WriteAllText(path, annotated);
 
         var result = fixture.Align("--selector", PathFor("A"));
 
         Assert.True(result.Success, result.Error);
-        if (changesPin)
+        if (changesPin && hasSharedIdentity)
         {
+            Assert.Equal(new[] { RepoPathFor("A") }, fixture.LastMeasurementPaths);
+            Assert.Contains("changed=1", result.Output, StringComparison.Ordinal);
+            var measured = Assert.Single(fixture.Load("A").Declarations);
+            Assert.Equal(new[] { "Quot.sound" }, measured.Axioms!.Value);
+            Assert.Empty(measured.Libraries!.Value);
+        }
+        else if (changesPin)
+        {
+            Assert.Empty(fixture.LastMeasurementPaths);
             var expected = Assert.Single(StateFiles(BuildCatalog(current)));
             Assert.Equal(expected.RawBytes.AsSpan().ToArray(), File.ReadAllBytes(path));
         }
         else
         {
+            Assert.Empty(fixture.LastMeasurementPaths);
             Assert.Equal(annotated, File.ReadAllText(path));
             Assert.Contains("changed=0", result.Output, StringComparison.Ordinal);
         }
@@ -474,6 +501,7 @@ public sealed class LedgerAlignWriterTests
         private readonly LeanAxiomReport report;
         private readonly string fullReport;
         internal FakeRepositoryGateway Repository { get; }
+        internal RepoPath[] LastMeasurementPaths { get; private set; } = [];
         internal AlignFixture(params ModuleSpec[] modules)
         {
             var files = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -491,8 +519,9 @@ public sealed class LedgerAlignWriterTests
             Repository = new FakeRepositoryGateway(RawChangeSet.Create([]), raw, null);
         }
         internal CommandResult Invoke(string[] arguments) => DagLedgerAlignWriter.Align(temporary.Path, Repository, arguments,
-            static (_, reports, records) =>
+            (_, reports, records) =>
             {
+                LastMeasurementPaths = reports.Keys.ToArray();
                 foreach (var (path, report) in reports)
                 {
                     var axioms = report.Declarations.ToDictionary(static declaration => declaration.NameKey,

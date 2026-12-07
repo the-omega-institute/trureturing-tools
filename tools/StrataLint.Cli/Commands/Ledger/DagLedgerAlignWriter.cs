@@ -60,8 +60,9 @@ internal static class DagLedgerAlignWriter
                     };
                 }
                 planned.Add(path, record);
-                if (current is null || options.RefreshAnnotations
-                    || previousPairs.ContainsKey(path) && existing!.StatementId != record.StatementId)
+                if (existing is null || options.RefreshAnnotations
+                    || existing.StatementId != record.StatementId
+                        && (previousPairs.ContainsKey(path) || HasSharedMeasuredDeclaration(existing, record)))
                     measurementReports.Add(path, report);
             }
             if (!options.Retirements.IsEmpty)
@@ -135,6 +136,14 @@ internal static class DagLedgerAlignWriter
             return new(false, Summary(0, 0, 0, 0, 1), "LEDGER_ALIGN_FAILED " + exception.Message
                 + (exception.InnerException is null ? string.Empty : " Cause: " + exception.InnerException.Message) + "\n");
         }
+    }
+
+    private static bool HasSharedMeasuredDeclaration(FrozenStateRecord existing, FrozenStateRecord candidate)
+    {
+        var measuredIdentities = existing.Declarations
+            .Where(static declaration => declaration.Axioms is not null || declaration.Libraries is not null)
+            .Select(static declaration => declaration.Identity).ToHashSet();
+        return candidate.Declarations.Any(declaration => measuredIdentities.Contains(declaration.Identity));
     }
 
     private static FrozenStateRecord LoadState(RepoPath path, ImmutableArray<byte> bytes) =>
