@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 import lean_release_volumes as volumes
 
 
@@ -82,7 +83,7 @@ class VolumeDownloads(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
             root = Path(temp)
-            scripts = Path(__file__).resolve().parent
+            scripts = Path(volumes.__file__).resolve().parent
             wrapper = root / "tools/scripts/worktree"
             (wrapper / "lean-git").mkdir(parents=True)
             (wrapper / "lean-cache-run.sh").write_text("exit 71 # historical driver lacks --build-release\n")
@@ -339,7 +340,7 @@ class VolumeReleases(unittest.TestCase):
         self.project.mkdir()
         self.pool = self.area / "store"
         run(self.project, "git", "init", "-q")
-        self.write("lean-toolchain", (Path(__file__).resolve().parents[3] / "lean-toolchain").read_text())
+        self.write("lean-toolchain", (Path("lean-toolchain").resolve()).read_text())
         self.write(".gitignore", ".lake/\n")
         self.write("lakefile.toml", 'name="fixture"\n[[lean_lib]]\nname="D5"\nglobs=["D5.+"]\n')
         for name in ("Reg", "tools/lean-inspector-reg", "tools/lean-inspector-interface"):
@@ -679,7 +680,7 @@ class VolumeReleases(unittest.TestCase):
     def github_transport(self, stack, chunk_bytes, *, real_report=False):
         import lean_cache_release as release
 
-        fixture = Path(__file__).resolve().parents[2] / "tests/StrataLint.ScriptTests/Fixtures"
+        fixture = Path("tools/tests/StrataLint.ScriptTests/Fixtures").resolve()
         sys.path.insert(0, str(fixture))
         self.addCleanup(sys.path.remove, str(fixture))
         from lean_seed_transport_fake import FAKE_GH
