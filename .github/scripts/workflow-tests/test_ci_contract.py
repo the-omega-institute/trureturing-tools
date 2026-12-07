@@ -10,10 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).parent))
+ROOT = Path.cwd()
+sys.path.append(str(ROOT / "tools/scripts/workflow"))
 import ci_contract as contract
-
-ROOT = Path(__file__).resolve().parents[3]
 
 
 class ContractTests(unittest.TestCase):
