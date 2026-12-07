@@ -3,10 +3,10 @@
 # synthetic repository, runs it with a fixed event environment, and checks the
 # exit code, the hit value written to GITHUB_OUTPUT and the remote cleanup.
 # Failure cases put a git wrapper first on PATH that fails one cleanup call.
-# Usage: bash tools/scripts/workflow/ci-entry-test.sh
+# Run from the consumer fixture after installing the candidate archive.
 set -euo pipefail
 
-SUBJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-entry.sh"
+SUBJECT="$PWD/tools/scripts/workflow/ci-entry.sh"
 [[ -f "$SUBJECT" ]] || { echo "missing $SUBJECT" >&2; exit 2; }
 REAL_GIT="$(command -v git)" || { echo "git is required" >&2; exit 2; }
 WORK="$(mktemp -d)"

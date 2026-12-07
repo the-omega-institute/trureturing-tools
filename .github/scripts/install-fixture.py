@@ -20,7 +20,8 @@ lock.write_text(json.dumps(pin, indent=2) + "\n")
 # Apply the FILEMAP changes that accompany this archive in the consumer.
 filemap = fixture / "Meta/FILEMAP.toml"
 lines = filemap.read_text().splitlines(keepends=True)
-for retired in ("tools/scripts/workflow/ci_required.py", "tools/scripts/workflow/test_ci_required.py"):
+for retired in ("tools/scripts/workflow/ci_required.py", "tools/scripts/workflow/test_ci_required.py",
+                "tools/scripts/workflow/ci-entry-test.sh"):
     declaration, = (line for line in lines if f'pattern = "{retired}"' in line)
     lines.remove(declaration)
 for owner, added in (
