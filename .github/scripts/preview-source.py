@@ -91,10 +91,19 @@ def completed_dev_ci(event, repo_id):
     return run["head_sha"], artifact
 
 
-def tested_archive(sha, branch, repo_id, pull_number=None):
-    runs = api(f"actions/workflows/ci.yml/runs?head_sha={sha}&status=success&per_page=100")
+def tested_archive(sha, branch, repo_id, pull_number=None, ci_run_id=""):
+    if ci_run_id:
+        if not re.fullmatch(r"[1-9][0-9]*", ci_run_id):
+            sys.exit("Expected a positive decimal CI run ID")
+        run = api(f"actions/runs/{ci_run_id}")
+        if run["workflow_id"] != api("actions/workflows/ci.yml")["id"]:
+            sys.exit("Expected a Test tools workflow run")
+        candidates = [run]
+    else:
+        path = f"actions/workflows/ci.yml/runs?head_sha={sha}&status=success&per_page=100"
+        candidates = api(path)["workflow_runs"]
     contract = ci_contract()
-    for run in runs["workflow_runs"]:
+    for run in candidates:
         if (run["event"] not in {"push", "pull_request", "workflow_dispatch"}
                 or run["head_sha"] != sha or run["head_branch"] != branch
                 or (run["head_repository"] or {}).get("id") != repo_id
@@ -122,7 +131,7 @@ def main():
     else:
         sha, channel, branch, repo_id = source_head(os.environ["SOURCE"])
         pull_number = int(channel.removeprefix("pr.")) if channel.startswith("pr.") else None
-        artifact = tested_archive(sha, branch, repo_id, pull_number)
+        artifact = tested_archive(sha, branch, repo_id, pull_number, os.environ.get("CI_RUN_ID", ""))
         tag = (f"v{series}-dev.g{sha}" if channel == "dev"
                else f"v{series}-{channel}.{os.environ['GITHUB_RUN_NUMBER']}.g{sha[:12]}")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
