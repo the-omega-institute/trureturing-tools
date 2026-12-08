@@ -33,6 +33,12 @@ jobs:
           path: ~/.elan
           key: tools-lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}
       - run: make -C tools dotnet
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        with:
+          version: '2026.11.12'
+          working_directory: .github/admission-projects
+          cache: false
+          env: false
       - name: Run standalone suites
         env:
           CI_DOTNET_PREPARED: '1'
