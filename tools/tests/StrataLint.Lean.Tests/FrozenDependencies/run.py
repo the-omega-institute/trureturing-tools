@@ -17,16 +17,24 @@ INSPECTOR = Path("tools/lean-inspector/build_inputs.py")
 CLI = Path("tools/StrataLint.Cli/bin/Release/net10.0/StrataLint.dll")
 
 
-def run(*args, succeed=True):
+def run(*args, succeed=True, env=None):
     args = [str(arg) for arg in args]
     print("+", *args, flush=True)
-    result = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = subprocess.run(args, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     print(result.stdout, end="", flush=True)
     if succeed:
         result.check_returncode()
     else:
         assert result.returncode != 0
     return result.stdout
+
+
+def ledger_align(*args, succeed=True):
+    measurer = subprocess.check_output(
+        ["mise", "--quiet", "-C", "Meta/frozen-membership", "exec", "http:trureturing-frozen-refresh",
+         "--", "/usr/bin/which", "trureturing-frozen-refresh"], text=True).strip()
+    return run("dotnet", CLI, "ledger-align", *args, succeed=succeed,
+               env=os.environ | {"STRATALINT_FROZEN_REFRESH_MEASURER": measurer})
 
 
 def check_independent_reader(directory, states, count):
@@ -131,7 +139,7 @@ def check_duplicate_theorems(directory):
         report_module, = [m for m in compiled["modules"] if m["module"] == module]
         report_row, = [d for d in report_module["declarations"] if d["name_key"] == axioms["nameKey"]]
         assert report_row["axioms"] == report_axioms, report_row
-        output = run("dotnet", CLI, "ledger-align", "--add", source,
+        output = ledger_align("--add", source,
                      "--candidate-lean-report", report, succeed=False)
         assert f"measured declaration does not match current report: {module}:{axioms['nameKey']}" in output
         assert not (STATE / (str(source) + ".json")).exists()
@@ -163,7 +171,7 @@ def check_stale_hidden_axioms(report, deposited):
     RECORD.unlink()
     for options in (("--add",), ("--refresh-annotations", "--selector")):
         before = RECORD.read_bytes() if RECORD.exists() else None
-        output = run("dotnet", CLI, "ledger-align", *options, MODULE,
+        output = ledger_align(*options, MODULE,
                      "--candidate-lean-report", report, succeed=False)
         assert f"measured declaration does not match current report: {TARGET}:{hidden['name_key']}" in output
         assert (RECORD.read_bytes() if RECORD.exists() else None) == before
@@ -198,7 +206,7 @@ def exercise(directory):
     run("dotnet", "build", "tools/StrataLint.Cli/StrataLint.Cli.csproj", "-c", "Release", "--nologo")
     run("python3", "-B", INSPECTOR, "prepare", "--targets", TARGET)
     run("bash", "tools/scripts/report/lean-report-scoped.sh", "--targets", TARGET, "--output", report)
-    output = run("dotnet", CLI, "ledger-align", "--add", MODULE, "--candidate-lean-report", report)
+    output = ledger_align("--add", MODULE, "--candidate-lean-report", report)
     assert "added=1" in output
     deposited = RECORD.read_bytes()
     record = json.loads(deposited)
@@ -245,7 +253,7 @@ def exercise(directory):
     record["statement_id"] = "sha256:" + "0" * 64
     write_record(record)
     mismatched = RECORD.read_bytes()
-    output = run("dotnet", CLI, "ledger-align", "--refresh-annotations", "--selector", MODULE,
+    output = ledger_align("--refresh-annotations", "--selector", MODULE,
                  "--candidate-lean-report", report, succeed=False)
     assert "pin or declaration inventory does not match" in output
     assert RECORD.read_bytes() == mismatched
