@@ -10,10 +10,16 @@ import sys
 import tempfile
 import tomllib
 
+# Installed workspaces can run this issued driver against the caller's verified tools.
+if installed_root := os.environ.get('TRURETURING_CACHE_PREPARE_INSTALLED_ROOT'):
+    ROOT = Path(installed_root).resolve(strict=True)
+    sys.path.insert(0, str(ROOT / 'tools/lean-inspector'))
+else:
+    ROOT = Path(__file__).resolve().parents[2]
+
 import build_work
 import publication
 
-ROOT = Path(__file__).resolve().parents[2]
 PRODUCER = ROOT / 'tools/StrataLint.Lean/bin/Release/net10.0/StrataLint.Lean.dll'
 FACET_PROGRAMS = ['leanInspector/inputDiscovery', 'leanInspector/reportInspector']
 TOOLS = [*FACET_PROGRAMS, 'leanInspector/reportWorkspace']
@@ -193,7 +199,13 @@ def prepare_cache(logs, regenerate):
                 for line in stream:
                     print(line, end='', file=sys.stderr)
         result.check_returncode()
-    build_work.record(ROOT, logs, work_file, 'programs', 'report')
+    recorder = os.environ.get('TRURETURING_BUILD_WORK_RECORDER')
+    phases = ('programs', 'report')
+    if recorder:
+        build_work.observations(logs, phases)
+        subprocess.run([recorder, 'record-build-work', ROOT, logs, work_file, *phases], check=True)
+    else:
+        build_work.record(ROOT, logs, work_file, *phases)
 
 
 def compile_scope(roots):
