@@ -66,17 +66,32 @@ for owner, added in (
         index = next(i for i, line in enumerate(lines)
                      if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
         lines.insert(index, required)
-# Register the independent contract component used by the installed xUnit project.
-contract_pin = Path("Meta/cache-publish-contracts/mise.toml")
-installed_pin = fixture / contract_pin
-installed_pin.parent.mkdir(exist_ok=True)
-installed_pin.write_bytes((candidate / ".github/consumer-fixture" / contract_pin).read_bytes())
-contract_row = '  { pattern = "Meta/cache-publish-contracts/mise.toml", kind = "program", admission_plane = "judge", produced_by = "none", consumed_by = ["dotnet"], verified_by = ["dotnet-test"], artifact_id = "none", runtime_disposition = "committed-source" },\n'
-if contract_row not in lines:
-    at = next(i for i, line in enumerate(lines) if line.startswith('  { pattern = "') and line.split('"', 2)[1] > str(contract_pin))
-    lines.insert(at, contract_row)
+# Install the profiles consumed by the fixture's public commands.
+profiles = {
+    Path("Meta/cache-publish-contracts/mise.toml"): '  { pattern = "Meta/cache-publish-contracts/mise.toml", kind = "program", admission_plane = "judge", produced_by = "none", consumed_by = ["dotnet"], verified_by = ["dotnet-test"], artifact_id = "none", runtime_disposition = "committed-source" },\n',
+    Path("Meta/frozen-refresh/mise.toml"): '  { pattern = "Meta/frozen-refresh/mise.toml", kind = "program", admission_plane = "judge", produced_by = "none", consumed_by = ["automation", "developer"], verified_by = ["repository-policy"], artifact_id = "none", runtime_disposition = "committed-source" },\n',
+}
+for pin_path, declaration in profiles.items():
+    installed = fixture / pin_path
+    installed.parent.mkdir(exist_ok=True)
+    installed.write_bytes((candidate / ".github/consumer-fixture" / pin_path).read_bytes())
+    if declaration not in lines:
+        at = next(i for i, line in enumerate(lines)
+                  if line.startswith('  { pattern = "') and line.split('"', 2)[1] > str(pin_path))
+        lines.insert(at, declaration)
+
+# The pinned fixture predates the issued Make recipe and uses the host's direct report driver.
+makefile = fixture / "Makefile"
+make_text = makefile.read_text()
+previous = "frozen-refresh:\n\t@/bin/bash tools/scripts/agent/frozen-refresh.sh\n"
+selected = ("frozen-refresh: export STRATALINT_SCOPED_REPORT_DRIVER := direct\n"
+            "frozen-refresh:\n"
+            '\t@MISE_ACTIVATE_AGGRESSIVE=1 mise -C Meta/frozen-refresh exec http:trureturing-frozen-refresh -- /usr/bin/env -C "$(CURDIR)" trureturing-frozen-refresh\n')
+if make_text.count(previous) != 1:
+    raise ValueError("missing frozen-refresh rule in the pinned fixture")
+makefile.write_text(make_text.replace(previous, selected))
 filemap.write_text("".join(lines))
-subprocess.run(["git", "add", "--", lock, filemap, installed_pin], cwd=fixture, check=True)
+subprocess.run(["git", "add", "--", lock, filemap, makefile, *profiles], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
                 "commit", "--allow-empty", "-qm", "Test the candidate release"], cwd=fixture, check=True)
 subprocess.run([sys.executable, "-I", "-B", ".github/scripts/install-tools.py", "--archive",
