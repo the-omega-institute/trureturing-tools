@@ -148,6 +148,7 @@ clean-all: export HOST_CLEAN_MIN_AGE_HOURS := $(value CLEAN_MIN_AGE_HOURS)
 clean-all: export HOST_CLEAN_CODEX_HOME := $(CLEAN_CODEX_HOME)
 clean-all: export HOST_CLEAN_SSHX_HOME := $(CLEAN_SSHX_HOME)
 clean-all: export HOST_CLEAN_TMP_ROOT := $(value CLEAN_TMP_ROOT)
+clean-all: export HOST_CLEAN_WORKTREE_PROGRAM := $(value CLEAN_WORKTREE_PROGRAM)
 clean-all: export HOST_CLEAN_FORCE := $(value FORCE)
 clean-all: export HOST_CLEAN_VERBOSE := $(value VERBOSE)
 

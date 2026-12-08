@@ -1,7 +1,7 @@
 """Behavior checks for host cleanup and the worktree disk preflight."""
 
-import importlib.util
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -259,6 +259,27 @@ class HostCleanupTests(unittest.TestCase):
         for age in ("-1", "nan", "inf"):
             result = subprocess.run([sys.executable, str(SCRIPT), "clean", "--min-age-hours", age], capture_output=True)
             self.assertNotEqual(0, result.returncode)
+
+    def test_selected_worktree_program_receives_the_real_anchor_and_literal_display_base(self):
+        program = str(self.root / "worktree program")
+        base = "label with spaces;$(false)"
+        with patch.dict(os.environ, {"HOST_CLEAN_WORKTREE_PROGRAM": program}), \
+             patch.object(cleanup.subprocess, "run") as run:
+            run.return_value.returncode = 73
+            self.assertEqual(73, cleanup.clean_worktrees(self.root, base, True))
+            run.assert_called_once_with([program, "sweep-expired", "--host-root", str(self.root),
+                                         "--base", "refs/remotes/origin/dev", "--report-base", base,
+                                         "--summary"], cwd=self.root)
+            run.reset_mock()
+            cleanup.clean_worktrees(self.root, base, False)
+            self.assertEqual("clean-lanes.sh", Path(run.call_args.args[0][1]).name)
+            self.assertNotIn("--force", run.call_args.args[0])
+
+    def test_missing_selected_worktree_program_reports_a_lane_failure(self):
+        with patch.dict(os.environ, {"HOST_CLEAN_WORKTREE_PROGRAM": str(self.root / "absent")}):
+            with contextlib.redirect_stderr(io.StringIO()) as diagnostic:
+                self.assertEqual(1, cleanup.clean_worktrees(self.root, "dev", True))
+            self.assertIn("Cannot start the selected worktree sweep", diagnostic.getvalue())
 
     def test_files_under_an_active_filesystem_root_are_still_eligible(self):
         artifact = self.old_file(self.root / "old-output")
