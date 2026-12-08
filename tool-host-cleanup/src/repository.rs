@@ -286,7 +286,7 @@ pub fn recoverable(root: &Path, candidate: &Path, snapshot: &Snapshot) -> Checke
             if fields.len() != 5 || name != path.as_os_str().as_bytes() {
                 return Err(Refusal::Kept("recovery_unverifiable"));
             }
-            let blob_mode = |m: &[u8]| matches!(m, b"100644" | b"100755" | b"120000");
+            let blob_mode = crate::policy::retained_blob_mode;
             found |= blob_mode(fields[0]) && fields[2] == object
                 || blob_mode(fields[1]) && fields[3] == object;
         }

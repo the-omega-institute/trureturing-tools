@@ -10,7 +10,17 @@ use std::process::Command;
 fn resolved_path(path: &Path) -> io::Result<PathBuf> {
     match path.canonicalize() {
         Ok(actual) => Ok(actual),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+        // lsof and ps include names under sandboxed macOS application directories.
+        // Like realpath(strict=False), keep the unreadable suffix attached to its
+        // resolved parent. The kernel path itself stays in the protection set.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::NotADirectory
+            ) =>
+        {
             let Some(parent) = path.parent() else {
                 return Err(e);
             };
@@ -138,7 +148,9 @@ pub fn observe(codex: &Path, scope: Option<&Path>) -> io::Result<BTreeSet<PathBu
     let mut active = BTreeSet::new();
     active.insert(std::env::current_dir()?.canonicalize()?);
     active.insert(std::env::current_exe()?.canonicalize()?);
-    for path in open_paths()? {
+    for path in
+        open_paths().map_err(|e| io::Error::other(format!("kernel activity observation: {e}")))?
+    {
         let bytes = path.as_os_str().as_bytes();
         let path = Path::new(OsStr::from_bytes(
             bytes.strip_suffix(b" (deleted)").unwrap_or(bytes),
@@ -147,7 +159,9 @@ pub fn observe(codex: &Path, scope: Option<&Path>) -> io::Result<BTreeSet<PathBu
             continue;
         }
         let actual = match (path.parent(), path.file_name()) {
-            (Some(parent), Some(name)) => resolved_path(parent)?.join(name),
+            (Some(parent), Some(name)) => resolved_path(parent)
+                .map_err(|e| io::Error::other(format!("kernel path parent resolution: {e}")))?
+                .join(name),
             _ => path.into(),
         };
         active.insert(actual);
@@ -182,7 +196,8 @@ pub fn observe(codex: &Path, scope: Option<&Path>) -> io::Result<BTreeSet<PathBu
             if !value.starts_with(b"/") {
                 continue;
             }
-            let path = resolved_path(Path::new(OsStr::from_bytes(value)))?;
+            let path = resolved_path(Path::new(OsStr::from_bytes(value)))
+                .map_err(|e| io::Error::other(format!("argument path resolution: {e}")))?;
             if scope.is_none_or(|root| path.starts_with(root)) {
                 active.insert(path);
             }

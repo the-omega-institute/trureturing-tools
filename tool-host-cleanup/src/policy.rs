@@ -41,6 +41,38 @@ pub fn entry_refusal(owned: bool, same_device: bool, protected_flags: bool, rece
     else { None }
 }
 
+pub fn same_entry(expected_device: u64, expected_inode: u64, expected_mode: u32,
+    actual_device: u64, actual_inode: u64, actual_mode: u32) -> (matches: bool)
+    ensures matches == (expected_device == actual_device && expected_inode == actual_inode
+        && (expected_mode & 61440u32) == (actual_mode & 61440u32)),
+{
+    expected_device == actual_device && expected_inode == actual_inode
+        && (expected_mode & 61440u32) == (actual_mode & 61440u32)
+}
+
+fn mode_is(mode: &[u8], expected: &[u8; 6]) -> (same: bool)
+    ensures same == (mode@ == expected@),
+{
+    if mode.len() != 6 { return false; }
+    let mut i = 0;
+    while i < 6
+        invariant i <= 6, mode.len() == 6,
+            forall|j: int| 0 <= j < i ==> #[trigger] mode@[j] == expected@[j],
+        decreases 6 - i,
+    {
+        if mode[i] != expected[i] { return false; }
+        i += 1;
+    }
+    assert(mode@ =~= expected@);
+    true
+}
+
+pub fn retained_blob_mode(mode: &[u8]) -> (blob: bool)
+    ensures blob == (mode@ == b"100644"@ || mode@ == b"100755"@ || mode@ == b"120000"@),
+{
+    mode_is(mode, b"100644") || mode_is(mode, b"100755") || mode_is(mode, b"120000")
+}
+
 pub fn sweep_succeeded(worktree_exit: i32, inventory_failed: bool, item_failed: bool)
     -> (success: bool)
     ensures success == (worktree_exit == 0 && !inventory_failed && !item_failed),

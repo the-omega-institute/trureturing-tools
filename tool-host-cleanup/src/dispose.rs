@@ -14,9 +14,14 @@ const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC);
 
 fn matches(stat: Stat, id: &Identity) -> bool {
-    stat.st_dev as u64 == id.device
-        && stat.st_ino as u64 == id.inode
-        && stat.st_mode as u32 & libc::S_IFMT as u32 == id.mode & libc::S_IFMT as u32
+    crate::policy::same_entry(
+        id.device,
+        id.inode,
+        id.mode,
+        stat.st_dev as u64,
+        stat.st_ino as u64,
+        stat.st_mode as u32,
+    )
 }
 
 fn parent(path: &Path) -> io::Result<(OwnedFd, &OsStr)> {

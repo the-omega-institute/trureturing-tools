@@ -86,6 +86,7 @@ struct Sweep<'a> {
     skipped: BTreeMap<String, usize>,
     bytes: u64,
     failed: bool,
+    inventory_errors: Vec<String>,
     seen: BTreeSet<PathBuf>,
     lakes: BTreeSet<PathBuf>,
 }
@@ -295,6 +296,8 @@ impl Sweep<'_> {
     }
 
     fn inventory_error(&mut self, kind: Kind, path: &Path, error: io::Error) {
+        self.inventory_errors
+            .push(format!("{}: {error}", path.display()));
         self.record(kind,json!({"path":path,"action":"failed","reason":"inventory_unavailable","detail":error.to_string(),"apparent_bytes":0}));
     }
     fn stage(&mut self, lake: &Path) {
@@ -488,15 +491,16 @@ pub fn run(mut options: Options) -> io::Result<bool> {
         skipped: BTreeMap::new(),
         bytes: 0,
         failed: false,
+        inventory_errors: Vec::new(),
         seen: BTreeSet::new(),
         lakes: BTreeSet::new(),
     };
     sweep.run();
-    let success = policy::sweep_succeeded(lanes, false, sweep.failed);
+    let success = policy::sweep_succeeded(lanes, !sweep.inventory_errors.is_empty(), sweep.failed);
     log(
         &json!({"event":"host_cleanup_summary","mode":if options.delete{"delete"}else{"dry_run"},"min_age_hours":options.age,
         "counts":sweep.counts,"skipped":sweep.skipped,"candidate_apparent_bytes":sweep.bytes,"worktree_exit":lanes,
-        "inventory_error":null,"disk_available_before":available_before,"disk_available_after":available(&volume)?,"status":if success{"succeeded"}else{"failed"}}),
+        "inventory_error": if sweep.inventory_errors.is_empty() {None} else {Some(sweep.inventory_errors.join("; "))},"disk_available_before":available_before,"disk_available_after":available(&volume)?,"status":if success{"succeeded"}else{"failed"}}),
     );
     Ok(success)
 }

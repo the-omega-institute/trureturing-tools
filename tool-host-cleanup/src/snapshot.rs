@@ -47,6 +47,7 @@ impl From<&Metadata> for Identity {
 pub struct Snapshot {
     // The empty relative path denotes the selected file or directory.
     pub entries: BTreeMap<PathBuf, Identity>,
+    staging_parent: Option<Identity>,
     pub lakes: Vec<PathBuf>,
     pub blueprint: BTreeSet<PathBuf>,
     pub bytes: u64,
@@ -123,6 +124,7 @@ pub fn inspect(
     }
     let mut snapshot = Snapshot {
         entries: BTreeMap::new(),
+        staging_parent: (kind == Kind::Staging).then(|| Identity::from(&parent_meta)),
         lakes: Vec::new(),
         blueprint: BTreeSet::new(),
         bytes: 0,
