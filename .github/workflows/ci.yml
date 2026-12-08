@@ -91,7 +91,7 @@ jobs:
         working-directory: fixture
         env:
           SHARD: ${{ matrix.shard }}
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/fixture/Meta/contribution-queue:${{ github.workspace }}/fixture/Meta/contribution-queue-contract:${{ github.workspace }}/fixture/Meta/admission-solution-projects:${{ github.workspace }}/fixture/Meta/warm-donor
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/fixture/Meta/contribution-queue:${{ github.workspace }}/fixture/Meta/contribution-queue-contract:${{ github.workspace }}/fixture/Meta/admission-solution-projects:${{ github.workspace }}/fixture/Meta/warm-donor:${{ github.workspace }}/fixture/Meta/cache-publish-contracts
         run: python3 ../candidate/.github/scripts/test-suites.py contract "$SHARD"
 
   package:
