@@ -1,0 +1,80 @@
+name: Tool source headroom
+on:
+  pull_request:
+    paths:
+      - tool-headroom/**
+      - tools/scripts/agent/headroom.sh
+      - package_release.py
+      - .github/scripts/check-tool-headroom.py
+      - .github/workflows/tool-headroom.yml
+  push:
+    branches: [dev]
+    paths:
+      - tool-headroom/**
+      - tools/scripts/agent/headroom.sh
+      - package_release.py
+      - .github/scripts/check-tool-headroom.py
+      - .github/workflows/tool-headroom.yml
+permissions:
+  contents: read
+jobs:
+  command:
+    name: Tool headroom on ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            verus: x86-linux
+            verus_sha256: c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+          - platform: macos-aarch64
+            runner: macos-15
+            verus: arm64-macos
+            verus_sha256: 8efd216b6d104bfa4fe946373fe7d260ad0db613c2c71d074744f1c91eda1e4d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Build and test the native survey
+        working-directory: tool-headroom
+        run: |
+          cargo fmt --check
+          cargo test --locked
+          cargo build --release --locked
+      - name: Compare the published historical Tools command and the tracked tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.1.1-pr.226.346.g0a658f91eff9 --repo the-omega-institute/trureturing-tools --pattern trureturing-tools.tar.gz --dir "$RUNNER_TEMP"
+          python3 .github/scripts/check-tool-headroom.py tool-headroom/target/release/trureturing-tool-headroom "$RUNNER_TEMP/trureturing-tools.tar.gz"
+      - name: Verify the executable headroom policy
+        if: matrix.verus != ''
+        env:
+          VERUS_PLATFORM: ${{ matrix.verus }}
+          VERUS_SHA256: ${{ matrix.verus_sha256 }}
+        run: |
+          version=0.2026.11.22.1ce6a59
+          rustup toolchain install 1.100.0 --profile minimal
+          release="https://github.com/verus-lang/verus/releases/download/release/$version"
+          archive="$RUNNER_TEMP/verus.zip"
+          curl -fsSL "$release/verus-$version-$VERUS_PLATFORM.zip" -o "$archive"
+          printf '%s  %s\n' "$VERUS_SHA256" "$archive" | shasum -a 256 -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/verus-$VERUS_PLATFORM/verus" --crate-type=lib --no-cheating --no-external-by-default tool-headroom/src/policy.rs -o "$RUNNER_TEMP/headroom-policy.rlib"
+      - name: Package the tested binary
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: tar -czf "$RUNNER_TEMP/trureturing-tool-headroom-$PLATFORM.tar.gz" -C tool-headroom/target/release trureturing-tool-headroom
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: trureturing-tool-headroom-${{ matrix.platform }}
+          path: ${{ runner.temp }}/trureturing-tool-headroom-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
