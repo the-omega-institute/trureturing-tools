@@ -69,9 +69,16 @@ with tempfile.TemporaryDirectory(dir=ROOT,prefix=".artifact-cleanup-",suffix=".n
     staging=write(repo/".lake/.release-expired/build/Example.olean",b"staged").parents[1]
     backup=write(repo/".lake/.release-backup-data/build/Example.olean",b"backup")
     recent_stage=write(repo/".lake/.release-active/build/Example.olean",b"new")
+    group=codex/"sessions/2026/01/done"
+    write(group/"rollout-first.jsonl",b"old")
+    write(group/"rollout-second.jsonl",b"old")
+    mixed=codex/"sessions/2026/01/mixed"
+    loose=write(mixed/"rollout-old.jsonl",b"old")
+    mixed_keep=write(mixed/"keep.txt",b"unknown file")
+    old.extend([group,loose])
     for path in [*old,active_file,eligible,remaining,watched,staging,backup.parents[1]]:age(path)
     old.extend([eligible,cache,staging])
-    protected=[outside,fresh,active_file,link,unknown,dirty,guarded,backup,recent_stage]
+    protected=[outside,fresh,active_file,link,unknown,dirty,guarded,backup,recent_stage,mixed_keep]
     before={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in protected}
     # Same file address used by the real Lean cache owner.
     lock_dir=Path.home()/".cache/stratalint-lean-cache-guards"
@@ -99,4 +106,19 @@ with tempfile.TemporaryDirectory(dir=ROOT,prefix=".artifact-cleanup-",suffix=".n
             assert (base/"old-locked").exists() and git(repo,"for-each-ref","--format=%(refname):%(objectname)")==refs
             facts[phase]={"exit":p.returncode,"summary":summary,"present":{str(p.relative_to(base)):p.exists() for p in old+protected},
                           "stdout":hashlib.sha256(p.stdout).hexdigest(),"stderr":hashlib.sha256(p.stderr).hexdigest()}
+    # A failed inventory and the worktree refusal have separate evidence. A
+    # broken Codex log root must leave the external sentinel intact while the
+    # independent temporary candidate still disappears.
+    (codex/"log").rmdir()
+    (codex/"log").symlink_to(outside.parent,target_is_directory=True)
+    independent=write(temp/"independent",b"independent")
+    age(independent)
+    broken=subprocess.run(args+["--delete"],cwd=repo,env=os.environ|{"TMPDIR":str(scratch)},capture_output=True)
+    (report/"inventory-failure.stdout").write_bytes(broken.stdout)
+    (report/"inventory-failure.stderr").write_bytes(broken.stderr)
+    events=[json.loads(line) for line in broken.stdout.splitlines() if line.startswith(b"{")]
+    summary,=[e for e in events if e.get("event")=="host_cleanup_summary"]
+    assert broken.returncode==1 and summary["status"]=="failed" and summary["worktree_exit"]==0 and summary["inventory_error"]
+    assert not independent.exists() and outside.read_bytes()==b"external\n"
+    assert any(e.get("path")==str(independent) and e.get("action")=="removed" for e in events)
     (report/"qualified.json").write_text(json.dumps(facts,indent=2)+"\n")

@@ -259,6 +259,56 @@ impl Sweep<'_> {
         (row, recent)
     }
 
+    /// A session directory can be removed as one item only while every observed
+    /// entry is a direct regular rollout. Mixed or active groups fall back to
+    /// individual candidates. The archive and session roots are never grouped.
+    fn rollout_group(&mut self, group: &Path) -> bool {
+        let sessions = self.options.codex.join("sessions");
+        if group == sessions || !group.starts_with(&sessions) {
+            return false;
+        }
+        let Ok(before) = self.inspect(group, Kind::Codex, false, None) else {
+            return false;
+        };
+        if before.entries.len() <= 2
+            || !before.entries.iter().all(|(relative, identity)| {
+                relative.as_os_str().is_empty()
+                    || (relative.parent() == Some(Path::new(""))
+                        && inventory::rollout(relative)
+                        && identity.mode & libc::S_IFMT as u32 == libc::S_IFREG as u32)
+            })
+        {
+            return false;
+        }
+        let mut action = "would_remove";
+        if self.options.delete {
+            if !self
+                .inspect(group, Kind::Codex, true, None)
+                .is_ok_and(|current| current == before)
+            {
+                return false;
+            }
+            if let Err(error) = dispose::remove(group, &before) {
+                self.record(Kind::Codex,json!({"path":group,"action":"failed","reason":"rollout_removal_failed",
+                    "detail":error.to_string(),"retained_path":group,"residue_exists":group.symlink_metadata().is_ok(),"apparent_bytes":before.bytes}));
+                return false;
+            }
+            action = "removed";
+        }
+        self.seen.extend(
+            before
+                .entries
+                .keys()
+                .filter(|name| !name.as_os_str().is_empty())
+                .map(|name| group.join(name)),
+        );
+        self.record(
+            Kind::Codex,
+            json!({"path":group,"action":action,"reason":null,"apparent_bytes":before.bytes}),
+        );
+        true
+    }
+
     fn record(&mut self, kind: Kind, mut row: Value) {
         let action = row["action"].as_str().unwrap();
         *self
@@ -347,6 +397,7 @@ impl Sweep<'_> {
                 }
             }
         }
+        let mut attempted_groups = BTreeSet::new();
         for item in inventory::artifacts(
             &self.options.codex,
             &self.options.sshx,
@@ -355,6 +406,13 @@ impl Sweep<'_> {
             if let Some(e) = item.error {
                 self.inventory_error(item.kind, &item.path, e);
                 continue;
+            }
+            if item.kind == Kind::Codex && inventory::rollout(&item.path) {
+                if let Some(group) = item.path.parent() {
+                    if attempted_groups.insert(group.to_owned()) && self.rollout_group(group) {
+                        continue;
+                    }
+                }
             }
             if !self.seen.insert(item.path.clone()) {
                 continue;
