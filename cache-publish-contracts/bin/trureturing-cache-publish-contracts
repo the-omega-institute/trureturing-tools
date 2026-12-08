@@ -9,6 +9,7 @@ import unittest
 
 
 SUITES = {
+    "build-lock": "lean_build_lock_contract.LeanBuildLockTests",
     "build-work": "build_work_contract.BuildWorkContracts",
     "material": "cache_material_contract.CacheMaterialContracts",
     "judge-producer": "judge_producer_contract.JudgeProducerContracts",
@@ -22,7 +23,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", choices=[*SUITES, "release"])
     parser.add_argument("--repository", type=Path, required=True)
+    parser.add_argument("--case", help="run one named build-lock case")
     args, remaining = parser.parse_known_args()
+    if args.case and (args.suite != "build-lock" or not args.case.startswith("test_")):
+        parser.error("--case requires a named build-lock test")
     if remaining and args.suite != "release":
         parser.error("unrecognized arguments: " + " ".join(remaining))
     os.chdir(args.repository)
@@ -35,7 +39,8 @@ def main():
         sys.argv = ["lean_seed_contract.py", *remaining]
         runpy.run_module("lean_seed_contract", run_name="__main__", alter_sys=True)
         return 0
-    suite = unittest.defaultTestLoader.loadTestsFromName(SUITES[args.suite])
+    name = SUITES[args.suite] + ("." + args.case if args.case else "")
+    suite = unittest.defaultTestLoader.loadTestsFromName(name)
     return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
 
 
