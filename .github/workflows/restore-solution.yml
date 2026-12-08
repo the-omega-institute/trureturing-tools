@@ -6,6 +6,7 @@ on:
       - package_release.py
       - .github/scripts/compare-restore-inputs.py
       - .github/workflows/restore-solution.yml
+      - '.github/standalone-projects/**'
       - 'tools/**/*.csproj'
       - 'tools/**/*.props'
       - 'tools/**/*.targets'

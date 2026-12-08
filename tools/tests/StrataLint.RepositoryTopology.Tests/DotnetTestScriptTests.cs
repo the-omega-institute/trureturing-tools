@@ -22,6 +22,8 @@ public sealed class DotnetTestScriptTests
     [InlineData("solution", "all-owners", false, 0)]
     [InlineData("solution", "selected", false, 2)]
     [InlineData("solution", "selected", true, 0)]
+    [InlineData("solution", "published-only", true, 0)]
+    [InlineData("solution", "missing-published", false, 2)]
     [InlineData("solution", "zero", true, 2)]
     public void DotnetTestBindsEvidenceToTheCurrentInvocationAndRegisteredTarget(string scope, string evidence, bool filtered, int expectedExit)
     {
@@ -32,17 +34,26 @@ public sealed class DotnetTestScriptTests
         var projects = registration.RootElement.GetProperty("projects").EnumerateArray().ToArray();
         var selectedAssembly = projects.Single(project => project.GetProperty("path").GetString() == selectedProject)
             .GetProperty("assembly").GetString()!;
+        string[] issuedAssemblies = ["StrataLint.Engineering.Tests", "StrataLint.TestEvidence.Tests"];
+        var externalOwners = registration.RootElement.TryGetProperty("external_owned_tests", out var external)
+            ? external.EnumerateArray().Select(project => project.GetProperty("assembly").GetString()!)
+            : [];
         var owners = projects.Where(project => project.GetProperty("role").GetString() == "owned-test")
-            .Select(project => project.GetProperty("assembly").GetString()!).Order(StringComparer.Ordinal).ToArray();
+            .Select(project => project.GetProperty("assembly").GetString()!)
+            .Concat(externalOwners).Order(StringComparer.Ordinal).ToArray();
         var otherAssembly = owners.First(assembly => assembly != selectedAssembly);
         var emitted = evidence switch
         {
             "all-owners" => owners,
             "selected" or "hang-guard" => [selectedAssembly],
             "other" => new[] { otherAssembly },
+            "published-only" => issuedAssemblies,
+            "missing-published" => owners.Except(issuedAssemblies).Append(selectedAssembly).ToArray(),
             "zero" => [],
             _ => throw new ArgumentException("unknown fixture evidence", nameof(evidence)),
         };
+        var runsAdmission = scope == "solution" && issuedAssemblies.All(assembly => !projects.Any(
+            project => project.GetProperty("assembly").GetString() == assembly));
         using var fixture = new TemporaryDirectory();
         var results = Path.Combine(fixture.Path, "retained results");
         Directory.CreateDirectory(results);
@@ -51,16 +62,11 @@ public sealed class DotnetTestScriptTests
         File.WriteAllText(priorResult, priorFailure);
         var binDirectory = Path.Combine(fixture.Path, "bin");
         var trx = Path.Combine(fixture.Path, "fixture.trx");
+        var issuedTrx = Path.Combine(fixture.Path, "issued.trx");
         var log = Path.Combine(fixture.Path, "dotnet.log");
         Directory.CreateDirectory(binDirectory);
-        new XDocument(new XElement("TestRun",
-            new XElement("Results", emitted.Select((assembly, index) => new XElement("UnitTestResult",
-                new XAttribute("testId", index), new XAttribute("testName", assembly + ".Runs"), new XAttribute("outcome", "Passed")))),
-            new XElement("TestDefinitions", emitted.Select((assembly, index) => new XElement("UnitTest",
-                new XAttribute("id", index), new XAttribute("storage", assembly + ".dll"),
-                new XElement("TestMethod", new XAttribute("className", assembly + ".Fixture"), new XAttribute("name", "Runs"))))),
-            new XElement("ResultSummary", new XAttribute("outcome", "Completed"), new XElement("Counters",
-                new XAttribute("executed", emitted.Length), new XAttribute("passed", emitted.Length))))).Save(trx);
+        WriteTrx(trx, runsAdmission ? emitted.Except(issuedAssemblies).ToArray() : emitted);
+        WriteTrx(issuedTrx, emitted.Intersect(issuedAssemblies).ToArray());
         if (evidence == "hang-guard")
         {
             var document = XDocument.Load(trx);
@@ -88,6 +94,32 @@ public sealed class DotnetTestScriptTests
             fi
             exec "$REAL_DOTNET" "$@"
             """);
+        WriteExecutable(Path.Combine(binDirectory, "mise"),
+            """
+            #!/bin/bash
+            set -euo pipefail
+            [[ "$*" == *"/Meta/admission-solution-projects "* ]]
+            case "$4" in
+              current) printf 'fixture\n' ;;
+              install) ;;
+              where) printf '%s\n' "${0%/*}" ;;
+              *) exit 2 ;;
+            esac
+            """);
+        WriteExecutable(Path.Combine(binDirectory, "trureturing-admission"),
+            """
+            #!/bin/bash
+            set -euo pipefail
+            [[ "$1" == solution-project-tests && "$2" == --results-directory ]]
+            [[ -f "$3/selected.trx" ]]
+            if [[ -n "$DOTNET_TEST_EXPECT_FILTER" ]]; then
+              [[ $# -eq 5 && "$4" == --filter && "$5" == "$DOTNET_TEST_EXPECT_FILTER" ]]
+            else
+              [[ $# -eq 3 ]]
+            fi
+            cp "$DOTNET_TEST_ISSUED_TRX" "$3/issued.trx"
+            printf 'admission\n' >> "$DOTNET_TEST_LOG"
+            """);
         var dotnetPath = TestProcessRunner.Run("/bin/bash", ["-c", "command -v dotnet"],
             root, TestBudgets.ScriptProcessHangGuard, 4096);
         Assert.Equal(0, dotnetPath.ExitCode);
@@ -102,13 +134,14 @@ public sealed class DotnetTestScriptTests
             "production" => Path.Combine(root, "tools/StrataLint.Engine/StrataLint.Engine.csproj"),
             _ => throw new ArgumentException("unknown fixture scope", nameof(scope)),
         };
+        var filter = filtered ? "FullyQualifiedName~Fixture | Name=Probe with spaces" : "";
         var result = TestProcessRunner.Run("env",
             ["-u", "MAKEFLAGS", "-u", "MAKEOVERRIDES", "-u", "TEST_PROJECT", "-u", "TEST_FILTER",
                 $"PATH={binDirectory}:/usr/bin:/bin", $"REAL_DOTNET={Encoding.UTF8.GetString(dotnetPath.StandardOutput).Trim()}",
                 $"DOTNET_TEST_LOG={log}", $"DOTNET_TEST_FIXTURE_TRX={trx}",
+                $"DOTNET_TEST_ISSUED_TRX={issuedTrx}", $"DOTNET_TEST_EXPECT_FILTER={filter}",
                 $"TEST_RESULTS_DIRECTORY={results}",
-                "make", "--no-print-directory", "-C", "tools", "test", $"TEST_PROJECT={target}",
-                $"TEST_FILTER={(filtered ? "FullyQualifiedName~Fixture" : "")}"],
+                "make", "--no-print-directory", "-C", "tools", "test", $"TEST_PROJECT={target}", $"TEST_FILTER={filter}"],
             // This invokes the complete make -> dotnet-test -> TRX verification
             // workflow; the timeout is infrastructure-only and must cover the
             // workflow under the full parallel suite.
@@ -118,6 +151,7 @@ public sealed class DotnetTestScriptTests
         Assert.True(result.ExitCode == expectedExit, $"expected exit {expectedExit}, actual {result.ExitCode}\n{output}\n{error}");
         Assert.Equal(priorFailure, File.ReadAllText(priorResult));
         Assert.Single(File.ReadAllLines(log), line => line.StartsWith("test ", StringComparison.Ordinal));
+        Assert.Equal(runsAdmission ? 1 : 0, File.ReadAllLines(log).Count(line => line == "admission"));
         Assert.All(File.ReadAllLines(log).Where(line => line.StartsWith("run ", StringComparison.Ordinal)),
             line => Assert.StartsWith("run --project " + Path.Combine(root, "tools/StrataLint.TestEvidence/StrataLint.TestEvidence.csproj") + " ", line));
         Assert.StartsWith("build " + Path.Combine(root, "tools/StrataLint.TestEvidence/StrataLint.TestEvidence.csproj") + " ",
@@ -138,9 +172,22 @@ public sealed class DotnetTestScriptTests
         {
             var failure = evidence == "hang-guard" ? "INFRASTRUCTURE_UNRESOLVED"
                 : evidence == "zero" ? "dotnet test executed zero tests"
-                : "TRX has no executed identity from required assembly " + (scope == "solution" ? otherAssembly : selectedAssembly);
+                : "TRX has no executed identity from required assembly " + (evidence == "missing-published"
+                    ? issuedAssemblies[0] : scope == "solution" ? otherAssembly : selectedAssembly);
             Assert.Contains("TEST_EVIDENCE_FAILED " + failure, error, StringComparison.Ordinal);
         }
+    }
+
+    private static void WriteTrx(string path, string[] assemblies)
+    {
+        new XDocument(new XElement("TestRun",
+            new XElement("Results", assemblies.Select((assembly, index) => new XElement("UnitTestResult",
+                new XAttribute("testId", index), new XAttribute("testName", assembly + ".Runs"), new XAttribute("outcome", "Passed")))),
+            new XElement("TestDefinitions", assemblies.Select((assembly, index) => new XElement("UnitTest",
+                new XAttribute("id", index), new XAttribute("storage", assembly + ".dll"),
+                new XElement("TestMethod", new XAttribute("className", assembly + ".Fixture"), new XAttribute("name", "Runs"))))),
+            new XElement("ResultSummary", new XAttribute("outcome", "Completed"), new XElement("Counters",
+                new XAttribute("executed", assemblies.Length), new XAttribute("passed", assemblies.Length))))).Save(path);
     }
 
     [Fact(DisplayName = "dotnet-test rejects a zero-match filter on Bash 3.2")]

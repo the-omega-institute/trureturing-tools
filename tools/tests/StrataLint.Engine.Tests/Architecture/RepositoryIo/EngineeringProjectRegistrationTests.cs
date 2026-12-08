@@ -106,6 +106,59 @@ public sealed class EngineeringProjectRegistrationTests
         Assert.Empty(RepositoryRules.CalculateDebt(RepositoryRules.ReadSnapshotProjects(snapshot)));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReplacingLocalOwnershipPreservesTheProtectedBasePair(bool baseHasManifest)
+    {
+        const string owner = "product/Library.csproj";
+        const string retiredTest = "checks/Published.csproj";
+        var product = new EngineeringProjectFixture(owner, "Library", "production", [], OwnedTestAssembly: "Published.Tests");
+        var physicalTest = new EngineeringProjectFixture(retiredTest, "Published.Tests", "owned-test", [],
+            Owner: new(owner, "Library"), References: [owner]);
+        var old = EngineeringRegistrationFixture.Manifest(product, physicalTest);
+        var projected = System.Text.Json.Nodes.JsonNode.Parse(EngineeringRegistrationFixture.Manifest(product))!;
+        if (!baseHasManifest)
+        {
+            var oldTest = System.Text.Json.Nodes.JsonNode.Parse(old)!["projects"]![1]!.DeepClone();
+            projected["historical_projects"]!.AsArray().Add(oldTest);
+        }
+        var missing = Snapshot(projected.ToJsonString(), (owner, Misleading));
+        projected["external_owned_tests"] = System.Text.Json.Nodes.JsonNode.Parse("""
+            [{"path":"checks/Published.csproj","assembly":"Published.Tests","test_partition":"checks",
+              "owner":{"path":"product/Library.csproj","assembly":"Library"}}]
+            """);
+        var registered = Snapshot(projected.ToJsonString(), (owner, Misleading));
+        var local = Snapshot(baseHasManifest ? old : null, (owner, Misleading), (retiredTest, Misleading));
+
+        var topology = RepositoryRules.ReadSnapshotProjects(registered);
+        Assert.Equal(owner, Assert.Single(topology.Projects).Path);
+        Assert.Equal(retiredTest, Assert.Single(topology.ExternalOwnedTests).Path);
+        var stillPhysical = Assert.Throws<InvalidDataException>(() => RepositoryRules.ReadSnapshotProjects(
+            Snapshot(projected.ToJsonString(), (owner, Misleading), (retiredTest, Misleading))));
+        Assert.Equal("unregistered engineering project: " + retiredTest, stillPhysical.Message);
+        var migrated = RepositoryRules.EvaluateSnapshots(local, registered);
+        Assert.True(migrated.IsAccepted, migrated.Message);
+        Assert.Empty(migrated.BaseDebt);
+        Assert.Empty(migrated.CandidateDebt);
+
+        AssertMissing(RepositoryRules.EvaluateSnapshots(local, missing));
+        AssertMissing(RepositoryRules.EvaluateSnapshots(registered, missing));
+        var recovered = RepositoryRules.EvaluateSnapshots(missing, registered);
+        Assert.True(recovered.IsAccepted, recovered.Message);
+        Assert.True(recovered.RequiresStrictReduction);
+        Assert.Single(recovered.RemovedDebt);
+
+        static void AssertMissing(TestProjectTopologyResult result)
+        {
+            Assert.False(result.IsAccepted);
+            var debt = Assert.Single(result.IntroducedDebt);
+            Assert.Equal("missing-owned-project", debt.Kind);
+            Assert.Equal("Library", debt.Subject);
+            Assert.Equal("Published.Tests", debt.Related);
+        }
+    }
+
     [Fact]
     public void TrackedTopologyIncludesExplicitCompileMaterialsOutsideTheProjectDirectory()
     {
