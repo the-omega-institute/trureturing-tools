@@ -269,7 +269,8 @@ internal sealed partial class ProductionCliEnvironment : ICliEnvironment
     {
         try
         {
-            if (arguments.Count != 0)
+            var observe = arguments is ["--observations"];
+            if (arguments.Count != 0 && !observe)
             {
                 return new CommandResult(false, string.Empty, "USAGE: StrataLint selftest\n");
             }
@@ -277,6 +278,27 @@ internal sealed partial class ProductionCliEnvironment : ICliEnvironment
             var fileMap = LoadPolicy();
             var probe = new ManifestSyntax("D5", "F", "Carrier", "Probe", "G", string.Empty, "lean", string.Empty, null);
             var route = RouteEngine.Route(fileMap.Policy, probe);
+            if (observe)
+            {
+                var policy = fileMap.Policy;
+                var observed = route as RouteOutcome.Routed;
+                var facts = new
+                {
+                    canonical_filemap = System.Text.Encoding.UTF8.GetString(policy.CanonicalFileMapBytes.AsSpan()),
+                    canonical_domains = System.Text.Encoding.UTF8.GetString(policy.CanonicalDomainsBytes.AsSpan()),
+                    gid = observed?.Result.Gid.Value,
+                    path = observed?.Result.Path.Value,
+                    data = policy.Manifest.Entries.Where(static entry => entry.Kind == FileMapKind.Data)
+                        .Select(static entry => new { pattern = entry.Pattern, exclude = entry.Exclude }),
+                    rules = RuleCatalog.Default.Descriptors.Select(static rule => new
+                    {
+                        id = rule.Id.Value,
+                        deferred = rule.Lifecycle is RuleLifecycle.Deferred,
+                        case_id = rule.DeferredCase?.Value,
+                    }),
+                };
+                return new CommandResult(true, JsonSerializer.Serialize(facts) + "\n", string.Empty);
+            }
             if (route is not RouteOutcome.Routed routed
                 || routed.Result.Gid.Value != "D5/S0/Carrier/Probe"
                 || routed.Result.Path.Value != "D5/S0/Carrier/Probe.lean")
