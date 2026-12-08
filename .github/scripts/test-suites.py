@@ -24,6 +24,8 @@ STANDALONE = (
     "Trureturing.Truth.Tests",
 )
 
+PREPARED_PROJECTS = frozenset(("StrataLint.Engineering.Tests", "StrataLint.TestEvidence.Tests"))
+
 PERFORMANCE_GOALS = Path(__file__).with_name("ci-performance.json")
 
 FOURIER_MODULES = ("D5.S3.Fourier.IntegerCharacterCoercivity",
@@ -67,7 +69,12 @@ def standalone():
         check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/generation-tests", "-p", suite)
     check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/worktree-tests", "-p", "test_lean_module_*.py")
     for name in STANDALONE:
-        test_project(name, "--no-build")
+        if name in PREPARED_PROJECTS:
+            assembly = Path("tools/tests") / name / "bin/Release/net10.0" / (name + ".dll")
+            check("mise", "--quiet", "-C", ".github/admission-projects", "exec", "--", "/usr/bin/env",
+                  "-C", str(Path.cwd()), "trureturing-admission", "project-test", "--built-assembly", str(assembly))
+        else:
+            test_project(name, "--no-build")
     for proof in ("banned-api-proof", "capability-proof"):
         check("make", "-C", "tools", "compile-proof", f"PROOF={proof}")
     check("bash", ".github/scripts/standalone-git-tests/integration-mirror-test.sh")
