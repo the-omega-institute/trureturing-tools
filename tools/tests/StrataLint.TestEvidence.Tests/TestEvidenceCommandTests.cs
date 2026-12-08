@@ -201,6 +201,65 @@ public sealed class TestEvidenceCommandTests
     }
 
     [Fact]
+    public void ExternalOwnerRequiresItsOwnEvidenceAndKeepsTheExactLogicalSelector()
+    {
+        using var fixture = new TemporaryDirectory();
+        const string localOwner = "program/Local.csproj";
+        const string externalOwner = "program/Owner.csproj";
+        const string local = "checks/Local.csproj";
+        const string external = "checks/Published.csproj";
+        const string solution = "tools/StrataLint.sln";
+        var manifest = System.Text.Json.Nodes.JsonNode.Parse(EngineeringRegistrationFixture.Manifest(
+            new(localOwner, "Local", "production", [], OwnedTestAssembly: "Local.Checks"),
+            new(local, "Local.Checks", "owned-test", [], Owner: new(localOwner, "Local"), References: [localOwner]),
+            new(externalOwner, "Owner", "production", [], OwnedTestAssembly: "Published.Checks")))!;
+        WriteRegistration(fixture.Path, manifest.ToJsonString());
+        Assert.Equal(2, Select(solution).Exit);
+        Assert.Contains("missing owned test registration", Select(solution).Error, StringComparison.Ordinal);
+
+        manifest["external_owned_tests"] = System.Text.Json.Nodes.JsonNode.Parse("""
+            [{"path":"checks/Published.csproj","assembly":"Published.Checks","test_partition":"published",
+              "owner":{"path":"program/Owner.csproj","assembly":"Owner"}}]
+            """);
+        WriteRegistration(fixture.Path, manifest.ToJsonString());
+        Assert.Equal((0, "Local.Checks" + Environment.NewLine, ""), Select(local));
+        Assert.Equal((0, "Published.Checks" + Environment.NewLine, ""), Select(external, filtered: true));
+        Assert.Equal(2, Select("checks/published.csproj").Exit);
+        Assert.Equal((0, "", ""), Select(solution, filtered: true));
+        var required = Select(solution);
+        Assert.Equal((0, string.Join(Environment.NewLine, "Local.Checks", "Published.Checks", ""), ""), required);
+
+        SaveResult("local.trx", "Local.Checks");
+        SaveResult("off-owner.trx", "Different.Checks");
+        var verify = Run(["verify-trx", "--results-directory", fixture.Path, "--required-assembly", "Local.Checks",
+            "--required-assembly", "Published.Checks"]);
+        Assert.Equal(2, verify.Exit);
+        Assert.Contains("required assembly Published.Checks", verify.Error, StringComparison.Ordinal);
+        SaveResult("published.trx", "Published.Checks");
+        Assert.Equal(0, Run(["verify-trx", "--results-directory", fixture.Path, "--required-assembly", "Local.Checks",
+            "--required-assembly", "Published.Checks"]).Exit);
+
+        (int Exit, string Output, string Error) Select(string target, bool filtered = false) => Run(
+            ["list-test-owner-assemblies", "--repository", fixture.Path, "--target", Path.Combine(fixture.Path, target),
+                "--filtered", filtered ? "true" : "false"]);
+
+        (int Exit, string Output, string Error) Run(string[] arguments)
+        {
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            var exit = EvidenceProgram.Run(arguments, fixture.Path, output, error);
+            return (exit, output.ToString(), error.ToString());
+        }
+
+        void SaveResult(string file, string assembly)
+        {
+            var result = PassedTrx();
+            result.Root!.Element("TestDefinitions")!.Element("UnitTest")!.SetAttributeValue("storage", assembly + ".dll");
+            result.Save(Path.Combine(fixture.Path, file));
+        }
+    }
+
+    [Fact]
     public void RequiredIdentityCannotBeReplacedByTrxSelfReporting()
     {
         using var fixture = new TemporaryDirectory();
