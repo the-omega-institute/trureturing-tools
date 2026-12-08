@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -66,9 +67,14 @@ def compare(program, root):
     before_inline = {}
     for name, (driver, group) in inline_suites.items():
         env = os.environ.copy()
-        if name == "build-lock":
-            env.update(TRURETURING_REG_CONFIG_DIR=str(root / ".config/mise/conf.d"), MISE_QUIET="1", MISE_LOG_LEVEL="error")
-        before_inline[name] = run_inline([sys.executable, "-B", driver, "-v", group], env)
+        with tempfile.TemporaryDirectory() as directory:
+            if name == "build-lock":
+                profile = Path(directory)
+                shutil.copy2(root / ".config/mise/conf.d/reg-interface.toml", profile)
+                trusted = os.pathsep.join(filter(None, (env.get("MISE_TRUSTED_CONFIG_PATHS"), directory)))
+                env.update(TRURETURING_REG_CONFIG_DIR=directory, MISE_TRUSTED_CONFIG_PATHS=trusted,
+                           MISE_QUIET="1", MISE_LOG_LEVEL="error")
+            before_inline[name] = run_inline([sys.executable, "-B", driver, "-v", group], env)
     release = fixtures / "lean_seed_contract.py"
     baseline = transport_cases([sys.executable, "-B", release], root, original=True)
     original = {}
