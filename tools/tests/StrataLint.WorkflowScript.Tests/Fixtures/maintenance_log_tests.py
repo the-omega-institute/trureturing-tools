@@ -151,19 +151,26 @@ class MaintenanceLogTests(unittest.TestCase):
         self.finish(run_id, 19, "unwritable", environment=env)
         self.assertEqual([], self.rows("unwritable"))
 
+    def warm_donor(self):
+        directory = SOURCE / "Meta/warm-donor"
+        pin = (directory / "mise.toml").resolve(strict=True)
+        env = dict(os.environ, MISE_OVERRIDE_CONFIG_FILENAMES=pin.name,
+                   MISE_CEILING_PATHS=str(directory.parent))
+        mise = ["mise", "--quiet", "-C", str(directory)]
+        subprocess.run([*mise, "install", "http:trureturing-lean-warm-donor"], env=env, check=True, timeout=120)
+        executable = subprocess.check_output(
+            [*mise, "which", "trureturing-lean-warm-donor", "--tool", "http:trureturing-lean-warm-donor"],
+            env=env, text=True, timeout=15).strip()
+        return [str(Path(executable).resolve(strict=True)), "--repository", str(self.main)]
+
     def test_bash_owner_boundary(self):
-        scripts = self.main / "tools/scripts/worktree"
-        scripts.mkdir(parents=True)
-        shutil.copy2(SOURCE / "tools/scripts/maintenance_log.py", self.main / "tools/scripts/maintenance_log.py")
-        (self.main / "tools/scripts/lib").mkdir()
-        shutil.copy2(SOURCE / "tools/scripts/lib/maintenance-log-lib.sh", self.main / "tools/scripts/lib/maintenance-log-lib.sh")
-        shutil.copy2(SOURCE / "tools/scripts/worktree/warm-donor.sh", scripts / "warm-donor.sh")
+        donor = self.warm_donor()
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        (bin_dir / "git").write_text("#!/bin/sh\ncase \"$1\" in symbolic-ref) echo dev;; status) exit 0;; *) exit 2;; esac\n")
+        (bin_dir / "git").write_text("#!/bin/sh\ncase \"$1\" in rev-parse) pwd;; symbolic-ref) echo dev;; status) exit 0;; *) exit 2;; esac\n")
         (bin_dir / "git").chmod(0o700)
         env = dict(self.environment, PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
-        result = subprocess.run(["/bin/bash", str(scripts / "warm-donor.sh")], cwd=self.main,
+        result = subprocess.run(donor, cwd=self.main,
                                 env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
         self.assertNotEqual(0, result.returncode)
         rows = self.rows("warm-donor")
@@ -187,13 +194,7 @@ class MaintenanceLogTests(unittest.TestCase):
         self.assertGreaterEqual(rows[-1]["duration_seconds"], 0.2)
 
     def test_bash_group_signal_matches_native(self):
-        # Exercise the real Bash entrypoint while git pull is a handled child.
-        scripts = self.main / "tools/scripts/worktree"
-        scripts.mkdir(parents=True)
-        shutil.copy2(LOGGER, self.main / "tools/scripts/maintenance_log.py")
-        shutil.copy2(SOURCE / "tools/scripts/worktree/warm-donor.sh", scripts / "warm-donor.sh")
-        (self.main / "tools/scripts/lib").mkdir()
-        library = self.main / "tools/scripts/lib/maintenance-log-lib.sh"
+        donor = self.warm_donor()
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         marker = self.root / "signals"
@@ -201,8 +202,10 @@ class MaintenanceLogTests(unittest.TestCase):
         fake_git = bin_dir / "git"
         fake_git.write_text(f"#!{sys.executable}\n" +
             "import os,signal,sys,time\nfrom pathlib import Path\n" +
+            "if sys.argv[1:] == ['rev-parse', '--show-toplevel']: print(os.getcwd()); sys.exit(0)\n" +
             "if sys.argv[1] == 'symbolic-ref': print('dev'); sys.exit(0)\n" +
             "if sys.argv[1] == 'status': sys.exit(0)\n" +
+            "if sys.argv[1:] != ['pull', '--ff-only', 'origin', 'dev']: sys.exit(2)\n" +
             f"marker=Path({str(marker)!r}); ready=Path({str(ready)!r})\n" +
             "count=[0]\n" +
             "def stop(*_):\n count[0]+=1; marker.write_text(str(count[0]))\n" +
@@ -212,13 +215,14 @@ class MaintenanceLogTests(unittest.TestCase):
         fake_git.chmod(0o700)
         env = dict(self.environment, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
         outcomes = []
+        unavailable = self.root / "unavailable-log-directory"
+        unavailable.touch()
         for logged in (False, True):
-            if logged:
-                shutil.copy2(SOURCE / "tools/scripts/lib/maintenance-log-lib.sh", library)
+            child_env = env if logged else dict(env, **{LOG_ENV: str(unavailable)})
             marker.unlink(missing_ok=True)
             ready.unlink(missing_ok=True)
-            with subprocess.Popen(["/bin/bash", str(scripts / "warm-donor.sh")], cwd=self.main,
-                                  env=env, start_new_session=True, stdout=subprocess.PIPE,
+            with subprocess.Popen(donor, cwd=self.main,
+                                  env=child_env, start_new_session=True, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE) as job:
                 deadline = time.monotonic() + 5
                 while not ready.exists() and time.monotonic() < deadline:
@@ -227,6 +231,7 @@ class MaintenanceLogTests(unittest.TestCase):
                 os.killpg(job.pid, signal.SIGTERM)
                 output = job.communicate(timeout=5)
                 outcomes.append((job.returncode, output, marker.read_text()))
+            self.assertEqual(['run_started'] if logged else [], [row['event'] for row in self.rows('warm-donor')])
         self.assertEqual(outcomes[0], outcomes[1])
         self.assertEqual("1", outcomes[1][2])
 
@@ -400,21 +405,18 @@ class MaintenanceLogTests(unittest.TestCase):
         self.assertEqual(self.rows('lean-cache-publish')[0]['run_id'], self.rows('inner')[-1]['parent_run_id'])
 
     def test_warm_donor_sigpipe_has_native_stderr(self):
-        scripts = self.main / 'tools/scripts/worktree'
-        scripts.mkdir(parents=True)
-        shutil.copy2(SOURCE / 'tools/scripts/worktree/warm-donor.sh', scripts / 'warm-donor.sh')
-        (self.main / 'tools/scripts/lib').mkdir()
-        shutil.copy2(LOGGER, self.main / 'tools/scripts/maintenance_log.py')
-        shutil.copy2(SOURCE / 'tools/scripts/lib/maintenance-log-lib.sh', self.main / 'tools/scripts/lib/maintenance-log-lib.sh')
+        donor = self.warm_donor()
         binary = self.root / 'bin'
         binary.mkdir()
-        (binary / 'git').write_text('#!/bin/sh\necho lane\n')
+        (binary / 'git').write_text('''#!/bin/sh
+if [ "$1" = rev-parse ]; then pwd; else echo lane; fi
+''')
         (binary / 'git').chmod(0o700)
         env = dict(self.environment, PATH=str(binary) + os.pathsep + os.environ['PATH'])
         read_fd, write_fd = os.pipe()
         os.close(read_fd)
         try:
-            result = subprocess.run(['/bin/bash', str(scripts / 'warm-donor.sh')], env=env,
+            result = subprocess.run(donor, env=env,
                                     stdout=write_fd, stderr=subprocess.PIPE, timeout=15)
         finally:
             os.close(write_fd)
@@ -422,15 +424,10 @@ class MaintenanceLogTests(unittest.TestCase):
         self.assertEqual(b'', result.stderr)
 
     def test_warm_donor_output_failure_is_not_success(self):
-        scripts = self.main / 'tools/scripts/worktree'
-        scripts.mkdir(parents=True)
-        shutil.copy2(SOURCE / 'tools/scripts/worktree/warm-donor.sh', scripts / 'warm-donor.sh')
-        (self.main / 'tools/scripts/lib').mkdir()
-        shutil.copy2(LOGGER, self.main / 'tools/scripts/maintenance_log.py')
-        shutil.copy2(SOURCE / 'tools/scripts/lib/maintenance-log-lib.sh', self.main / 'tools/scripts/lib/maintenance-log-lib.sh')
+        donor = self.warm_donor()
         binary = self.root / 'bin'
         binary.mkdir()
-        (binary / 'git').write_text('#!/bin/sh\nif [ "$1" = symbolic-ref ]; then echo dev; fi\nexit 0\n')
+        (binary / 'git').write_text('#!/bin/sh\ncase "$1" in rev-parse) pwd;; symbolic-ref) echo dev;; esac\nexit 0\n')
         (binary / 'make').write_text('#!/bin/sh\nexit 0\n')
         for path in binary.iterdir():
             path.chmod(0o700)
@@ -439,7 +436,7 @@ class MaintenanceLogTests(unittest.TestCase):
         output.touch()
         # A non-signal stdout write error must retain the receipt's failure status.
         with output.open('rb') as stream:
-            result = subprocess.run(['/bin/bash', str(scripts / 'warm-donor.sh')], env=env,
+            result = subprocess.run(donor, env=env,
                                     stdout=stream, stderr=subprocess.PIPE, timeout=15)
         self.assertNotEqual(0, result.returncode)
         self.assert_finished(result.returncode, 'warm-donor', self.rows('warm-donor')[0]['pid'])
