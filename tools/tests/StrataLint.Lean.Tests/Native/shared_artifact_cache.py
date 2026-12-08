@@ -20,6 +20,13 @@ class SharedArtifactCacheTests(unittest.TestCase):
             env = dict(os.environ, LAKE_CACHE_DIR=str(cache), LAKE_ARTIFACT_CACHE='true',
                        STRATALINT_LEAN_PRODUCER_DLL=str(ROOT / 'tools/StrataLint.Lean/bin/Release/net10.0/StrataLint.Lean.dll'),
                        COMPILE_LOG=str(compile_log), MATHLIB_NO_CACHE_ON_UPDATE='1', GIT_ALLOW_PROTOCOL='file')
+            mise_configs = [Path('Meta/warm-donor/mise.toml')]
+            reg_config = Path('.config/mise/conf.d/reg-interface.toml')
+            if (ROOT / reg_config).is_file():
+                mise_configs.append(reg_config)
+            env['MISE_CEILING_PATHS'] = str(base)
+            env['MISE_TRUSTED_CONFIG_PATHS'] = os.pathsep.join(
+                str(checkout / config.parent) for checkout in (main, reader) for config in mise_configs)
             for var in ('MAKEFLAGS', 'MAKELEVEL', 'STRATALINT_WARM_DONOR', 'FULL_BUILD',
                         'STRATALINT_ACCEPT_COLD_BUILD', 'STRATALINT_LEAN_CACHE_DONOR_REPOSITORY',
                         'TRURETURING_REG_CONFIG_DIR'):
@@ -57,8 +64,8 @@ class SharedArtifactCacheTests(unittest.TestCase):
             commit(mathlib)
             rev = call(mathlib, 'git', 'rev-parse', 'HEAD')
             write(main, '.gitignore', '.lake/\n')
-            for name in ('lean-toolchain', 'Makefile', 'tools/scripts/worktree/lean-cache-run.sh',
-                         'tools/scripts/worktree/warm-donor.sh', 'tools/scripts/worktree/lean-git/git'):
+            for name in ('lean-toolchain', 'Makefile', *mise_configs, 'tools/scripts/worktree/lean-cache-run.sh',
+                         'tools/scripts/worktree/lean-git/git'):
                 (main / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / name, main / name)
             write(main, 'lakefile.toml', f'name = "trureturing"\ndefaultTargets = ["Fixture"]\n'

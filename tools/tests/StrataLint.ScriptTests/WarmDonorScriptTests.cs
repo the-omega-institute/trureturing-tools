@@ -67,29 +67,34 @@ public sealed class WarmDonorScriptTests
     {
         var fixture = new TemporaryDirectory();
         var repository = Path.Combine(fixture.Path, "repository");
-        var script = Path.Combine(repository, "tools", "scripts", "worktree", "warm-donor.sh");
+        var donor = Path.Combine(TestRepositoryLayout.FindRoot(), "Meta", "warm-donor");
+        Assert.True(File.Exists(Path.Combine(donor, "mise.toml")), $"Missing warm-donor pin at {donor}");
         var bin = Path.Combine(fixture.Path, "bin");
         var calls = Path.Combine(fixture.Path, "calls");
         ScriptHarnessScratch.EnsureDirectory(bin);
-        ScriptHarnessScratch.CopyScriptInto(
-            Path.Combine(TestRepositoryLayout.FindRoot(), "tools/scripts/worktree/warm-donor.sh"),
-            script);
+        ScriptHarnessScratch.EnsureDirectory(repository);
         WriteExecutable(
             Path.Combine(bin, "git"),
-            "printf 'git %s\\n' \"$*\" >> \"$WARM_CALLS\"\n"
+            "if [ \"$*\" = 'rev-parse --show-toplevel' ]; then pwd -P; exit 0; fi\n"
+            + "printf 'git %s\\n' \"$*\" >> \"$WARM_CALLS\"\n"
             + "case \"$1\" in\n"
             + "  symbolic-ref) printf '%s\\n' \"$WARM_BRANCH\";;\n"
             + "  status) printf '%s' \"$WARM_STATUS\";;\n"
             + "  pull) exit \"$WARM_PULL_EXIT\";;\n"
+            + "  *) exit 64;;\n"
             + "esac");
         WriteExecutable(
             Path.Combine(bin, "make"),
             "printf 'make %s\\n' \"$*\" >> \"$WARM_CALLS\"\nexit \"$WARM_LEAN_EXIT\"");
         var process = TestProcessRunner.Run(
-            "/bin/bash",
+            "mise",
             [
-                "-c",
-                "FULL_BUILD=1 PATH=\"$1:$PATH\" WARM_CALLS=\"$2\" WARM_BRANCH=\"$3\" WARM_STATUS=\"$4\" WARM_PULL_EXIT=\"$5\" WARM_LEAN_EXIT=\"$6\" exec /bin/bash \"$7\"",
+                "-C", donor, "exec", "http:trureturing-lean-warm-donor", "--",
+                "/usr/bin/env", "-C", repository, "/bin/bash", "-c",
+                "donor=$(command -v trureturing-lean-warm-donor) || exit 127\n"
+                + "export FULL_BUILD=1 PATH=\"$1:$PATH\" TRURETURING_MAINTENANCE_LOG_DIR=\"$1/logs\"\n"
+                + "export WARM_CALLS=\"$2\" WARM_BRANCH=\"$3\" WARM_STATUS=\"$4\" WARM_PULL_EXIT=\"$5\" WARM_LEAN_EXIT=\"$6\"\n"
+                + "exec \"$donor\" --repository \"$PWD\"",
                 "warm-donor-test",
                 bin,
                 calls,
@@ -97,7 +102,6 @@ public sealed class WarmDonorScriptTests
                 status,
                 pullExit.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 leanExit.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                script,
             ],
             repository,
             TestBudgets.ScriptProcessHangGuard,

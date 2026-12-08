@@ -67,13 +67,15 @@ public sealed partial class MakeWorkflowTests
             $"\t@/bin/bash {LeanCacheEnsureScriptPath}",
             Recipe(makefile, "lean-cache-ensure"));
         Assert.Equal(
-            $"\t@/bin/bash {WarmDonorScriptPath}",
+            "\t@MISE_ACTIVATE_AGGRESSIVE=1 mise -C Meta/warm-donor exec http:trureturing-lean-warm-donor"
+            + " -- /usr/bin/env -C \"$(CURDIR)\" trureturing-lean-warm-donor --repository \"$(CURDIR)\"",
             Recipe(makefile, "warm-donor"));
-        var warmDonor = File.ReadAllText(Path.Combine(root, WarmDonorScriptPath));
-        Assert.Contains("git pull --ff-only origin dev", warmDonor, StringComparison.Ordinal);
-        Assert.Contains("make -C \"$ROOT\" lean", warmDonor, StringComparison.Ordinal);
-        Assert.DoesNotContain("lsof", warmDonor, StringComparison.Ordinal);
-        Assert.DoesNotContain("LeanCacheBusyProbe", warmDonor, StringComparison.Ordinal);
+        var warmPlan = TestProcessRunner.Run("make", ["-n", "warm-donor", "FULL_BUILD=1"], root,
+            BoundedProcessRunner.HangDetectionBudget, 64 * 1024);
+        Assert.Equal(0, warmPlan.ExitCode);
+        var planned = Encoding.UTF8.GetString(warmPlan.StandardOutput);
+        Assert.Contains("trureturing-lean-warm-donor --repository", planned, StringComparison.Ordinal);
+        Assert.DoesNotContain("install-tools.py", planned, StringComparison.Ordinal);
         foreach (var excludedCaller in new[]
         {
             WorktreeInitScriptPath,
@@ -81,10 +83,6 @@ public sealed partial class MakeWorkflowTests
         })
         {
             var excludedText = File.ReadAllText(Path.Combine(root, excludedCaller));
-            Assert.DoesNotContain(
-                WarmDonorScriptPath,
-                excludedText,
-                StringComparison.Ordinal);
             Assert.DoesNotContain(
                 "warm-donor",
                 excludedText,

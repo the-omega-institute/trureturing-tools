@@ -48,6 +48,7 @@ for retired in (
         "tools/scripts/worktree/test_lean_module_shards.py",
         "tools/scripts/worktree/test_lean_release_volumes.py",
         "tools/scripts/worktree/test_restore_observations.py",
+        "tools/scripts/worktree/warm-donor.sh",
         "tools/tests/StrataLint.ScriptTests/Fixtures/contribution_queue_contract.py",
 ):
     declarations = [line for line in lines if f'pattern = "{retired}"' in line]
@@ -96,6 +97,14 @@ profile_row = ('  { pattern = "Meta/admission-solution-projects/mise.toml", kind
                'verified_by = ["dotnet-test"], artifact_id = "none", runtime_disposition = "committed-source" },\n')
 at = next(i for i, row in enumerate(lines) if row.startswith('  { pattern = "') and row.split('"', 2)[1] > str(solution_profile))
 lines.insert(at, profile_row)
+donor = Path("Meta/warm-donor/mise.toml")
+donor_rows = [line for line in lines if f'pattern = "{donor}"' in line]
+if len(donor_rows) > 1:
+    raise ValueError(f"duplicate FILEMAP pattern in fixture: {donor}")
+if not donor_rows:
+    index = next(i for i, line in enumerate(lines)
+                 if line.startswith('  { pattern = "') and line.split('"', 2)[1] > str(donor))
+    lines.insert(index, '  { pattern = "Meta/warm-donor/mise.toml", kind = "program", admission_plane = "judge", produced_by = "none", consumed_by = ["automation", "developer"], verified_by = ["repository-policy"], artifact_id = "none", runtime_disposition = "committed-source" },\n')
 filemap.write_text("".join(lines))
 engineering = fixture / "Meta/engineering-projects.json"
 declarations = json.loads(engineering.read_bytes())
@@ -110,7 +119,24 @@ for name in ("StrataLint.Engineering.Tests", "StrataLint.TestEvidence.Tests"):
 assert not declarations.get("external_owned_tests")
 declarations["external_owned_tests"] = external
 engineering.write_text(json.dumps(declarations, indent=2, ensure_ascii=False) + "\n")
-subprocess.run(["git", "add", "--", lock, filemap, solution_pin, engineering, *(row[0] for row in queue_profiles)], cwd=fixture, check=True)
+(fixture / donor).parent.mkdir(parents=True, exist_ok=True)
+(fixture / donor).write_bytes((candidate / donor).read_bytes())
+makefile = fixture / "Makefile"
+make = makefile.read_text()
+old = "\t@/bin/bash tools/scripts/worktree/warm-donor.sh\n"
+released = ('\t@MISE_ACTIVATE_AGGRESSIVE=1 mise -C Meta/warm-donor exec http:trureturing-lean-warm-donor'
+            ' -- /usr/bin/env -C "$(CURDIR)" trureturing-lean-warm-donor --repository "$(CURDIR)"\n')
+if old in make:
+    if make.count(old) != 1 or "warm-donor: require-full-build\n" + old not in make:
+        raise ValueError("ambiguous consumer warm-donor recipe")
+    dependencies, = (line for line in make.splitlines(keepends=True)
+                     if line.startswith("$(filter-out ") and line.endswith(",$(TOOLS_TARGETS)): | install-tools\n"))
+    if "warm-donor" not in dependencies.split():
+        make = make.replace(dependencies, dependencies.replace(",$(TOOLS_TARGETS))", " warm-donor,$(TOOLS_TARGETS))"))
+    makefile.write_text(make.replace(old, released))
+elif "warm-donor: require-full-build\n" + released not in make:
+    raise ValueError("unrecognized consumer warm-donor recipe")
+subprocess.run(["git", "add", "--", lock, filemap, donor, makefile, solution_pin, engineering, *(row[0] for row in queue_profiles)], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
                 "commit", "--allow-empty", "-qm", "Test the candidate release"], cwd=fixture, check=True)
 subprocess.run([sys.executable, "-I", "-B", ".github/scripts/install-tools.py", "--archive",

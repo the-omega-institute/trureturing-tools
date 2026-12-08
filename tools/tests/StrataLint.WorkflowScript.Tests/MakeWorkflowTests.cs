@@ -15,8 +15,6 @@ public sealed partial class MakeWorkflowTests
         "tools/scripts/worktree/lean-cache-ensure.sh";
     private const string LeanCacheRunScriptPath =
         "tools/scripts/worktree/lean-cache-run.sh";
-    private const string WarmDonorScriptPath =
-        "tools/scripts/worktree/warm-donor.sh";
     private const string ReportConsumerScriptPath =
         "tools/scripts/report/report-consumer.sh";
     private const string ReportSupervisorScriptPath =
