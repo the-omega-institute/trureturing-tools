@@ -80,6 +80,12 @@ exec {shlex.quote(shutil.which("git"))} "$@"
             check=True, capture_output=True)
         self.producer_commit = subprocess.check_output(["git", "-C", str(self.root), "rev-parse", "HEAD"], text=True).strip()
 
+    def bundle_make(self):
+        # These Make targets exercise the legacy transport copied into the synthetic checkout.
+        return [shutil.which("make"), "-o", "install-tools", "-C", str(self.root),
+                "LEAN_CACHE_PUBLISHER=bundle", "LEAN_COMPILER_CACHE=bundle",
+                "TRURETURING_REG_CONFIG_DIR=" + str(ROOT / ".config/mise/conf.d")]
+
     def transport_environment(self, run="123", **extra):
         head = subprocess.check_output(["git", "-C", str(self.root), "rev-parse", "HEAD"], text=True).strip()
         dev = {"name": "dev", "protected": True, "commit": {"sha": head}}
@@ -92,11 +98,7 @@ exec {shlex.quote(shutil.which("git"))} "$@"
                     ["git", "-C", str(self.root), "status", "--porcelain"], text=True),
                 FAKE_NATIVE_TRACKED_STATUS=subprocess.check_output(
                     ["git", "-C", str(self.root), "status", "--porcelain", "--untracked-files=no"], text=True))
-        # These cases exercise the bundled transport copied into the synthetic checkout.
-        # Resolve the Makefile's Reg prerequisite from the selected consumer.
-        bundle = {"LEAN_CACHE_PUBLISHER": "bundle", "LEAN_COMPILER_CACHE": "bundle",
-                  "TRURETURING_REG_CONFIG_DIR": str(ROOT / ".config/mise/conf.d")}
-        return {**os.environ, **bundle, "FULL_BUILD": "1", "STRATALINT_CACHE_REPO": "fixture/cache", "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
+        return {**os.environ, "FULL_BUILD": "1", "STRATALINT_CACHE_REPO": "fixture/cache", "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
             "HOME": str(self.root), "FAKE_BUILD_LOG": str(self.root / "build-runs"),
             "FAKE_REMOTE": str(self.remote), "GITHUB_SHA": head, "GITHUB_RUN_ID": run,
             "GITHUB_ACTIONS": "true", "FAKE_DEV_BRANCH": json.dumps(dev),
@@ -821,7 +823,7 @@ subprocess.run = transfer_run
                 if entry == "script":
                     result = self.transport("fetch", **environment)
                 else:
-                    result = subprocess.run([shutil.which("make"), "-o", "install-tools", "-C", str(self.root),
+                    result = subprocess.run([*self.bundle_make(),
                         "lean-cache-from-github-without-mathlib", "LEAN_CACHE_REPOSITORY=" + str(self.root)],
                         text=True, capture_output=True,
                         env=self.transport_environment(GITHUB_ACTIONS="false", **environment))

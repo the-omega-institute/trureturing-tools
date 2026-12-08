@@ -18,12 +18,18 @@ def executed(command, root):
 
 
 def transport_cases(command, root, *, original=False):
-    environment = os.environ.copy()
-    if original:
-        environment.update(LEAN_COMPILER_CACHE="bundle", LEAN_CACHE_PUBLISHER="bundle",
-                           TRURETURING_REG_CONFIG_DIR=str(root / ".config/mise/conf.d"))
     listed = subprocess.check_output([*command, "--list"], cwd=root, text=True).splitlines()
-    run = subprocess.run([*command, "-v", "TransportTests"], cwd=root, capture_output=True, text=True, env=environment)
+    environment = os.environ.copy()
+    with tempfile.TemporaryDirectory() as directory:
+        if original:
+            # The old cases invoke the installed Makefile without its new runtime selections.
+            # Scope those variables to the two Make targets so direct shell tests keep their environment.
+            selections = Path(directory) / "release-fixture.mk"
+            selections.write_text("ifneq ($(filter lean-cache-to-github-without-mathlib lean-cache-from-github-without-mathlib,$(MAKECMDGOALS)),)\n"
+                                  "LEAN_CACHE_PUBLISHER := bundle\nLEAN_COMPILER_CACHE := bundle\n"
+                                  "TRURETURING_REG_CONFIG_DIR := $(RELEASE_FIXTURE_REG)\nendif\n")
+            environment.update(MAKEFILES=str(selections), RELEASE_FIXTURE_REG=str(root / ".config/mise/conf.d"))
+        run = subprocess.run([*command, "-v", "TransportTests"], cwd=root, capture_output=True, text=True, env=environment)
     output = run.stdout + run.stderr
     print(output, end="", flush=True)
     run.check_returncode()
