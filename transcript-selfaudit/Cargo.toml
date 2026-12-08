@@ -1,0 +1,12 @@
+[package]
+name = "trureturing-transcript-selfaudit"
+version = "0.1.0-alpha.1"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+fancy-regex = "=0.20.2"
+serde_json = { version = "=1.0.157", features = ["arbitrary_precision"] }
+unicode-general-category = "=1.1.0"
+verus_builtin_macros = "=0.0.0-2026-11-22-0344"
