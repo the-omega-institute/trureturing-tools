@@ -60,8 +60,9 @@ internal static class DagLedgerAlignWriter
                     };
                 }
                 planned.Add(path, record);
-                if (current is null || options.RefreshAnnotations
-                    || previousPairs.ContainsKey(path) && existing!.StatementId != record.StatementId)
+                if (existing is null || options.RefreshAnnotations
+                    || existing.StatementId != record.StatementId
+                        && (previousPairs.ContainsKey(path) || HasSharedMeasuredDeclaration(existing, record)))
                     measurementReports.Add(path, report);
             }
             if (!options.Retirements.IsEmpty)
@@ -87,7 +88,9 @@ internal static class DagLedgerAlignWriter
                     if (LeanSourceCatalog.ParseFileImports(file).Contains(LeanImportClosure.ModuleName(retired)))
                         throw new InvalidOperationException($"module {file.Path.Value} still imports retired registration {retired.Value}");
             }
-            var mathlibOnly = (measure ?? FrozenDependencyMeasurement.Attach)(root, measurementReports, planned);
+            var mathlibOnly = measure is not null ? measure(root, measurementReports, planned)
+                : FrozenDependencyMeasurement.Attach(root, measurementReports, planned, options.RefreshAnnotations
+                    ? Environment.GetEnvironmentVariable("STRATALINT_FROZEN_REFRESH_MEASURER") : null);
             foreach (var (path, record) in planned)
             {
                 FrozenStateRecord.ValidateDeclarations(record.Declarations);
@@ -133,6 +136,14 @@ internal static class DagLedgerAlignWriter
             return new(false, Summary(0, 0, 0, 0, 1), "LEDGER_ALIGN_FAILED " + exception.Message
                 + (exception.InnerException is null ? string.Empty : " Cause: " + exception.InnerException.Message) + "\n");
         }
+    }
+
+    private static bool HasSharedMeasuredDeclaration(FrozenStateRecord existing, FrozenStateRecord candidate)
+    {
+        var measuredIdentities = existing.Declarations
+            .Where(static declaration => declaration.Axioms is not null || declaration.Libraries is not null)
+            .Select(static declaration => declaration.Identity).ToHashSet();
+        return candidate.Declarations.Any(declaration => measuredIdentities.Contains(declaration.Identity));
     }
 
     private static FrozenStateRecord LoadState(RepoPath path, ImmutableArray<byte> bytes) =>

@@ -11,7 +11,6 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("StrataLint.Lean.Tests")]
 [assembly: InternalsVisibleTo("StrataLint.LeanCacheScript.Tests")]
 [assembly: InternalsVisibleTo("StrataLint.LeanReportScript.Tests")]
-[assembly: InternalsVisibleTo("StrataLint.PrScript.Tests")]
 [assembly: InternalsVisibleTo("StrataLint.ProcessTestSupport")]
 [assembly: InternalsVisibleTo("StrataLint.ReportSupervisor.Tests")]
 [assembly: InternalsVisibleTo("StrataLint.RepositoryTopology.Tests")]
