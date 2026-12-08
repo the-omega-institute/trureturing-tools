@@ -33,7 +33,7 @@ def main():
         # Keep unittest discovery, per-case invocation and the native ensure-cache fixtures
         # available to the original managed callers.
         sys.argv = ["lean_seed_contract.py", *remaining]
-        runpy.run_module("lean_seed_contract", run_name="__main__")
+        runpy.run_module("lean_seed_contract", run_name="__main__", alter_sys=True)
         return 0
     suite = unittest.defaultTestLoader.loadTestsFromName(SUITES[args.suite])
     return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1

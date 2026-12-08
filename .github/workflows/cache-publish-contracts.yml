@@ -34,6 +34,9 @@ jobs:
           ref: afbd4d4bd82d8c2782dab45f62fdf8f4b6e0c9a4
           path: host
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
       - name: Install the consumer's published tools
         working-directory: host
         env:
