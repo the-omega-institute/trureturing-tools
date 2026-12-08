@@ -76,9 +76,7 @@ public sealed partial class MakeWorkflowTests
         if (OperatingSystem.IsWindows()) return;
         using var temporary = new TemporaryDirectory();
         var root = temporary.Path;
-        var script = Path.Combine(root, ScribeContentChecksScriptPath);
-        Directory.CreateDirectory(Path.GetDirectoryName(script)!);
-        File.Copy(Path.Combine(TestRepositoryLayout.FindRoot(), ScribeContentChecksScriptPath), script);
+        var script = TestExecutable.ScribeContentChecks(TestRepositoryLayout.FindRoot());
         if (changedPath.Length > 0)
         {
             var changed = Path.Combine(root, changedPath);
@@ -98,7 +96,7 @@ public sealed partial class MakeWorkflowTests
         WriteExecutable(Path.Combine(bin, "git"), "#!/bin/bash\nexit 93\n");
         WriteExecutable(Path.Combine(bin, "dotnet"), "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$SCRIBE_LOG\"\n");
         ProcessOutput Run(params string[] selection) => TestProcessRunner.Run("/usr/bin/env",
-            [$"PATH={bin}:/usr/bin:/bin", $"SCRIBE_LOG={log}", "BASE=unavailable",
+            [$"TRURETURING_SCRIBE_CONTENT_ROOT={root}", $"PATH={bin}:/usr/bin:/bin", $"SCRIBE_LOG={log}", "BASE=unavailable",
              "/bin/bash", script, report, dll, .. selection, targets], root, BoundedProcessRunner.HangDetectionBudget, 64 * 1024);
         var result = Run(paths);
         Assert.True(result.ExitCode == 0, Encoding.UTF8.GetString(result.StandardError));
@@ -140,8 +138,8 @@ public sealed partial class MakeWorkflowTests
         WriteExecutable(Path.Combine(bin, "dotnet"),
             "#!/bin/bash\nprintf 'check output\\n'\nprintf 'check error\\n' >&2\nexit \"$CHILD_EXIT\"\n");
         var result = TestProcessRunner.Run("/usr/bin/env",
-            [$"PATH={bin}:/usr/bin:/bin", $"CHILD_EXIT={childExit}", "/bin/bash",
-             Path.Combine(TestRepositoryLayout.FindRoot(), ScribeContentChecksScriptPath), report, dll, paths, targets],
+            [$"TRURETURING_SCRIBE_CONTENT_ROOT={root.Path}", $"PATH={bin}:/usr/bin:/bin", $"CHILD_EXIT={childExit}", "/bin/bash",
+             TestExecutable.ScribeContentChecks(TestRepositoryLayout.FindRoot()), report, dll, paths, targets],
             root.Path, BoundedProcessRunner.HangDetectionBudget, 64 * 1024);
         Assert.Equal(childExit, result.ExitCode);
         Assert.Equal("check output\n", Encoding.UTF8.GetString(result.StandardOutput));

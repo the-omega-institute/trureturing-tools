@@ -16,7 +16,7 @@ public sealed partial class LeanReportInputScriptTests
     private const string BlueprintSourcePath = "Blueprint/D5/Probe.scribe.cs";
     private const string ScribeSourcePath = "tools/StrataLint.Scribe/Emission/FixtureEmitter.cs";
     private const string ScribeContentChecksPath =
-        "tools/scripts/workflow/scribe-content-checks.sh";
+        ".github/scripts/scribe-content-checks.sh";
     private static readonly string PairScriptPath = string.Join(
         '/', "tools", "scripts", "lean-report-pair.sh");
     private const string SupervisorScriptPath = "tools/scripts/report/report-supervisor.sh";

@@ -210,7 +210,7 @@ public static class LeanReportRegistrationFixture
                 },
                 {
                   "optional": true,
-                  "pattern": "tools/scripts/workflow/scribe-content-checks.sh"
+                  "pattern": ".github/scripts/scribe-content-checks.sh"
                 },
                 {
                   "optional": true,

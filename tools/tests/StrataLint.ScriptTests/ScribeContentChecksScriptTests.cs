@@ -44,7 +44,6 @@ public sealed class ScribeContentChecksScriptTests
     private sealed class ScribeContentFixture : IDisposable
     {
         private const string InputHelperPath = "tools/scripts/report/lean-report-input.sh";
-        private const string ContentChecksPath = "tools/scripts/workflow/scribe-content-checks.sh";
         private const string CacheInputPath = "tools/scripts/worktree/lean-cache-input.sh";
         private const string CacheFetcherPath = "tools/scripts/worktree/lean-cache-publish.sh";
         private readonly TemporaryDirectory temporary = new();
@@ -73,8 +72,6 @@ public sealed class ScribeContentChecksScriptTests
             ScriptHarnessScratch.WriteScratchText(paths, "Blueprint/D5/with spaces.scribe.cs\0");
             ScriptHarnessScratch.CopyScriptInto(
                 Path.Combine(TestRepositoryLayout.FindRoot(), InputHelperPath), Path.Combine(repository, InputHelperPath));
-            ScriptHarnessScratch.CopyScriptInto(
-                Path.Combine(TestRepositoryLayout.FindRoot(), ContentChecksPath), Path.Combine(repository, ContentChecksPath));
             ScriptHarnessScratch.CopyScriptInto(
                 Path.Combine(TestRepositoryLayout.FindRoot(), CacheInputPath), Path.Combine(repository, CacheInputPath));
             ScriptHarnessScratch.CopyScriptInto(
@@ -126,11 +123,11 @@ public sealed class ScribeContentChecksScriptTests
 
         private ProcessOutput Run(int childExit, string[] pathArguments) => TestProcessRunner.Run(
             "/bin/bash",
-            ["-c", "ORIGINAL_PATH=\"$PATH\" PATH=\"$1:$PATH\" SCRIBE_LOG=\"$2\" "
+            ["-c", "TRURETURING_SCRIBE_CONTENT_ROOT=\"$PWD\" ORIGINAL_PATH=\"$PATH\" PATH=\"$1:$PATH\" SCRIBE_LOG=\"$2\" "
                 + "SCRIBE_EXIT=\"$3\" SCRIBE_FIXTURE_DLL=\"$6\" "
                 + "exec /bin/bash \"$4\" \"$5\" \"$6\" \"${@:7}\"",
                 "scribe-current", bin, log, childExit.ToString(CultureInfo.InvariantCulture),
-                Path.Combine(repository, ContentChecksPath), report, scribe, .. pathArguments, targets],
+                TestExecutable.ScribeContentChecks(TestRepositoryLayout.FindRoot()), report, scribe, .. pathArguments, targets],
             repository, TestBudgets.ScriptProcessHangGuard, 1024 * 1024);
 
         private void Write(string relativePath, string contents)

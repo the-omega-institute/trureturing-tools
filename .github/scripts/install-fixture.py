@@ -31,6 +31,7 @@ for retired in (
         "tools/scripts/workflow/ci-entry-test.sh",
         "tools/scripts/workflow/ci-entry.sh",
         "tools/scripts/workflow/ci_required.py",
+        "tools/scripts/workflow/scribe-content-checks.sh",
         "tools/scripts/workflow/test_ci_checks.py",
         "tools/scripts/workflow/test_ci_compute.py",
         "tools/scripts/workflow/test_ci_contract.py",

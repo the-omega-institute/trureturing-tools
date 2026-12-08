@@ -1,5 +1,6 @@
 """Exercise the producer's test suites and its pinned consumer contracts."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+from urllib.request import urlopen
 
 
 STANDALONE = (
@@ -148,6 +150,18 @@ def contract(shard):
                           and ET.parse(p).findtext(".//IsTestProject") == "true")[int(shard)::4]
         if shard == "0" or {"StrataLint.Cache.Native.Tests", "StrataLint.ScriptTests", "StrataLint.Tests"}.intersection(selected):
             install_lean()
+        if {"StrataLint.ScriptTests", "StrataLint.WorkflowScript.Tests"}.intersection(selected):
+            # The pinned historical CI host predates the public Scribe component profile.
+            tag = "scribe-content-checks-v0.1.0-alpha.1.pr.47"
+            url = f"https://github.com/the-omega-institute/trureturing-harness-scribe/releases/download/{tag}/scribe-content-checks"
+            with urlopen(url) as response:
+                program = response.read()
+            if hashlib.sha256(program).hexdigest() != "4dbc71d4194159b99bdf30215ec3c3a7857fe7aeb1604a69ca76ea8dc5923ae7":
+                raise ValueError("Scribe content-checks release digest mismatch")
+            executable = Path("build/test-components/scribe-content-checks").resolve()
+            executable.parent.mkdir(parents=True, exist_ok=True)
+            executable.write_bytes(program)
+            os.environ["TRURETURING_TEST_SCRIBE_CONTENT_CHECKS"] = str(executable)
         for name in selected:
             test_project(name)
         if shard == "0":
