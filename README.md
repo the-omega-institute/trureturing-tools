@@ -21,6 +21,16 @@ exact candidate and pins its SHA-256 in a fixed consumer checkout. The real
 consumer installer verifies and installs the archive before CI runs the
 registered units and additional candidate test projects.
 
+The current host runs PR open and watch through Chrono PR. To replay the former
+Shell command and its tests, check out trureturing at
+`2f227f59cd917eb82b963196bd7fe4e76e8c1015` and run the following from its root.
+The checkout pins the release containing both the script and the test assembly.
+
+```sh
+make install-tools
+dotnet test tools/tests/StrataLint.PrScript.Tests/StrataLint.PrScript.Tests.csproj --configuration Release
+```
+
 The tools repository owns the tool build, regression tests and release workflows.
 The consuming repository owns CI for its Lean and Scribe source, FILEMAP,
 frozen statements, cache publication and Scribe resources. Its workflows

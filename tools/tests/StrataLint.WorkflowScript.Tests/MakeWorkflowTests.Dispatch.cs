@@ -148,7 +148,6 @@ public sealed partial class MakeWorkflowTests
         Assert.Contains("WORKTREE_DEST = $(if $(DEST)", makefile, StringComparison.Ordinal);
         Assert.DoesNotContain("$(origin PATH)", makefile, StringComparison.Ordinal);
         Assert.DoesNotContain("$(PATH)", makefile, StringComparison.Ordinal);
-        Assert.Contains(PrOpenScriptPath, Recipe(makefile, "pr-open"), StringComparison.Ordinal);
         Assert.Contains("--head \"$(HEAD)\"", Recipe(makefile, "pr-open"), StringComparison.Ordinal);
         Assert.DoesNotContain("pr-update", makefile, StringComparison.Ordinal);
         var forwarded = new[] { "filemap-conform", "compiled-judge-test" };
@@ -170,8 +169,6 @@ public sealed partial class MakeWorkflowTests
         var openRecipe = Recipe(makefile, "pr-open");
         var watchRecipe = Recipe(makefile, "pr-watch");
 
-        Assert.Single(Regex.Matches(openRecipe, Regex.Escape(PrOpenScriptPath)));
-        Assert.Single(Regex.Matches(watchRecipe, Regex.Escape(PrWatchScriptPath)));
         Assert.Contains("AUTO_MERGE ?= 1", makefile, StringComparison.Ordinal);
         Assert.Contains("pr: pr-open", makefile, StringComparison.Ordinal);
         Assert.Contains("$(if $(filter 1,$(DRAFT)),--draft,", openRecipe, StringComparison.Ordinal);

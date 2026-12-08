@@ -29,8 +29,6 @@ public sealed partial class MakeWorkflowTests
         "tools/scripts/update-renderer-contract.sh";
     private const string ToolsMakefilePath = "tools/Makefile";
     private const string CheckFastFilterVariable = "CHECK_FAST_FILTER :=";
-    private const string PrOpenScriptPath = "tools/scripts/pr.sh open";
-    private const string PrWatchScriptPath = "tools/scripts/pr.sh watch";
 
     private static readonly string[] RootTargets =
     [
