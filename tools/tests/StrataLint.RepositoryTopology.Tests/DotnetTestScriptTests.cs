@@ -112,10 +112,11 @@ public sealed class DotnetTestScriptTests
             set -euo pipefail
             [[ "$1" == solution-project-tests && "$2" == --results-directory ]]
             [[ -f "$3/selected.trx" ]]
+            [[ "$4" == --candidate-products && "$5" == "$DOTNET_TEST_CANDIDATE_PRODUCTS" ]]
             if [[ -n "$DOTNET_TEST_EXPECT_FILTER" ]]; then
-              [[ $# -eq 5 && "$4" == --filter && "$5" == "$DOTNET_TEST_EXPECT_FILTER" ]]
+              [[ $# -eq 7 && "$6" == --filter && "$7" == "$DOTNET_TEST_EXPECT_FILTER" ]]
             else
-              [[ $# -eq 3 ]]
+              [[ $# -eq 5 ]]
             fi
             cp "$DOTNET_TEST_ISSUED_TRX" "$3/issued.trx"
             printf 'admission\n' >> "$DOTNET_TEST_LOG"
@@ -139,6 +140,7 @@ public sealed class DotnetTestScriptTests
             ["-u", "MAKEFLAGS", "-u", "MAKEOVERRIDES", "-u", "TEST_PROJECT", "-u", "TEST_FILTER",
                 $"PATH={binDirectory}:/usr/bin:/bin", $"REAL_DOTNET={Encoding.UTF8.GetString(dotnetPath.StandardOutput).Trim()}",
                 $"DOTNET_TEST_LOG={log}", $"DOTNET_TEST_FIXTURE_TRX={trx}",
+                $"DOTNET_TEST_CANDIDATE_PRODUCTS={Path.Combine(root, "tools/StrataLint.TestEvidence/bin/Release/net10.0")}",
                 $"DOTNET_TEST_ISSUED_TRX={issuedTrx}", $"DOTNET_TEST_EXPECT_FILTER={filter}",
                 $"TEST_RESULTS_DIRECTORY={results}",
                 "make", "--no-print-directory", "-C", "tools", "test", $"TEST_PROJECT={target}", $"TEST_FILTER={filter}"],
