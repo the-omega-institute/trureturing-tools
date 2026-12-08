@@ -5,6 +5,7 @@ on:
       - 'cache-publish-contracts/**'
       - '.github/scripts/package-cache-publish-contracts.py'
       - '.github/scripts/compare-cache-publish-contracts.py'
+      - '.github/scripts/verify-default-release-fetch.py'
       - '.github/workflows/cache-publish-contracts.yml'
   push:
     branches: [dev]
@@ -12,6 +13,7 @@ on:
       - 'cache-publish-contracts/**'
       - '.github/scripts/package-cache-publish-contracts.py'
       - '.github/scripts/compare-cache-publish-contracts.py'
+      - '.github/scripts/verify-default-release-fetch.py'
       - '.github/workflows/cache-publish-contracts.yml'
 permissions:
   contents: read
@@ -34,6 +36,15 @@ jobs:
           ref: afbd4d4bd82d8c2782dab45f62fdf8f4b6e0c9a4
           path: host
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        with:
+          version: '2026.11.12'
+          cache: false
+          env: false
+          install: false
       - name: Install the consumer's published tools
         working-directory: host
         env:
@@ -46,6 +57,11 @@ jobs:
           echo "$digest  $RUNNER_TEMP/trureturing-tools.tar.gz" | shasum -a 256 -c -
           tar -xzf "$RUNNER_TEMP/trureturing-tools.tar.gz"
       - name: Build the independent asset and run the installed suites
+        env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/host
+          MISE_DATA_DIR: ${{ runner.temp }}/contracts-mise/data
+          MISE_STATE_DIR: ${{ runner.temp }}/contracts-mise/state
+          MISE_CACHE_DIR: ${{ runner.temp }}/contracts-mise/cache
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/trureturing-cache-publish-contracts.tar.gz"
@@ -53,6 +69,7 @@ jobs:
           directory="$RUNNER_TEMP/cache-publish-contracts"
           mkdir "$directory"
           tar -xzf "$archive" -C "$directory"
+          python3 -I -B candidate/.github/scripts/verify-default-release-fetch.py host "$directory/lib" "$RUNNER_TEMP/release-fetch"
           python3 candidate/.github/scripts/compare-cache-publish-contracts.py "$directory/bin/trureturing-cache-publish-contracts" "$GITHUB_WORKSPACE/host"
       - uses: actions/upload-artifact@v7.0.2
         with:
