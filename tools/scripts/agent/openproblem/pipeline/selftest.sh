@@ -31,7 +31,7 @@ STUB
 cat > "$t/bin/git" <<'STUB'
 #!/bin/bash
 case " $* " in
-  *' worktree list --porcelain '*) printf 'worktree %s/repo\nHEAD %040d\nbranch refs/heads/dev\n' "$OP_TEST_ROOT" 0;;
+  *' worktree list --porcelain -z '*) printf 'worktree %s\0HEAD %040d\0branch refs/heads/dev\0\0' "${OP_TEST_MAIN:-$OP_TEST_ROOT/repo}" 0;;
   *' rev-parse --is-bare-repository '*) echo false;;
   *' rev-parse --show-toplevel '*) echo "$OP_TEST_ROOT/repo";;
   *' rev-list --count '*) echo "${OP_TEST_AHEAD:-0}";;
@@ -314,7 +314,65 @@ STUB
     echo '22 1 python3 /runtime/nyx.py ask /brief /out' > "$t/ps-rows"
     if [ "$tool" = gptpro-search ]; then run four deep; else run; fi
     rc=$?; check 'external broker request blocks' test "$rc" -eq 15
-    check 'broker lock released on failure' test ! -d "$OP_STATE/gptpro.lock";;
+    check 'broker lock released on failure' test ! -d "$OP_STATE/gptpro.lock"
+
+    rm "$t/nyx-fail"
+    export OP_TEST_MAIN="$t/main checkout"
+    profile=$OP_TEST_MAIN/.config/mise/conf.d/nyx-broker.toml
+    mkdir -p "$(dirname "$profile")"
+    touch "$profile"
+    cat > "$t/bin/mise" <<'STUB'
+#!/bin/bash
+[[ $# -eq 6 && "$1" = --quiet && "$2" = -C && "$3" = "$OP_TEST_MAIN" &&
+   "$4" = install-into && "$5" = http:trureturing-nyx-broker &&
+   "$6" = "$OP_STATE/gptpro.lock/broker" ]] || exit 94
+[[ ! -e "$OP_TEST_ROOT/bad-profile" ]] || exit 1
+mkdir "$6" && cp "$OP_TEST_ROOT/bin/trureturing-nyx-broker" "$6/"
+STUB
+    cat > "$t/bin/trureturing-nyx-broker" <<'STUB'
+#!/bin/bash
+[[ "$1" = ask && -f "$2" && -d "$OP_STATE/gptpro.lock" ]] || exit 96
+printf 'selected answer' > "$3"
+STUB
+    chmod +x "$t/bin/mise" "$t/bin/trureturing-nyx-broker"
+    legacy=$t/repo/tools/scripts/agent/nyx/nyx.py
+    mv "$legacy" "$legacy.saved"
+    request() {
+      if [ "$tool" = gptpro-search ]; then run selected deep; else run; fi
+    }
+    for process in \
+      '/runtime/trureturing-nyx-broker ask /brief /out' \
+      'mise --quiet exec http:trureturing-nyx-broker -- trureturing-nyx-broker ask /brief /out' \
+      'bash /runtime/nyx-seat.sh /brief /out' \
+      '/bin/bash /runtime/run-oracle-worker.sh /brief /out'; do
+      printf '22 1 %s\n' "$process" > "$t/ps-rows"
+      request; rc=$?; check "active request blocks ($process)" test "$rc" -eq 15
+    done
+    cat > "$t/ps-rows" <<'ROWS'
+22 1 mise --quiet exec http:trureturing-nyx-broker -- echo trureturing-nyx-broker ask /brief /out
+23 1 /runtime/trureturing-nyx-broker pools
+24 1 /runtime/trureturing-nyx-broker ask --help
+25 1 python3 /runtime/unrelated.py /runtime/nyx.py ask /brief /out
+26 1 bash -c 'bash /runtime/nyx-seat.sh /brief /out'
+27 1 bash /runtime/wrapper.sh run-oracle-worker.sh /brief /out
+ROWS
+    touch "$t/bad-profile"
+    request; rc=$?; check 'selection error propagates without legacy fallback' test "$rc" -eq 16
+    rm "$t/bad-profile"
+    request; rc=$?; check 'selected broker succeeds amid unrelated process arguments' test "$rc" -eq 0
+    if [ "$tool" = gptpro-search ]; then
+      answer=$OP_SCRATCH/results/gptpro-search-selected.out
+    else
+      answer=$OP_SCRATCH/results/review-one-quality-r1.out
+    fi
+    check 'selected answer written' grep -Fxq 'selected answer' "$answer"
+
+    mv "$legacy.saved" "$legacy"
+    rm "$profile"
+    if [ "$tool" = gptpro-queue ]; then
+      printf 'one quality 1 12\n' > "$OP_SCRATCH/gptpro-queue.txt"
+    fi
+    request; rc=$?; check 'withdrawal restores the installed Python route' test "$rc" -eq 0;;
   *) echo "FAIL unknown selftest $tool"; fails=$((fails+1));;
 esac
 echo "SELFTEST_FAILS=$fails"

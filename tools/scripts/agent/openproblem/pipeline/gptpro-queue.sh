@@ -6,7 +6,7 @@ set -uo pipefail
 [ "$#" -eq 0 ] || op_fail 10 USAGE gptpro-queue.sh
 op_init; op_scratch
 Q=${OP_GPTPRO_QUEUE:-$OP_SCRATCH/gptpro-queue.txt}
-op_file "$Q"; op_file "$OP_REPO/tools/scripts/agent/nyx/nyx.py"
+op_file "$Q"; op_gptpro_init
 if [ -n "${OP_REVIEW_PREPARE:-}" ]; then
   op_file "$OP_REVIEW_PREPARE"
   [ -x "$OP_REVIEW_PREPARE" ] || op_fail 11 NOT_EXECUTABLE "$OP_REVIEW_PREPARE"
@@ -14,6 +14,8 @@ fi
 # Keep the head line until its request completes; a failed request remains retryable.
 op_lock "$OP_SCRATCH/gptpro-queue.lock" || op_fail 15 LOCK_TIMEOUT gptpro-queue.lock
 trap 'rmdir "$OP_SCRATCH/gptpro-queue.lock"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 while :; do
   line=$(head -1 "$Q") || op_fail 16 IO_ERROR queue
   [ -n "$line" ] || { echo QUEUE_EMPTY; exit 0; }

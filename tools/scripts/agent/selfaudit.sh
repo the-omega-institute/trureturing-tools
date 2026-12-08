@@ -45,14 +45,26 @@ path,n=sys.argv[1],int(sys.argv[2])
 # ---- 唯一真源:三种违规形的判据 ------------------------------------------
 LONG=r'(^|;|&&|\|\s*)\s*(bash [^\n]*(land\.sh|run-codex-worker\.sh)'\
      r'|make (lean|gate|ingest|cover|deposit|emit|test)\b'\
-     r'|python3 [^\n]*(nyx\.py ask|run-oracle-worker\.py)(?![^\n;|&]*--help)|dotnet test(?![^\n;|&]*--help))'
+     r'|dotnet test(?![^\n;|&]*--help))'
+PROGRAM = r'(?:[^\s;|&]*/)?trureturing-nyx-broker'
+ORACLE_LONG = (
+    r'(?:^|[\n;|&]|\$\()\s*'
+    r'(?:(?:[^\s;|&]*/)?mise\s+(?:(?:-q|--quiet|-C\s+\S+|--cd\s+\S+)\s+)*'
+    r'exec\s+http:trureturing-nyx-broker\s+--\s+' + PROGRAM + r'\s+ask'
+    r'|' + PROGRAM + r'\s+ask'
+    r'|(?:[^\s;|&]*/)?python3\s+(?:-[BEIObsSuvx]+\s+)*(?:--\s+)?'
+    r'(?:[^\s;|&]*/)?(?:nyx\.py\s+ask|run-oracle-worker\.py))'
+    r'(?=[\s;|&)]|$)(?![^\n;|&]*(?<!\S)(?:--help|-h)(?=[\s;|&)]|$))'
+)
 
-def normalize(cmd):
-    """剥 heredoc 体与引号字面量,只留命令位置的字节。
-    引号字面量必须剥:grep 模式串里的 `\\|make lean`、echo 文本、python -c 体
-    都会被误判为命令位置(2026-08-29 实测 5 条报告中 4 条为此类假阳)。"""
+def normalize(cmd, quoted=None):
+    """剥 heredoc 体与引号内的命令分隔符。"""
     b=re.sub(r"<<'?([A-Z]+)'?.*?\n\1(\n|$)",'',cmd,flags=re.S)
-    return re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"",' ',b)
+    return re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", quoted or ' ', b)
+
+def oracle_literal(match):
+    value = match[0][1:-1]
+    return value if value in ('-h', '--help') else '_quoted_'
 
 # 器律⑥‴:宿主的后台作业**完成时必定通知**,故任何针对「宿主任务输出路径」的
 # 等待都是第二条通道。分界必须精确,否则把「消费产物」误判为「等待」:
@@ -66,7 +78,7 @@ def judge(cmd,bg):
     """→ (违规i, 违规ii, 违规iii)。所有消费者共用此函数,自测亦然。"""
     b=normalize(cmd)
     viol_i   = any(re.search(r'&\s*$',ln) for ln in b.split('\n')) and 'wait' not in b
-    viol_ii  = (not bg) and bool(re.search(LONG,b))
+    viol_ii  = (not bg) and bool(re.search(LONG,b) or re.search(ORACLE_LONG, normalize(cmd, oracle_literal)))
     viol_iii = bool(re.search(SLEEP,b)) and bool(re.search(TASKPATH,b))
     return viol_i, viol_ii, viol_iii
 # -------------------------------------------------------------------------
@@ -83,6 +95,15 @@ if path=='--selftest':
       ("负 引号内(命令位置)",  'echo "step 1; make lean; step 2"',      False, (False,False,False)),
       ("真ii 前台 oracle 提问", "python3 tools/scripts/agent/nyx/nyx.py ask b.md a.txt", False, (False,True,False)),
       ("负 --help 不是长任务",   "python3 tools/scripts/agent/nyx/nyx.py ask --help 2>&1 | head -3", False, (False,False,False)),
+      ("真ii 前台历史 worker", "python3 -u /run/run-oracle-worker.py input", False, (False,True,False)),
+      ("真ii 前台 mise broker", 'cd "main checkout" && mise --quiet exec http:trureturing-nyx-broker -- trureturing-nyx-broker ask "brief file" "result file" > log', False, (False,True,False)),
+      ("真ii 前台 native broker", '/installed/trureturing-nyx-broker ask brief out', False, (False,True,False)),
+      ("负 mise 后台任务", "mise --quiet exec http:trureturing-nyx-broker -- trureturing-nyx-broker ask b a", True, (False,False,False)),
+      ("负 mise broker 帮助", "mise --quiet exec http:trureturing-nyx-broker -- trureturing-nyx-broker ask '--help' 2>&1 | head", False, (False,False,False)),
+      ("负 mise broker pools", "mise --quiet exec http:trureturing-nyx-broker -- trureturing-nyx-broker pools", False, (False,False,False)),
+      ("负 broker 只是参数", "mise --quiet exec http:trureturing-nyx-broker -- echo trureturing-nyx-broker ask b a", False, (False,False,False)),
+      ("负 历史 broker 只是参数", "python3 wrapper.py tools/scripts/agent/nyx/nyx.py ask b a", False, (False,False,False)),
+      ("负 引号内 mise 命令", "echo 'mise --quiet exec http:trureturing-nyx-broker -- trureturing-nyx-broker ask b a'", False, (False,False,False)),
       ("负 引号内(py -c体)",   'python3 -c "x=1; make test"',           False, (False,False,False)),
       # ---- (iii) 叠第二条等待通道:阳性 ----
       ("真iii sleep 后读任务输出", "sleep 90; cat /tmp/p/tasks/babc.output",              False, (False,False,True)),
