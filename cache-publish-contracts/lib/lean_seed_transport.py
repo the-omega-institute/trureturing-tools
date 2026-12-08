@@ -92,7 +92,11 @@ exec {shlex.quote(shutil.which("git"))} "$@"
                     ["git", "-C", str(self.root), "status", "--porcelain"], text=True),
                 FAKE_NATIVE_TRACKED_STATUS=subprocess.check_output(
                     ["git", "-C", str(self.root), "status", "--porcelain", "--untracked-files=no"], text=True))
-        return {**os.environ, "FULL_BUILD": "1", "STRATALINT_CACHE_REPO": "fixture/cache", "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
+        # These cases exercise the bundled transport copied into the synthetic checkout.
+        # Resolve the Makefile's Reg prerequisite from the selected consumer.
+        bundle = {"LEAN_CACHE_PUBLISHER": "bundle", "LEAN_COMPILER_CACHE": "bundle",
+                  "TRURETURING_REG_CONFIG_DIR": str(ROOT / ".config/mise/conf.d")}
+        return {**os.environ, **bundle, "FULL_BUILD": "1", "STRATALINT_CACHE_REPO": "fixture/cache", "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
             "HOME": str(self.root), "FAKE_BUILD_LOG": str(self.root / "build-runs"),
             "FAKE_REMOTE": str(self.remote), "GITHUB_SHA": head, "GITHUB_RUN_ID": run,
             "GITHUB_ACTIONS": "true", "FAKE_DEV_BRANCH": json.dumps(dev),

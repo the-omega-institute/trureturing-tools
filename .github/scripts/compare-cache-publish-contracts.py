@@ -1,5 +1,6 @@
 """Compare the cases executed before and after the fixture drivers leave the tools distribution."""
 from pathlib import Path
+import os
 import re
 import subprocess
 import sys
@@ -16,9 +17,13 @@ def executed(command, root):
     return names
 
 
-def transport_cases(command, root):
+def transport_cases(command, root, *, original=False):
+    environment = os.environ.copy()
+    if original:
+        environment.update(LEAN_COMPILER_CACHE="bundle", LEAN_CACHE_PUBLISHER="bundle",
+                           TRURETURING_REG_CONFIG_DIR=str(root / ".config/mise/conf.d"))
     listed = subprocess.check_output([*command, "--list"], cwd=root, text=True).splitlines()
-    run = subprocess.run([*command, "-v", "TransportTests"], cwd=root, capture_output=True, text=True)
+    run = subprocess.run([*command, "-v", "TransportTests"], cwd=root, capture_output=True, text=True, env=environment)
     output = run.stdout + run.stderr
     print(output, end="", flush=True)
     run.check_returncode()
@@ -40,7 +45,7 @@ def compare(program, root):
         "snapshot": (fixtures / "cache_snapshot_contract.py", "SnapshotContracts"),
     }
     release = fixtures / "lean_seed_contract.py"
-    baseline = transport_cases([sys.executable, "-B", release], root)
+    baseline = transport_cases([sys.executable, "-B", release], root, original=True)
     original = {}
     for name, (driver, group) in suites.items():
         original[name] = executed([sys.executable, "-B", driver, "-v", group], root)
