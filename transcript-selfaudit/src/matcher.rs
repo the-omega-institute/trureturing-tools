@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use fancy_regex::{Regex, RegexBuilder};
+use fancy_regex::{Captures, Regex, RegexBuilder};
 
 use crate::policy::{CommandFacts, Findings, classify};
 
@@ -11,8 +11,22 @@ static LONG: LazyLock<Regex> = LazyLock::new(|| {
         r"(^|;|&&|\|)[\s\x1c-\x1f]*(",
         r"bash [^\n]*(land\.sh|run-codex-worker\.sh)",
         r"|make (lean|gate|ingest|cover|deposit|emit|test)(?![\pL\pN_])",
-        r"|python3 [^\n]*(nyx\.py ask|run-oracle-worker\.py)(?![^\n;|&]*--help)",
         r"|dotnet test(?![^\n;|&]*--help))",
+    ))
+});
+static ORACLE_LONG: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(concat!(
+        r"(?:^|[\n;|&]|\$\()[\s\x1c-\x1f]*",
+        r"(?:",
+        r"(?:(?:[^\s\x1c-\x1f;|&]*/)?mise[\s\x1c-\x1f]+",
+        r"(?:(?:-q|--quiet|(?:-C|--cd)[\s\x1c-\x1f]+[^\s\x1c-\x1f]+)[\s\x1c-\x1f]+)*",
+        r"exec[\s\x1c-\x1f]+http:trureturing-nyx-broker[\s\x1c-\x1f]+--[\s\x1c-\x1f]+)?",
+        r"(?:[^\s\x1c-\x1f;|&]*/)?trureturing-nyx-broker[\s\x1c-\x1f]+ask",
+        r"|(?:[^\s\x1c-\x1f;|&]*/)?python3[\s\x1c-\x1f]+",
+        r"(?:-[BEIObsSuvx]+[\s\x1c-\x1f]+)*(?:--[\s\x1c-\x1f]+)?",
+        r"(?:[^\s\x1c-\x1f;|&]*/)?(?:nyx\.py[\s\x1c-\x1f]+ask|run-oracle-worker\.py)",
+        r")(?=[\s\x1c-\x1f;|&)]|\z)",
+        r"(?![^\n;|&]*(?<![^\s\x1c-\x1f])(?:--help|-h)(?=[\s\x1c-\x1f;|&)]|\z))",
     ))
 });
 static SLEEP: LazyLock<Regex> = LazyLock::new(|| {
@@ -28,6 +42,15 @@ fn pattern(source: &str) -> Regex {
         .backtrack_limit(usize::MAX)
         .build()
         .expect("valid self-audit pattern")
+}
+
+fn oracle_literal(quoted: &Captures<'_, str>) -> &'static str {
+    let literal = &quoted[0];
+    match &literal[1..literal.len() - 1] {
+        "-h" => "-h",
+        "--help" => "--help",
+        _ => "_quoted_",
+    }
 }
 
 pub fn judge(command: &str, background: bool) -> Result<Findings, fancy_regex::Error> {
@@ -48,7 +71,9 @@ pub fn judge(command: &str, background: bool) -> Result<Findings, fancy_regex::E
                 .ends_with('&')
         });
         facts.mentions_wait = normalized.contains("wait");
-        facts.long_command = !background && LONG.is_match(&*normalized)?;
+        facts.long_command = !background
+            && (LONG.is_match(&*normalized)?
+                || ORACLE_LONG.is_match(&*QUOTED.try_replacen(&body, 0, oracle_literal)?)?);
         facts.sleep = SLEEP.is_match(&*normalized)?;
         facts.task_path = facts.sleep && TASK_PATH.is_match(&*normalized)?;
     }

@@ -43,17 +43,26 @@ jobs:
           cargo fmt --check
           cargo test --locked
           cargo build --release --locked
-      - name: Compare the tested binary against the pinned Tools releases
+      - name: Compare the tested binary against the pinned Tools releases and reviewed predecessor
         env:
           GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          mkdir -p "$RUNNER_TEMP/tools-226" "$RUNNER_TEMP/tools-229"
+          mkdir -p "$RUNNER_TEMP/tools-226" "$RUNNER_TEMP/tools-229" "$RUNNER_TEMP/selfaudit-alpha1"
           gh release download v0.1.1-pr.226.346.g0a658f91eff9 --repo the-omega-institute/trureturing-tools --pattern trureturing-tools.tar.gz --dir "$RUNNER_TEMP/tools-226"
           gh release download v0.1.1-pr.229.347.gae0a5e284599 --repo the-omega-institute/trureturing-tools --pattern trureturing-tools.tar.gz --dir "$RUNNER_TEMP/tools-229"
+          alpha1_asset="trureturing-transcript-selfaudit-$PLATFORM.tar.gz"
+          gh release download transcript-selfaudit-v0.1.0-alpha.1.pr.285 --repo the-omega-institute/trureturing-tools --pattern "$alpha1_asset" --dir "$RUNNER_TEMP/selfaudit-alpha1"
+          predecessor="$RUNNER_TEMP/tools-282-selfaudit.sh"
+          curl -fsSL https://raw.githubusercontent.com/the-omega-institute/trureturing-tools/53bf33c77307d3497ed2811633e472f5554e4735/tools/scripts/agent/selfaudit.sh -o "$predecessor"
+          printf '%s  %s\n' cef25e4a4eb2c3706f4b5abc0b3e08fa42581757df4395dc0b43b9e29c144b1a "$predecessor" | shasum -a 256 -c -
           python3 -B transcript-selfaudit/tests/original_parity.py \
             transcript-selfaudit/target/release/trureturing-transcript-selfaudit \
             --package-226 "$RUNNER_TEMP/tools-226/trureturing-tools.tar.gz" \
-            --package-229 "$RUNNER_TEMP/tools-229/trureturing-tools.tar.gz"
+            --package-229 "$RUNNER_TEMP/tools-229/trureturing-tools.tar.gz" \
+            --predecessor "$predecessor" \
+            --platform "$PLATFORM" \
+            --alpha1-package "$RUNNER_TEMP/selfaudit-alpha1/$alpha1_asset"
       - name: Verify the executable audit decisions
         if: matrix.verus != ''
         env:

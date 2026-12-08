@@ -61,6 +61,60 @@ const CASES: &[(&str, &str, bool, Violations)] = &[
         (false, false, false),
     ),
     (
+        "真ii 前台历史 worker",
+        "python3 -u /run/run-oracle-worker.py input",
+        false,
+        (false, true, false),
+    ),
+    (
+        "真ii 前台 mise broker",
+        "cd \"main checkout\" && mise --quiet exec http:trureturing-nyx-broker -- trureturing-nyx-broker ask \"brief file\" \"result file\" > log",
+        false,
+        (false, true, false),
+    ),
+    (
+        "真ii 前台 native broker",
+        "/installed/trureturing-nyx-broker ask brief out",
+        false,
+        (false, true, false),
+    ),
+    (
+        "负 mise 后台任务",
+        "mise --quiet exec http:trureturing-nyx-broker -- trureturing-nyx-broker ask b a",
+        true,
+        (false, false, false),
+    ),
+    (
+        "负 mise broker 帮助",
+        "mise --quiet exec http:trureturing-nyx-broker -- trureturing-nyx-broker ask '--help' 2>&1 | head",
+        false,
+        (false, false, false),
+    ),
+    (
+        "负 mise broker pools",
+        "mise --quiet exec http:trureturing-nyx-broker -- trureturing-nyx-broker pools",
+        false,
+        (false, false, false),
+    ),
+    (
+        "负 broker 只是参数",
+        "mise --quiet exec http:trureturing-nyx-broker -- echo trureturing-nyx-broker ask b a",
+        false,
+        (false, false, false),
+    ),
+    (
+        "负 历史 broker 只是参数",
+        "python3 wrapper.py tools/scripts/agent/nyx/nyx.py ask b a",
+        false,
+        (false, false, false),
+    ),
+    (
+        "负 引号内 mise 命令",
+        "echo 'mise --quiet exec http:trureturing-nyx-broker -- trureturing-nyx-broker ask b a'",
+        false,
+        (false, false, false),
+    ),
+    (
         "负 引号内(py -c体)",
         "python3 -c \"x=1; make test\"",
         false,
@@ -145,7 +199,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn historical_matcher_controls() {
+    fn matcher_controls() {
         for &(name, command, background, expected) in CASES {
             let flags = judge(command, background).unwrap();
             assert_eq!(
