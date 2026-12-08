@@ -18,21 +18,22 @@ def executed(command, root):
 
 def compare(program, root):
     fixtures = root / "tools/tests/StrataLint.ScriptTests/Fixtures"
+    workflow_fixtures = root / "tools/tests/StrataLint.WorkflowScript.Tests/Fixtures"
     suites = {
-        "judge-producer": ("judge_producer_contract", "JudgeProducerContracts"),
-        "partition": ("lean_input_contract", "PartitionTests"),
-        "pr": ("pr_cache_contract", "PrCacheContracts"),
-        "snapshot": ("cache_snapshot_contract", "SnapshotContracts"),
+        "material": (workflow_fixtures / "cache_material_contract.py", "CacheMaterialContracts"),
+        "judge-producer": (fixtures / "judge_producer_contract.py", "JudgeProducerContracts"),
+        "partition": (fixtures / "lean_input_contract.py", "PartitionTests"),
+        "pr": (fixtures / "pr_cache_contract.py", "PrCacheContracts"),
+        "snapshot": (fixtures / "cache_snapshot_contract.py", "SnapshotContracts"),
     }
     original = {}
-    for name, (module, group) in suites.items():
-        original[name] = executed([sys.executable, "-B", fixtures / (module + ".py"), "-v", group], root)
-    moved = ["cache_fixture", "cache_publication_contract", *(module for module, _ in suites.values())]
+    for name, (driver, group) in suites.items():
+        original[name] = executed([sys.executable, "-B", driver, "-v", group], root)
+    moved = [fixtures / "cache_fixture.py", fixtures / "cache_publication_contract.py", *(driver for driver, _ in suites.values())]
     with tempfile.TemporaryDirectory(dir=root) as directory:
         parked = []
         try:
-            for name in moved:
-                installed = fixtures / (name + ".py")
+            for installed in moved:
                 copy = Path(directory) / installed.name
                 installed.rename(copy)
                 parked.append((copy, installed))
