@@ -9,8 +9,6 @@ public sealed partial class MakeWorkflowTests
 {
     private const string ScribeScriptPath = "tools/scripts/scribe.sh";
     private const string ScribeReleaseScriptPath = "tools/scripts/scribe-release.sh";
-    private const string ScribeContentChecksScriptPath =
-        "tools/scripts/workflow/scribe-content-checks.sh";
     private const string WorktreeInitScriptPath = "tools/scripts/worktree-init.sh";
     private const string CleanLanesScriptPath = "tools/scripts/clean-lanes.sh";
     private const string LeanCacheEnsureScriptPath =

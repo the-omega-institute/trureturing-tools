@@ -54,13 +54,13 @@ public sealed partial class MakeWorkflowTests
             "/bin/bash",
             [
                 "-c",
-                "PATH=\"$1:/usr/bin:/bin\" STRATALINT_LEAN_REPORT=\"$2\" SCRIBE_LOG=\"$3\" "
+                "TRURETURING_SCRIBE_CONTENT_ROOT=\"$PWD\" PATH=\"$1:/usr/bin:/bin\" STRATALINT_LEAN_REPORT=\"$2\" SCRIBE_LOG=\"$3\" "
                     + "exec /bin/bash \"$4\" \"$5\" \"$6\" \"$7\" \"$8\"",
                 "scribe-content-checks",
                 binDirectory,
                 ambientReport,
                 log,
-                Path.Combine(root, ScribeContentChecksScriptPath),
+                TestExecutable.ScribeContentChecks(root),
                 explicitReport,
                 scribe,
                 paths,
@@ -110,10 +110,10 @@ public sealed partial class MakeWorkflowTests
                 "/bin/bash",
                 [
                     "-c",
-                    "PATH=\"$1:/usr/bin:/bin\" exec /bin/bash \"$2\" \"$3\" \"$4\" \"$5\" \"$6\"",
+                    "TRURETURING_SCRIBE_CONTENT_ROOT=\"$PWD\" PATH=\"$1:/usr/bin:/bin\" exec /bin/bash \"$2\" \"$3\" \"$4\" \"$5\" \"$6\"",
                     "scribe-content-checks-invalid-report",
                     binDirectory,
-                    Path.Combine(root, ScribeContentChecksScriptPath),
+                    TestExecutable.ScribeContentChecks(root),
                     report,
                     scribe,
                     paths,
