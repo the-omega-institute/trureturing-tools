@@ -193,7 +193,13 @@ def prepare_cache(logs, regenerate):
                 for line in stream:
                     print(line, end='', file=sys.stderr)
         result.check_returncode()
-    build_work.record(ROOT, logs, work_file, 'programs', 'report')
+    recorder = os.environ.get('TRURETURING_BUILD_WORK_RECORDER')
+    phases = ('programs', 'report')
+    if recorder:
+        build_work.observations(logs, phases)
+        subprocess.run([recorder, 'record-build-work', ROOT, logs, work_file, *phases], check=True)
+    else:
+        build_work.record(ROOT, logs, work_file, *phases)
 
 
 def compile_scope(roots):
