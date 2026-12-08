@@ -33,6 +33,7 @@ for retired in (
         "tools/lean-inspector/tests/test_program_inputs.py",
         "tools/lean-inspector/tests/test_report_trace.py",
         "tools/lean-inspector/tests/test_report_workspace.py",
+        "tools/scripts/agent/frozen-refresh.sh",
         "tools/scripts/agent/integration-mirror-test.sh",
         "tools/scripts/lean-fork-contribute/tests/*.py",
         "tools/scripts/workflow/ci-entry-test.sh",
