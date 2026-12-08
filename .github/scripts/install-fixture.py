@@ -28,6 +28,7 @@ for retired in (
         "tools/lean-inspector/tests/test_report_workspace.py",
         "tools/scripts/agent/contribution_queue.py",
         "tools/scripts/agent/integration-mirror-test.sh",
+        "tools/scripts/agent/selfaudit.sh",
         "tools/scripts/lean-fork-contribute/tests/*.py",
         "tools/scripts/workflow/ci-entry-test.sh",
         "tools/scripts/workflow/ci-entry.sh",
