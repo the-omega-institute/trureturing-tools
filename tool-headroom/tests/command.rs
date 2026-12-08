@@ -2,13 +2,13 @@
 
 use std::{
     fs,
-    io::{Read, Write},
+    io::Write,
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Output},
 };
 
-use flate2::{Compression, GzBuilder, read::GzDecoder};
+use flate2::{Compression, GzBuilder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -340,18 +340,20 @@ fn exports_bind_canonical_git_or_recorded_installed_bytes_and_are_replayable() {
     ]));
 
     let payload = |dir: &str| {
-        let packed = fs::read(producer.path().join(dir).join("headroom-input.json.gz")).unwrap();
-        let mut payload = Vec::new();
-        GzDecoder::new(packed.as_slice())
-            .read_to_end(&mut payload)
-            .unwrap();
-        serde_json::from_slice::<Value>(&payload).unwrap()
+        let directory = producer.path().join(dir);
+        let descriptor: Value =
+            serde_json::from_slice(&fs::read(directory.join("headroom-input.json")).unwrap())
+                .unwrap();
+        assert_eq!(descriptor["path"], "Meta/headroom-input.rows.json");
+        let payload = fs::read(directory.join("headroom-input.rows.json")).unwrap();
+        assert_eq!(descriptor["sha256"], digest(&payload));
+        serde_json::from_str::<Value>(std::str::from_utf8(&payload).unwrap()).unwrap()
     };
     assert_eq!(payload("tree-out"), body(&source, [3, 2], 2));
     assert_eq!(payload("archive-out"), body(&source, [3, 2], 5));
 
     let host = Repo::new();
-    for name in [DESCRIPTOR, PROJECTION] {
+    for name in [DESCRIPTOR, "Meta/headroom-input.rows.json"] {
         let file = producer
             .path()
             .join("archive-out")

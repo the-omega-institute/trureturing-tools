@@ -8,7 +8,7 @@ use std::{
     sync::LazyLock,
 };
 
-use flate2::{Compression, GzBuilder, bufread::MultiGzDecoder};
+use flate2::bufread::MultiGzDecoder;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,7 +19,7 @@ pub const RULE: &str = "tools/StrataLint.Engine/Rules/RepositoryRules.Structure.
 const SCHEMA: u32 = 1;
 const PIN: &str = "Meta/tools-release.json";
 const DESCRIPTOR: &str = "Meta/headroom-input.json";
-const PROJECTION: &str = "Meta/headroom-input.json.gz";
+const PROJECTION: &str = "Meta/headroom-input.rows.json";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -211,14 +211,18 @@ fn from_descriptor(worktree: &Worktree, tree: &str, descriptor: &Descriptor) -> 
     {
         return Err("invalid headroom input declaration".into());
     }
-    let compressed = worktree
+    let bytes = worktree
         .read_path(tree, &descriptor.path)?
         .ok_or_else(|| format!("missing declared survey input {}", descriptor.path))?;
-    if digest(&compressed) != descriptor.sha256 {
+    if digest(&bytes) != descriptor.sha256 {
         return Err("survey input digest mismatch".into());
     }
-    let projection: Projection =
-        serde_json::from_reader(MultiGzDecoder::new(compressed.as_slice()))?;
+    // The first release wrote gzip. Historical Git revisions retain those bytes and digests.
+    let projection: Projection = if bytes.starts_with(&[0x1f, 0x8b]) {
+        serde_json::from_reader(MultiGzDecoder::new(bytes.as_slice()))?
+    } else {
+        serde_json::from_slice(&bytes)?
+    };
     projection.validate(&descriptor.source)?;
     Ok(Survey {
         limits: projection.limits,
@@ -321,16 +325,13 @@ fn write_projection(
         source: source.to_owned(),
     };
     projection.validate(source)?;
-    let mut gzip = GzBuilder::new()
-        .mtime(0)
-        .write(Vec::new(), Compression::best());
-    serde_json::to_writer(&mut gzip, &projection)?;
-    let compressed = gzip.finish()?;
+    let mut bytes = serde_json::to_vec(&projection)?;
+    bytes.push(b'\n');
     let descriptor = Descriptor {
         schema: SCHEMA,
         source: source.to_owned(),
         path: PROJECTION.to_owned(),
-        sha256: digest(&compressed),
+        sha256: digest(&bytes),
         archive_sha256: archive_sha256.map(str::to_owned),
     };
     let mut json = serde_json::to_vec_pretty(&descriptor)?;
@@ -339,9 +340,9 @@ fn write_projection(
     fs::create_dir_all(output)?;
     let mut projection_file = tempfile::NamedTempFile::new_in(output)?;
     let mut descriptor_file = tempfile::NamedTempFile::new_in(output)?;
-    projection_file.write_all(&compressed)?;
+    projection_file.write_all(&bytes)?;
     descriptor_file.write_all(&json)?;
-    projection_file.persist(output.join("headroom-input.json.gz"))?;
+    projection_file.persist(output.join("headroom-input.rows.json"))?;
     descriptor_file.persist(output.join("headroom-input.json"))?;
     Ok(())
 }

@@ -78,7 +78,10 @@ def main():
             directory = retired / "Meta"
             directory.mkdir()
             subprocess.run([binary, "export", *arguments, "--output-dir", directory], cwd=source, check=True)
-            git(retired, "add", "Meta/headroom-input.json", "Meta/headroom-input.json.gz")
+            descriptor = json.loads((directory / "headroom-input.json").read_text(encoding="utf-8"))
+            census = retired / descriptor["path"]
+            json.loads(census.read_text(encoding="utf-8"))
+            git(retired, "add", "Meta/headroom-input.json", descriptor["path"])
             git(retired, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "--quiet", "-m", "Select survey input")
             git(retired, "update-ref", "refs/remotes/origin/dev", "HEAD")
             compare(binary, original, source, "retired-" + label, selected=retired)
