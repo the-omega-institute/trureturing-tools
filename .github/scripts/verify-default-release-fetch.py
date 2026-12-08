@@ -10,7 +10,8 @@ import sys
 
 def verify(host, driver_directory, output):
     output.mkdir(parents=True, exist_ok=True)
-    sys.path[:0] = [str(driver_directory), str(host / "tools/tests/StrataLint.ScriptTests/Fixtures")]
+    os.chdir(host)
+    sys.path.insert(0, str(driver_directory))
     from lean_seed_contract import TransportTests
 
     fixture = TransportTests("test_local_make_publication_and_restore_use_current_protected_head")

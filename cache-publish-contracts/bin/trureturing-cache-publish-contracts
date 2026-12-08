@@ -22,18 +22,24 @@ SUITES = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=[*SUITES, "release"])
+    parser.add_argument("suite", choices=[*SUITES, "release", "prepare-release-report"])
     parser.add_argument("--repository", type=Path, required=True)
     parser.add_argument("--case", help="run one named build-lock or runner-diagnostics case")
+    parser.add_argument("--fixture", type=Path, help="write report inputs into this fixture repository")
     args, remaining = parser.parse_known_args()
+    if (args.fixture is not None) != (args.suite == "prepare-release-report"):
+        parser.error("--fixture is required for prepare-release-report and applies only to that command")
+    fixture = args.fixture.resolve() if args.fixture is not None else None
     if args.case and (args.suite not in ("build-lock", "runner-diagnostics") or not args.case.startswith("test_")):
         parser.error("--case requires a named build-lock or runner-diagnostics test")
     if remaining and args.suite != "release":
         parser.error("unrecognized arguments: " + " ".join(remaining))
     os.chdir(args.repository)
-    # The selected checkout supplies the shared PartitionFixture and Chunk report helper.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-    sys.path.append(str(Path.cwd() / "tools/tests/StrataLint.ScriptTests/Fixtures"))
+    if args.suite == "prepare-release-report":
+        from lean_seed_support import prepare_release_report
+        prepare_release_report(fixture)
+        return 0
     if args.suite == "release":
         # Keep unittest discovery, per-case invocation and the native ensure-cache fixtures
         # available to the original managed callers.
