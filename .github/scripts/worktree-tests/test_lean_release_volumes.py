@@ -680,7 +680,10 @@ class VolumeReleases(unittest.TestCase):
     def github_transport(self, stack, chunk_bytes, *, real_report=False):
         import lean_cache_release as release
 
-        fixture = Path("tools/tests/StrataLint.ScriptTests/Fixtures").resolve()
+        profile = Path("Meta/cache-publish-contracts").resolve()
+        program = run(profile, "mise", "-C", str(profile), "exec", "http:trureturing-cache-publish-contracts",
+                      "--", "which", "trureturing-cache-publish-contracts").strip()
+        fixture = Path(program).resolve().parents[1] / "lib"
         sys.path.insert(0, str(fixture))
         self.addCleanup(sys.path.remove, str(fixture))
         from lean_seed_transport_fake import FAKE_GH

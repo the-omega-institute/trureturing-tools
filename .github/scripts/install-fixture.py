@@ -65,13 +65,14 @@ for owner, added in (
         index = next(i for i, line in enumerate(lines)
                      if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
         lines.insert(index, required)
-# The frozen host predates the installed queue and its managed test profile.
-queue_profiles = (
+# Install the independently pinned programs used by the frozen fixture.
+component_profiles = (
+    ("Meta/cache-publish-contracts/mise.toml", "dotnet", "dotnet-test"),
     ("Meta/contribution-queue/mise.toml", "developer", "repository-policy"),
     ("Meta/contribution-queue/source/mise.toml", "developer", "repository-policy"),
     ("Meta/contribution-queue-contract/mise.toml", "dotnet", "dotnet-test"),
 )
-for name, consumer, verifier in queue_profiles:
+for name, consumer, verifier in component_profiles:
     target = fixture / name
     target.parent.mkdir(exist_ok=True, parents=True)
     target.write_bytes((candidate / ".github/consumer-fixture" / name).read_bytes())
@@ -136,7 +137,7 @@ if old in make:
     makefile.write_text(make.replace(old, released))
 elif "warm-donor: require-full-build\n" + released not in make:
     raise ValueError("unrecognized consumer warm-donor recipe")
-subprocess.run(["git", "add", "--", lock, filemap, donor, makefile, solution_pin, engineering, *(row[0] for row in queue_profiles)], cwd=fixture, check=True)
+subprocess.run(["git", "add", "--", lock, filemap, donor, makefile, solution_pin, engineering, *(row[0] for row in component_profiles)], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
                 "commit", "--allow-empty", "-qm", "Test the candidate release"], cwd=fixture, check=True)
 subprocess.run([sys.executable, "-I", "-B", ".github/scripts/install-tools.py", "--archive",

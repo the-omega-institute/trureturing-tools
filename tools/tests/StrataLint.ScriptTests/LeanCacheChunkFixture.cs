@@ -45,10 +45,13 @@ internal sealed class LeanCacheChunkFixture : IDisposable
         }));
         Write(Path.Combine(repository, "lean-toolchain"), "leanprover/lean4:v4.33.0\n");
         Write(Path.Combine(repository, "Trureturing.lean"), "def fixture := 1\n");
-        var reportSetup = TestProcessRunner.Run("python3", ["-B",
-            Path.Combine(TestRepositoryLayout.FindRoot(), "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_support.py"),
-            "prepare-release-report", repository], repository, TestBudgets.WorkflowProcessHangGuard, 256 * 1024);
-        Assert.Equal(0, reportSetup.ExitCode);
+        var host = TestRepositoryLayout.FindRoot();
+        var profile = Path.Combine(host, "Meta/cache-publish-contracts");
+        var reportSetup = TestProcessRunner.Run("mise",
+            ["-C", profile, "exec", "http:trureturing-cache-publish-contracts", "--",
+             "trureturing-cache-publish-contracts", "prepare-release-report", "--repository", host, "--fixture", repository],
+            host, TestBudgets.WorkflowProcessHangGuard, 256 * 1024);
+        Assert.True(reportSetup.ExitCode == 0, Encoding.UTF8.GetString(reportSetup.StandardError));
         // Content eligibility is tested with real Git by the Python contracts;
         // this fixture isolates multipart transport from those dependencies.
         WriteStub("git", """
