@@ -24,6 +24,7 @@ internal static class EngineeringProjectSchema
                 throw new InvalidDataException("invalid engineering project registration version or projects");
             ValidateInputPaths(manifest.RuleBuildInputs, "rule_build_inputs");
             ValidateDeclarations(manifest.Projects.Concat(manifest.HistoricalProjects));
+            ValidateExternalOwnedTests(manifest.Projects, manifest.ExternalOwnedTests);
             return manifest;
         }
         catch (JsonException exception)
@@ -32,7 +33,10 @@ internal static class EngineeringProjectSchema
         }
     }
 
-    private sealed record BaseDeclarations(int Version, EngineeringProjectDeclaration[] Projects);
+    internal sealed record BaseDeclarations(int Version, EngineeringProjectDeclaration[] Projects)
+    {
+        public EngineeringExternalOwnedTest[] ExternalOwnedTests { get; init; } = [];
+    }
 
     private static readonly JsonSerializerOptions BaseOptions = new(Options)
     {
@@ -40,7 +44,7 @@ internal static class EngineeringProjectSchema
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Skip,
     };
 
-    internal static EngineeringProjectDeclaration[] ParseBase(string text)
+    internal static BaseDeclarations ParseBase(string text)
     {
         try
         {
@@ -48,7 +52,8 @@ internal static class EngineeringProjectSchema
             if (manifest is null || manifest.Version != 1 || manifest.Projects is null)
                 throw new InvalidDataException("invalid base engineering declaration version or projects");
             ValidateDeclarations(manifest.Projects);
-            return manifest.Projects;
+            ValidateExternalOwnedTests(manifest.Projects, manifest.ExternalOwnedTests);
+            return manifest;
         }
         catch (JsonException exception)
         {
@@ -80,14 +85,38 @@ internal static class EngineeringProjectSchema
                 ? project.Owner is null || !IsProjectPath(project.Owner.Path) || !IsAssembly(project.Owner.Assembly)
                 : project.Owner is not null)
                 throw new InvalidDataException($"invalid registered production owner: {project.Path}");
-            if (project.IsTest ? string.IsNullOrWhiteSpace(project.TestPartition)
-                || project.TestPartition != project.TestPartition.Trim() : project.TestPartition is not null)
+            if (project.IsTest ? !IsTestPartition(project.TestPartition) : project.TestPartition is not null)
                 throw new InvalidDataException($"invalid registered test partition: {project.Path}");
             if (project.References is null || project.References.Any(path => !IsProjectPath(path))
                 || project.References.Distinct(StringComparer.Ordinal).Count() != project.References.Length)
                 throw new InvalidDataException($"invalid or duplicate registered project reference: {project.Path}");
         }
     }
+
+    private static void ValidateExternalOwnedTests(IReadOnlyList<EngineeringProjectDeclaration> projects,
+        EngineeringExternalOwnedTest[] externalTests)
+    {
+        if (externalTests is null) throw new InvalidDataException("invalid external_owned_tests registration");
+        if (externalTests.Length == 0) return;
+
+        var byPath = projects.ToDictionary(project => project.Path, StringComparer.Ordinal);
+        var paths = byPath.Keys.ToHashSet(StringComparer.Ordinal);
+        var assemblies = projects.Select(project => project.Assembly).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var partitions = projects.Where(project => project.IsTest).Select(project => project.TestPartition)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var test in externalTests)
+        {
+            if (test is null || !IsProjectPath(test.Path) || !IsAssembly(test.Assembly) || !IsTestPartition(test.TestPartition)
+                || !paths.Add(test.Path) || !assemblies.Add(test.Assembly) || !partitions.Add(test.TestPartition))
+                throw new InvalidDataException($"invalid or duplicate external owned test identity: {test?.Path}");
+            if (test.Owner is null || !IsProjectPath(test.Owner.Path) || !IsAssembly(test.Owner.Assembly)
+                || !byPath.TryGetValue(test.Owner.Path, out var product) || product.Role != "production"
+                || !EngineeringTestIdentity.MatchesOwner(product, test.Assembly, test.Owner))
+                throw new InvalidDataException($"invalid production owner for external owned test: {test.Path}");
+        }
+    }
+
+    private static bool IsTestPartition(string? value) => !string.IsNullOrWhiteSpace(value) && value == value.Trim();
 
     private static bool IsAssembly(string? assembly) => !string.IsNullOrWhiteSpace(assembly)
         && assembly == assembly.Trim() && !assembly.Any(character => character is '/' or '\\' or ':' || char.IsControl(character));

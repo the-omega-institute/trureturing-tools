@@ -53,6 +53,14 @@ def check(*arguments):
     subprocess.run(arguments, check=True)
 
 
+def prepared_project(name):
+    directory = Path(".github/standalone-projects") / name
+    check("bash", "tools/scripts/dotnet-build.sh", str(directory / (name + ".csproj")))
+    assembly = directory / "bin/Release/net10.0" / (name + ".dll")
+    check("mise", "--quiet", "-C", ".github/admission-projects", "exec", "--", "/usr/bin/env",
+          "-C", str(Path.cwd()), "trureturing-admission", "project-test", "--built-assembly", str(assembly))
+
+
 def standalone():
     check(sys.executable, ".github/scripts/test-preview-source.py")
     check(sys.executable, ".github/scripts/test-adopt-tools.py")
@@ -67,7 +75,10 @@ def standalone():
         check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/generation-tests", "-p", suite)
     check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/worktree-tests", "-p", "test_lean_module_*.py")
     for name in STANDALONE:
-        test_project(name, "--no-build")
+        if name in ("StrataLint.Engineering.Tests", "StrataLint.TestEvidence.Tests"):
+            prepared_project(name)
+        else:
+            test_project(name, "--no-build")
     for proof in ("banned-api-proof", "capability-proof"):
         check("make", "-C", "tools", "compile-proof", f"PROOF={proof}")
     check("bash", ".github/scripts/standalone-git-tests/integration-mirror-test.sh")

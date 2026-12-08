@@ -49,8 +49,8 @@ internal static class TestEvidenceCommands
         var relative = Path.GetRelativePath(root, target).Replace('\\', '/');
         if (relative == ".." || relative.StartsWith("../", StringComparison.Ordinal) || Path.IsPathRooted(relative))
             throw new InvalidDataException("test target is outside repository: " + target);
-        var projects = EngineeringProjectSchema.Parse(File.ReadAllText(Path.Combine(root, EngineeringProjectSchema.ManifestPath))).Projects;
-        return EngineeringTestIdentity.RequiredAssemblies(projects, relative, filtered.Value);
+        var manifest = EngineeringProjectSchema.Parse(File.ReadAllText(Path.Combine(root, EngineeringProjectSchema.ManifestPath)));
+        return EngineeringTestIdentity.RequiredAssemblies(manifest, relative, filtered.Value);
     }
 
     internal static int VerifyTrx(IReadOnlyList<string> arguments, Func<string, TestResultEvidence> load, TextWriter output)

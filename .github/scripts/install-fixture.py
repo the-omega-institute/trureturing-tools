@@ -80,8 +80,36 @@ for name, consumer, verifier in queue_profiles:
         at = next(i for i, row in enumerate(lines)
                   if row.startswith('  { pattern = "') and row.split('"', 2)[1] > name)
         lines.insert(at, declaration)
+# Project the two standalone test owners into this frozen consumer.
+solution_profile = Path("Meta/admission-solution-projects/mise.toml")
+solution_pin = fixture / solution_profile
+solution_pin.parent.mkdir(exist_ok=True, parents=True)
+solution_pin.write_bytes((candidate / ".github/consumer-fixture" / solution_profile).read_bytes())
+for project in ("StrataLint.Engineering.Tests", "StrataLint.TestEvidence.Tests"):
+    for suffix in ("*.cs", "*.csproj", "*.json"):
+        pattern = f"tools/tests/{project}/{suffix}"
+        line, = [row for row in lines if f'pattern = "{pattern}"' in row]
+        lines.remove(line)
+profile_row = ('  { pattern = "Meta/admission-solution-projects/mise.toml", kind = "program", '
+               'admission_plane = "judge", produced_by = "none", consumed_by = ["dotnet"], '
+               'verified_by = ["dotnet-test"], artifact_id = "none", runtime_disposition = "committed-source" },\n')
+at = next(i for i, row in enumerate(lines) if row.startswith('  { pattern = "') and row.split('"', 2)[1] > str(solution_profile))
+lines.insert(at, profile_row)
 filemap.write_text("".join(lines))
-subprocess.run(["git", "add", "--", lock, filemap, *(row[0] for row in queue_profiles)], cwd=fixture, check=True)
+engineering = fixture / "Meta/engineering-projects.json"
+declarations = json.loads(engineering.read_bytes())
+external = []
+for name in ("StrataLint.Engineering.Tests", "StrataLint.TestEvidence.Tests"):
+    logical = f"tools/tests/{name}/{name}.csproj"
+    row, = (project for project in declarations["projects"] if project["path"] == logical)
+    assert row["role"] == "owned-test" and row["assembly"] == name
+    declarations["projects"].remove(row)
+    declarations["historical_projects"].append(row)
+    external.append({key: row[key] for key in ("path", "assembly", "test_partition", "owner")})
+assert not declarations.get("external_owned_tests")
+declarations["external_owned_tests"] = external
+engineering.write_text(json.dumps(declarations, indent=2, ensure_ascii=False) + "\n")
+subprocess.run(["git", "add", "--", lock, filemap, solution_pin, engineering, *(row[0] for row in queue_profiles)], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
                 "commit", "--allow-empty", "-qm", "Test the candidate release"], cwd=fixture, check=True)
 subprocess.run([sys.executable, "-I", "-B", ".github/scripts/install-tools.py", "--archive",

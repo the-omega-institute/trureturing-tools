@@ -9,7 +9,10 @@ internal sealed record TestProjectTopologyProject(
     EngineeringProjectDeclaration Registration);
 
 internal sealed record TestProjectTopologySnapshot(
-    IReadOnlyList<TestProjectTopologyProject> Projects);
+    IReadOnlyList<TestProjectTopologyProject> Projects)
+{
+    internal IReadOnlyList<EngineeringExternalOwnedTest> ExternalOwnedTests { get; init; } = [];
+}
 
 internal sealed class TestProjectTopologyDebt : IEquatable<TestProjectTopologyDebt>
 {
@@ -74,29 +77,47 @@ internal static partial class RepositoryRules
         var registry = EngineeringProjectRegistry.Read(files);
         var byPath = files.ToDictionary(file => file.Path, StringComparer.Ordinal);
         return new TestProjectTopologySnapshot(registry.Projects.Select(project =>
-            new TestProjectTopologyProject(project.Path, byPath[project.Path].Content, project)).ToArray());
+            new TestProjectTopologyProject(project.Path, byPath[project.Path].Content, project)).ToArray())
+        {
+            ExternalOwnedTests = registry.ExternalOwnedTests,
+        };
     }
 
-    internal static TestProjectTopologySnapshot ReadSnapshotProjects(RepositorySnapshot snapshot) =>
-        ReadRegisteredProjects(snapshot, EngineeringProjectRegistry.Read(snapshot).Projects);
-
-    private static TestProjectTopologySnapshot ReadRegisteredProjects(RepositorySnapshot snapshot, IReadOnlyList<EngineeringProjectDeclaration> projects) =>
-        new(projects.Select(project => new TestProjectTopologyProject(project.Path,
-            snapshot.Files[RepoPath.CreateKnown(project.Path)].Text, project)).ToArray());
-
-    private static TestProjectTopologySnapshot ReadComparableBaseProjects(RepositorySnapshot baseline, RepositorySnapshot candidate)
+    internal static TestProjectTopologySnapshot ReadSnapshotProjects(RepositorySnapshot snapshot)
     {
-        var candidatePaths = EngineeringProjectRegistry.Read(candidate).Projects
+        var registry = EngineeringProjectRegistry.Read(snapshot);
+        return new(ReadRegisteredProjects(snapshot, registry.Projects)) { ExternalOwnedTests = registry.ExternalOwnedTests };
+    }
+
+    private static TestProjectTopologyProject[] ReadRegisteredProjects(RepositorySnapshot snapshot,
+        IEnumerable<EngineeringProjectDeclaration> projects) =>
+        projects.Select(project => new TestProjectTopologyProject(project.Path,
+            snapshot.Files[RepoPath.CreateKnown(project.Path)].Text, project)).ToArray();
+
+    private static TestProjectTopologySnapshot ReadComparableBaseProjects(RepositorySnapshot baseline,
+        RepositorySnapshot candidate, TestProjectTopologySnapshot candidateProjects)
+    {
+        var candidatePaths = candidateProjects.Projects
             .Select(static project => project.Path)
             .ToHashSet(StringComparer.Ordinal);
-        var declarations = EngineeringProjectRegistry.ReadBase(baseline, candidate)
-            .Where(project => candidatePaths.Contains(project.Path))
-            .ToArray();
-        return ReadRegisteredProjects(baseline, declarations);
+        var candidateProductPaths = candidateProjects.Projects.Where(project => project.Registration.Role == "production")
+            .Select(project => project.Path).ToHashSet(StringComparer.Ordinal);
+        var declarations = EngineeringProjectRegistry.ReadBase(baseline, candidate);
+        // Keep a baseline test for each surviving owner so losing its test creates debt.
+        var comparable = declarations.Projects.Where(project => candidatePaths.Contains(project.Path)
+            || project.Role == "owned-test" && candidateProductPaths.Contains(project.Owner!.Path));
+        return new(ReadRegisteredProjects(baseline, comparable))
+        {
+            ExternalOwnedTests = declarations.ExternalOwnedTests
+                .Where(test => candidateProductPaths.Contains(test.Owner.Path)).ToArray(),
+        };
     }
 
-    internal static TestProjectTopologyResult EvaluateSnapshots(RepositorySnapshot protectedBase, RepositorySnapshot candidate) =>
-        Evaluate(ReadComparableBaseProjects(protectedBase, candidate), ReadSnapshotProjects(candidate));
+    internal static TestProjectTopologyResult EvaluateSnapshots(RepositorySnapshot protectedBase, RepositorySnapshot candidate)
+    {
+        var candidateProjects = ReadSnapshotProjects(candidate);
+        return Evaluate(ReadComparableBaseProjects(protectedBase, candidate, candidateProjects), candidateProjects);
+    }
 
     internal static TestProjectTopologyResult Evaluate(
         TestProjectTopologySnapshot protectedBase,
@@ -201,8 +222,11 @@ internal static partial class RepositoryRules
             var matchingOwnedTests = ownedTestProjects.Where(test =>
                 group.Any(production => test.Registration.Owner!.Path == production.Path)
                 && StringComparer.OrdinalIgnoreCase.Equals(test.AssemblyName, expectedTestIdentity)).ToArray();
+            var matchingExternalTests = snapshot.ExternalOwnedTests.Where(test =>
+                group.Any(production => EngineeringTestIdentity.MatchesOwner(production.Registration, test.Assembly, test.Owner)))
+                .ToArray();
 
-            if (matchingOwnedTests.Length != 1)
+            if (matchingOwnedTests.Length + matchingExternalTests.Length != 1)
             {
                 AddDebt(
                     participants,
@@ -211,7 +235,8 @@ internal static partial class RepositoryRules
                         productionIdentity,
                         expectedTestIdentity),
                     group.Select(static project => project.Path)
-                        .Concat(matchingOwnedTests.Select(static project => project.Path)));
+                        .Concat(matchingOwnedTests.Select(static project => project.Path))
+                        .Concat(matchingExternalTests.Select(static test => test.Path)));
             }
         }
 
@@ -292,7 +317,8 @@ internal static partial class RepositoryRules
                 static pair => pair.Key,
                 static pair => (IReadOnlySet<string>)pair.Value),
             projectByPath,
-            ownedTestProjects);
+            ownedTestProjects.Select(project => (project.Path, project.AssemblyName))
+                .Concat(snapshot.ExternalOwnedTests.Select(test => (test.Path, test.Assembly))).ToArray());
     }
 
     private static ProjectVertex RegisteredVertex(TestProjectTopologyProject project) => new(
@@ -344,9 +370,9 @@ internal static partial class RepositoryRules
             .Where(static debt => debt.Kind == MissingOwnedProject)
             .Select(static debt => debt.Related)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return candidateGraph.OwnedTestProjects.Any(candidate =>
+        return candidateGraph.OwnedTests.Any(candidate =>
             missingIdentities.Contains(candidate.AssemblyName)
-            && !baseGraph.OwnedTestProjects.Any(existing =>
+            && !baseGraph.OwnedTests.Any(existing =>
                 existing.Path == candidate.Path
                 && StringComparer.OrdinalIgnoreCase.Equals(
                     existing.AssemblyName,
@@ -397,5 +423,5 @@ internal static partial class RepositoryRules
         ImmutableArray<TestProjectTopologyDebt> Debt,
         IReadOnlyDictionary<TestProjectTopologyDebt, IReadOnlySet<string>> Participants,
         IReadOnlyDictionary<string, ProjectVertex> ProjectByPath,
-        IReadOnlyList<ProjectVertex> OwnedTestProjects);
+        IReadOnlyList<(string Path, string AssemblyName)> OwnedTests);
 }
