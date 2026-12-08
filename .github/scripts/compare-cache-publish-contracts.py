@@ -16,6 +16,18 @@ def executed(command, root):
     return names
 
 
+def transport_cases(command, root):
+    listed = subprocess.check_output([*command, "--list"], cwd=root, text=True).splitlines()
+    run = subprocess.run([*command, "-v", "TransportTests"], cwd=root, capture_output=True, text=True)
+    output = run.stdout + run.stderr
+    print(output, end="", flush=True)
+    run.check_returncode()
+    rows = re.findall(r"^(test_\w+) \(.*?\) \.\.\. (ok|skipped [^\n]+)$", output, re.MULTILINE)
+    if sorted(listed) != sorted(name for name, _ in rows) or len(set(listed)) != len(listed):
+        raise ValueError("release transport discovery differs from its executed and platform-skipped cases")
+    return dict(rows)
+
+
 def compare(program, root):
     fixtures = root / "tools/tests/StrataLint.ScriptTests/Fixtures"
     workflow_fixtures = root / "tools/tests/StrataLint.WorkflowScript.Tests/Fixtures"
@@ -27,10 +39,16 @@ def compare(program, root):
         "pr": (fixtures / "pr_cache_contract.py", "PrCacheContracts"),
         "snapshot": (fixtures / "cache_snapshot_contract.py", "SnapshotContracts"),
     }
+    release = fixtures / "lean_seed_contract.py"
+    baseline = transport_cases([sys.executable, "-B", release], root)
     original = {}
     for name, (driver, group) in suites.items():
         original[name] = executed([sys.executable, "-B", driver, "-v", group], root)
     moved = [fixtures / "cache_fixture.py", fixtures / "cache_publication_contract.py", *(driver for driver, _ in suites.values())]
+    moved.extend(fixtures / path for path in (
+        "lean_seed_contract.py", "lean_seed_transport.py", "lean_seed_transport_fake.py",
+        "lean_release_legacy.py", "lean_release_verification.py",
+    ))
     with tempfile.TemporaryDirectory(dir=root) as directory:
         parked = []
         try:
@@ -38,6 +56,10 @@ def compare(program, root):
                 copy = Path(directory) / installed.name
                 installed.rename(copy)
                 parked.append((copy, installed))
+            selected = transport_cases([sys.executable, "-I", "-B", program, "release", "--repository", root], root)
+            if selected != baseline:
+                raise ValueError("release transport outcomes differ after installing the independent contract")
+            print(f"release verified {len(selected)} original case names with {sum(v != 'ok' for v in selected.values())} platform skips", flush=True)
             for name in suites:
                 actual = executed([sys.executable, "-I", "-B", program, name, "--repository", root], root)
                 if actual != original[name]:

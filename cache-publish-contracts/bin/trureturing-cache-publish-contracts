@@ -2,6 +2,7 @@
 """Run a cache contract against the tool installation in the selected checkout."""
 import argparse
 import os
+import runpy
 from pathlib import Path
 import sys
 import unittest
@@ -19,13 +20,21 @@ SUITES = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=SUITES)
+    parser.add_argument("suite", choices=[*SUITES, "release"])
     parser.add_argument("--repository", type=Path, required=True)
-    args = parser.parse_args()
+    args, remaining = parser.parse_known_args()
+    if remaining and args.suite != "release":
+        parser.error("unrecognized arguments: " + " ".join(remaining))
     os.chdir(args.repository)
-    # The release transport tests still own the shared PartitionFixture.
+    # The selected checkout supplies the shared PartitionFixture and Chunk report helper.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
     sys.path.append(str(Path.cwd() / "tools/tests/StrataLint.ScriptTests/Fixtures"))
+    if args.suite == "release":
+        # Keep unittest discovery, per-case invocation and the native ensure-cache fixtures
+        # available to the original managed callers.
+        sys.argv = ["lean_seed_contract.py", *remaining]
+        runpy.run_module("lean_seed_contract", run_name="__main__")
+        return 0
     suite = unittest.defaultTestLoader.loadTestsFromName(SUITES[args.suite])
     return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
 
