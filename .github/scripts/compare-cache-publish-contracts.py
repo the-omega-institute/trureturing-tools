@@ -20,6 +20,7 @@ def compare(program, root):
     fixtures = root / "tools/tests/StrataLint.ScriptTests/Fixtures"
     workflow_fixtures = root / "tools/tests/StrataLint.WorkflowScript.Tests/Fixtures"
     suites = {
+        "build-work": (fixtures / "build_work_contract.py", "BuildWorkContracts"),
         "material": (workflow_fixtures / "cache_material_contract.py", "CacheMaterialContracts"),
         "judge-producer": (fixtures / "judge_producer_contract.py", "JudgeProducerContracts"),
         "partition": (fixtures / "lean_input_contract.py", "PartitionTests"),
