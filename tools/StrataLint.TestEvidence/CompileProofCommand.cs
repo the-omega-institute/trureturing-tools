@@ -13,7 +13,8 @@ internal static class CompileProofCommand
         var output = new StringBuilder();
         try
         {
-            if (arguments.Count != 1 || arguments[0] is not ("capability-proof" or "banned-api-proof"))
+            var observe = arguments is [_, "--compiler-observations" or "--installed-compiler-observations"];
+            if ((!observe && arguments.Count != 1) || arguments[0] is not ("capability-proof" or "banned-api-proof"))
                 throw new ArgumentException("USAGE: StrataLint compile-proof capability-proof|banned-api-proof");
             var proof = arguments[0];
             var project = proof == "capability-proof" ? "tools/tests/CompileFailProof/CompileFailProof.csproj"
@@ -22,7 +23,7 @@ internal static class CompileProofCommand
                 ? File.ReadAllText(Path.Combine(repositoryRoot, "tools/tests/BannedApiCompileFailProof/BannedApiViolations.cs")) : null;
             var restore = Capture(["restore", project, "--locked-mode", "-nr:false"]);
             if (restore.ExitCode != 0) return new(2, output.ToString(), "INFRASTRUCTURE_FAILURE compile-proof restore failed\n");
-            if (proof == "capability-proof")
+            if (proof == "capability-proof" && arguments is not [_, "--installed-compiler-observations"])
             {
                 var prerequisite = Capture(["build", "tools/StrataLint.Engine/StrataLint.Engine.csproj",
                     "--no-restore", "--configuration", "Release", "-nr:false"]);
@@ -32,6 +33,16 @@ internal static class CompileProofCommand
             var build = Capture(["build", project, "--no-restore", "--no-dependencies", "--configuration", "Release", "-nr:false"]);
             var text = Encoding.UTF8.GetString(build.StandardOutput) + Encoding.UTF8.GetString(build.StandardError);
             if (build.ExitCode is not (0 or 1)) return new(2, output.ToString(), "INFRASTRUCTURE_FAILURE compile-proof build failed\n");
+            if (observe)
+            {
+                return new(0, JsonSerializer.Serialize(new
+                {
+                    raw_exit = build.ExitCode,
+                    transcript = output.ToString(),
+                    diagnostics = text,
+                    source,
+                }), "");
+            }
             var matched = proof == "capability-proof" ? CompilationProof.ValidateCapability(build.ExitCode, text)
                 : CompilationProof.ValidateBannedApi(build.ExitCode, text, source!);
             if (!matched) return new(1, output.ToString(), "COMPILATION_PROOF_FAILED " + proof + "\n");
