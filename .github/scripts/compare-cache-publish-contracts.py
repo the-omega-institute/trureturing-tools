@@ -50,12 +50,31 @@ def compare(program, root):
         "pr": (fixtures / "pr_cache_contract.py", "PrCacheContracts"),
         "snapshot": (fixtures / "cache_snapshot_contract.py", "SnapshotContracts"),
     }
+    inline_suites = {
+        "build-lock": (root / "tools/tests/StrataLint.LeanCacheScript.Tests/Fixtures/lean_build_lock_contract.py", "LeanBuildLockTests"),
+    }
+    def run_inline(command, environment):
+        result = subprocess.run(command, cwd=root, env=environment, capture_output=True, text=True)
+        report = result.stdout + result.stderr
+        print(report, flush=True)
+        result.check_returncode()
+        rows = re.findall(r"^(test_\w+) \(.*?\) \.\.\. (ok|skipped [^\n]+)$", report, re.MULTILINE)
+        if not rows or len(dict(rows)) != len(rows):
+            raise ValueError("expected unique native outcomes for every inline case")
+        return dict(rows)
+    before_inline = {}
+    for name, (driver, group) in inline_suites.items():
+        env = os.environ.copy()
+        if name == "build-lock":
+            env.update(TRURETURING_REG_CONFIG_DIR=str(root / ".config/mise/conf.d"), MISE_QUIET="1", MISE_LOG_LEVEL="error")
+        before_inline[name] = run_inline([sys.executable, "-B", driver, "-v", group], env)
     release = fixtures / "lean_seed_contract.py"
     baseline = transport_cases([sys.executable, "-B", release], root, original=True)
     original = {}
     for name, (driver, group) in suites.items():
         original[name] = executed([sys.executable, "-B", driver, "-v", group], root)
     moved = [fixtures / "cache_fixture.py", fixtures / "cache_publication_contract.py", *(driver for driver, _ in suites.values())]
+    moved.extend(driver for driver, _ in inline_suites.values())
     moved.extend(fixtures / path for path in (
         "lean_seed_contract.py", "lean_seed_transport.py", "lean_seed_transport_fake.py",
         "lean_release_legacy.py", "lean_release_verification.py",
@@ -67,6 +86,11 @@ def compare(program, root):
                 copy = Path(directory) / installed.name
                 installed.rename(copy)
                 parked.append((copy, installed))
+            for name in inline_suites:
+                actual = run_inline([sys.executable, "-I", "-B", program, name, "--repository", root], os.environ.copy())
+                if actual != before_inline[name]:
+                    raise ValueError(f"{name} changed its native outcomes after installation")
+                print(f"{name} verified {len(actual)} original case names with {sum(v != 'ok' for v in actual.values())} platform skips", flush=True)
             selected = transport_cases([sys.executable, "-I", "-B", program, "release", "--repository", root], root)
             if selected != baseline:
                 raise ValueError("release transport outcomes differ after installing the independent contract")
