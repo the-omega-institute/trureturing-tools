@@ -1,0 +1,14 @@
+[package]
+name = "trureturing-nyx-broker"
+version = "0.1.0-alpha.1"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+tempfile = "3"
+unicode-general-category = "1"
+verus_builtin_macros = "=0.0.0-2026-11-22-0344"
