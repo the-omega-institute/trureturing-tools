@@ -1127,6 +1127,16 @@ def artifact_lakes(path, protected, worktrees, unobservable):
 
 
 def clean_worktrees(repository, base, delete, working_directory=None):
+    program = os.environ.get("HOST_CLEAN_WORKTREE_PROGRAM")
+    if delete and program:
+        root = working_directory or repository
+        arguments = [program, "sweep-expired", "--host-root", str(root), "--base",
+                     "refs/remotes/origin/dev", "--report-base", base, "--summary"]
+        try:
+            return subprocess.run(arguments, cwd=root).returncode
+        except OSError as error:
+            print(f"Cannot start the selected worktree sweep: {error}", file=sys.stderr)
+            return 1
     arguments = ["/bin/bash", str(repository / "tools/scripts/clean-lanes.sh"),
                  "--base", base, "--lanes-only"]
     if delete:
