@@ -85,7 +85,7 @@ jobs:
         working-directory: fixture
         env:
           SHARD: ${{ matrix.shard }}
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/fixture/Meta/cache-publish-contracts:${{ github.workspace }}/fixture/Meta/frozen-refresh
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/fixture/Meta/cache-publish-contracts:${{ github.workspace }}/fixture/Meta/frozen-refresh:${{ github.workspace }}/fixture/Meta/frozen-membership
         run: python3 ../candidate/.github/scripts/test-suites.py contract "$SHARD"
 
   package:
