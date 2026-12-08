@@ -8,9 +8,15 @@ internal sealed record EngineeringSource(string Path, string Content);
 // declared globs; no XML, SDK, source semantics or naming convention creates a registration.
 internal sealed class EngineeringProjectRegistry
 {
-    private EngineeringProjectRegistry(IReadOnlyList<EngineeringProjectRegistration> projects) => Projects = projects;
+    private EngineeringProjectRegistry(IReadOnlyList<EngineeringProjectRegistration> projects,
+        IReadOnlyList<EngineeringExternalOwnedTest> externalOwnedTests)
+    {
+        Projects = projects;
+        ExternalOwnedTests = externalOwnedTests;
+    }
 
     internal IReadOnlyList<EngineeringProjectRegistration> Projects { get; }
+    internal IReadOnlyList<EngineeringExternalOwnedTest> ExternalOwnedTests { get; }
 
     internal static EngineeringProjectRegistry Read(RepositorySnapshot snapshot, IEnumerable<string>? releasedProjects = null)
     {
@@ -29,25 +35,27 @@ internal sealed class EngineeringProjectRegistry
     private static EngineeringProjectRegistry Read(string content, IEnumerable<string> paths)
     {
         var registration = ValidateManifest(content);
-        var registry = new EngineeringProjectRegistry(Bind(registration.Projects, paths, requireAll: true));
+        var registry = new EngineeringProjectRegistry(
+            Bind(registration.Projects, paths, requireAll: true), registration.ExternalOwnedTests);
         _ = registry.ProjectInputs(registry.Projects.Select(project => project.Path), paths, []);
         return registry;
     }
 
     // A base predating this manifest is still data. Candidate declarations (including explicitly
     // registered historical projects) address those bytes; no old reader or discovery runs.
-    internal static IReadOnlyList<EngineeringProjectDeclaration> ReadBase(RepositorySnapshot baseline, RepositorySnapshot candidate,
-        IEnumerable<string>? releasedProjects = null)
+    internal static (IReadOnlyList<EngineeringProjectDeclaration> Projects, IReadOnlyList<EngineeringExternalOwnedTest> ExternalOwnedTests)
+        ReadBase(RepositorySnapshot baseline, RepositorySnapshot candidate, IEnumerable<string>? releasedProjects = null)
     {
         var paths = baseline.Files.Keys.Select(path => path.Value).Concat(releasedProjects ?? []);
         if (baseline.TryGetFile(EngineeringProjectSchema.ManifestPath, out var historical))
         {
-            return Bind(EngineeringProjectSchema.ParseBase(historical.Text), paths, requireAll: true);
+            var declarations = EngineeringProjectSchema.ParseBase(historical.Text);
+            return (Bind(declarations.Projects, paths, requireAll: true), declarations.ExternalOwnedTests);
         }
         if (!candidate.TryGetFile(EngineeringProjectSchema.ManifestPath, out var file))
             throw new InvalidDataException($"missing engineering project registration: {EngineeringProjectSchema.ManifestPath}");
         var registration = ValidateManifest(file.Text);
-        return Bind(registration.Projects.Concat(registration.HistoricalProjects).ToArray(), paths, requireAll: false);
+        return (Bind(registration.Projects.Concat(registration.HistoricalProjects).ToArray(), paths, requireAll: false), []);
     }
 
     internal static IReadOnlySet<string> ReadRuleBuildInputs(RepositorySnapshot snapshot)

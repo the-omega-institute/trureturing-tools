@@ -2,6 +2,12 @@ namespace StrataLint.Engineering;
 
 internal sealed record EngineeringProjectOwner(string Path, string Assembly);
 
+internal sealed record EngineeringExternalOwnedTest(
+    string Path,
+    string Assembly,
+    string TestPartition,
+    EngineeringProjectOwner Owner);
+
 // Data needed by topology and the base execution floor. Policy owned by other
 // consumers (Compile, namespace, execution reuse) is deliberately absent.
 internal record EngineeringProjectDeclaration(
@@ -35,4 +41,7 @@ internal sealed record EngineeringProjectManifest(
     int Version,
     EngineeringProjectRegistration[] Projects,
     EngineeringProjectRegistration[] HistoricalProjects,
-    string[] RuleBuildInputs);
+    string[] RuleBuildInputs)
+{
+    public EngineeringExternalOwnedTest[] ExternalOwnedTests { get; init; } = [];
+}
