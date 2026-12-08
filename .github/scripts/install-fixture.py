@@ -31,6 +31,7 @@ lines = [line for line in lines if not any(f'pattern = "{path}"' in line for pat
 for retired in (
         "tools/consumer/tests/*.py",
         "tools/scripts/agent/section-context.sh",
+        "tools/scripts/agent/headroom.sh",
         "tools/lean-inspector/tests/test_program_inputs.py",
         "tools/lean-inspector/tests/test_report_trace.py",
         "tools/lean-inspector/tests/test_report_workspace.py",
