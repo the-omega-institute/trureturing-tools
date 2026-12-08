@@ -162,7 +162,12 @@ research-readouts-test:
 	@python3 -B "$(HERE)/scripts/agent/research_readouts/test_readouts.py"
 
 compiled-dependencies:
-	@args=(); case "$${DEPENDENCY_NO_BUILD}" in 0) ;; 1) args+=(--no-build);; *) echo 'DEPENDENCY_NO_BUILD must be 0 or 1' >&2; exit 2;; esac; python3 -B "$(HERE)/scripts/agent/research_readouts/compiled_dependencies.py" "$${args[@]}"
+	@args=(); \
+	case "$${DEPENDENCY_NO_BUILD}" in 0) ;; 1) args+=(--no-build);; *) echo 'DEPENDENCY_NO_BUILD must be 0 or 1' >&2; exit 2;; esac; \
+	if [[ -f "$(HERE)/../.config/mise/conf.d/compiled-dependencies.toml" ]]; then \
+	    exec mise -C "$(HERE)/.." exec http:trureturing-compiled-dependencies -- trureturing-compiled-dependencies "$(HERE)/.." "$${args[@]}"; \
+	fi; \
+	exec python3 -B "$(HERE)/scripts/agent/research_readouts/compiled_dependencies.py" "$${args[@]}"
 compiled-dependencies: export DEPENDENCY_NO_BUILD := $(if $(value DEPENDENCY_NO_BUILD),$(value DEPENDENCY_NO_BUILD),0)
 
 compiled-dependencies-test:

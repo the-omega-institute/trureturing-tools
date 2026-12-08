@@ -53,6 +53,8 @@ def report_batches(scope, limit=60_000):
 def scoped_report_batches(scope):
     if not scope["targets"]:
         return []
+    if not Path("Meta/scoped-report-batches/mise.toml").is_file():
+        return list(report_batches(scope))
     command = ["mise", "-C", "Meta/scoped-report-batches", "exec", "http:trureturing-scoped-report",
                "--", "trureturing-scoped-report", "--report-batches"]
     output = subprocess.check_output(command, input=json.dumps(scope), text=True,
