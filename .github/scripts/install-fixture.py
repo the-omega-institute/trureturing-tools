@@ -70,6 +70,7 @@ for owner, added in (
 # Install the profiles consumed by the fixture's public commands.
 profiles = {
     Path("Meta/cache-publish-contracts/mise.toml"): '  { pattern = "Meta/cache-publish-contracts/mise.toml", kind = "program", admission_plane = "judge", produced_by = "none", consumed_by = ["dotnet"], verified_by = ["dotnet-test"], artifact_id = "none", runtime_disposition = "committed-source" },\n',
+    Path("Meta/frozen-membership/mise.toml"): '  { pattern = "Meta/frozen-membership/mise.toml", kind = "program", admission_plane = "judge", produced_by = "none", consumed_by = ["automation", "developer"], verified_by = ["repository-policy"], artifact_id = "none", runtime_disposition = "committed-source" },\n',
     Path("Meta/frozen-refresh/mise.toml"): '  { pattern = "Meta/frozen-refresh/mise.toml", kind = "program", admission_plane = "judge", produced_by = "none", consumed_by = ["automation", "developer"], verified_by = ["repository-policy"], artifact_id = "none", runtime_disposition = "committed-source" },\n',
 }
 for pin_path, declaration in profiles.items():
