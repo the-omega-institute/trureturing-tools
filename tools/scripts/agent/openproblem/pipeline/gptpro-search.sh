@@ -14,7 +14,7 @@ selection=${OP_SEARCH_SELECTION:-$OP_SCRATCH/briefs/search-selection-block.md}
 exclusions=${OP_SEARCH_EXCLUSIONS:-$OP_SCRATCH/briefs/search-exclusions-compact.md}
 op_file "$selection"; op_file "$exclusions"
 op_file "$OP_REPO/tools/scripts/agent/openproblem/render-search-brief.sh"
-op_file "$OP_REPO/tools/scripts/agent/nyx/nyx.py"
+op_gptpro_init
 B=$OP_SCRATCH/briefs/gptpro-search-$ID.md
 O=$OP_SCRATCH/results/gptpro-search-$ID.out
 G=$OP_SCRATCH/logs/gptpro-search-$ID
@@ -31,11 +31,11 @@ archive() {
   done
 }
 ask "$G.log"
-if [ "$rc" -ne 0 ] && [ ! -s "$O.stream" ] && [ -f "$O.stderr" ] && grep -q 'unexpected EOF during chunk size line' "$O.stderr"; then
+if [ "$rc" -eq 1 ] && [ ! -s "$O.stream" ] && [ -f "$O.stderr" ] && grep -q 'unexpected EOF during chunk size line' "$O.stderr"; then
   archive try1; echo 'NYX_RETRY transport-eof-empty-stream'; ask "$G.retry.log"
 fi
 n=0
-while [ "$rc" -ne 0 ] && [ "$n" -lt 6 ] && [ -f "$O.stderr" ] && grep -q oracle_quota_exceeded "$O.stderr"; do
+while [ "$rc" -eq 1 ] && [ "$n" -lt 6 ] && [ -f "$O.stderr" ] && grep -q oracle_quota_exceeded "$O.stderr"; do
   n=$((n+1)); archive "quota$n"
   echo "NYX_RETRY quota-exceeded wait=600 attempt=$n"
   sleep 600

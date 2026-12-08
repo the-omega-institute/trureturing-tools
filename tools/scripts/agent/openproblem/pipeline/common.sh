@@ -29,11 +29,11 @@ op_scratch() {
   export OP_SCRATCH
 }
 op_main() {
-  OP_MAIN=$(git -C "$OP_REPO" worktree list --porcelain | op_data main) || op_fail 16 MAIN_CHECKOUT 'cannot read first worktree'
+  OP_MAIN=$(set -o pipefail; git -C "$OP_REPO" worktree list --porcelain -z | op_data main) || op_fail 16 MAIN_CHECKOUT 'cannot read first worktree'
   [ -d "$OP_MAIN" ] && [ "$(git -C "$OP_MAIN" rev-parse --is-bare-repository)" = false ] || op_fail 11 MAIN_CHECKOUT 'first worktree is not a non-bare checkout'
 }
 op_snapshot() {
-  OP_PS=$(ps -axo pid=,ppid=,command=) && [ -n "$OP_PS" ] || return 1
+  OP_PS=$(ps -axww -o pid=,ppid=,command=) && [ -n "$OP_PS" ] || return 1
 }
 op_process() { printf '%s\n' "$OP_PS" | op_data "$@"; }
 op_lock() {
@@ -74,6 +74,64 @@ def runner(command):
     if not f:
         return None
     return f[1], os.path.realpath(w[1].strip("\"'")) if w else ''
+def process_path(words, names):
+    """Read the executable or script slot in ps, including unquoted paths with spaces."""
+    for end in range(1, len(words) + 1):
+        path = ' '.join(words[:end])
+        if os.path.basename(path) in names and (end == 1 or os.path.isfile(path)):
+            return words[end:]
+        if end == 1 and (not os.path.isabs(path) or os.path.isfile(path)):
+            break
+    return None
+def broker_request(command):
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    if not words:
+        return False
+    program = 'trureturing-nyx-broker'
+    argv = process_path(words, (program,))
+    mise = process_path(words, ('mise',))
+    if argv is None and mise is not None:
+        argv = mise
+        while argv and argv[0] in ('-q', '--quiet', '-C', '--cd'):
+            if argv[0] in ('-C', '--cd'):
+                end = 2
+                # ps can flatten an existing, multiword directory into several fields.
+                if len(argv) > 2 and not os.path.isdir(argv[1]):
+                    for candidate in range(3, len(argv)):
+                        if os.path.isdir(' '.join(argv[1:candidate])):
+                            end = candidate
+                            break
+                argv = argv[end:]
+            else:
+                argv = argv[1:]
+        if argv[:3] != ['exec', 'http:' + program, '--']:
+            return False
+        argv = process_path(argv[3:], (program,))
+    elif argv is None:
+        interpreter = os.path.basename(words[0])
+        argv = words[1:]
+        if (re.fullmatch(r'python[0-9.]*', interpreter)
+                or words[0].endswith('/Python.app/Contents/MacOS/Python')):
+            while argv and re.fullmatch(r'-[BEIObsSuvx]+', argv[0]):
+                argv = argv[1:]
+            if argv[:1] == ['--']:
+                argv = argv[1:]
+            if process_path(argv, ('run-oracle-worker.py',)) is not None:
+                return not {'-h', '--help'}.intersection(argv)
+            argv = process_path(argv, ('nyx.py',))
+        elif interpreter == 'bash':
+            if argv[:1] == ['--']:
+                argv = argv[1:]
+            return (process_path(argv, ('nyx-seat.sh', 'run-oracle-worker.sh')) is not None
+                    and not {'-h', '--help'}.intersection(argv))
+        else:
+            return (process_path(words, ('nyx-seat.sh', 'run-oracle-worker.sh')) is not None
+                    and not {'-h', '--help'}.intersection(words))
+    return bool(argv and argv[0] == 'ask' and len(argv) >= 3
+                and not {'-h', '--help'}.intersection(argv))
 def priority(name):
     prefix = os.environ.get('OP_NAME_PREFIX', '')
     if prefix and name.startswith(prefix):
@@ -128,11 +186,10 @@ def waiter_records(procs):
     return list(records.values())
 try:
     if action == 'main':
-        listing = sys.stdin.read().splitlines()
-        first = listing[0] if listing else ''
-        if not first.startswith('worktree '):
+        first = sys.stdin.buffer.read().split(b'\0', 1)[0]
+        if not first.startswith(b'worktree '):
             die('first worktree missing or bare')
-        print(first[len('worktree '):])
+        print(os.fsdecode(first[len(b'worktree '):]))
     elif action == 'result':
         print(result_path(args[0]))
     elif action == 'register':
@@ -145,11 +202,10 @@ try:
         procs = rows()
         if not procs:
             die('no readable process rows')
-        running = {info[0]: info[1] for _, _, c in procs if (info := runner(c))}
         if action == 'pro-busy':
-            active = any(re.match(r'^(?:\S*/)?(?:python[0-9.]*|bash)\s+.*(?:nyx\.py\s+ask|nyx-seat\.sh|run-oracle-worker\.sh)(?:\s|$)', c) and ' -c ' not in c for _, _, c in procs)
-            sys.exit(0 if active else 1)
-        elif action == 'alive':
+            sys.exit(0 if any(broker_request(c) for _, _, c in procs) else 1)
+        running = {info[0]: info[1] for _, _, c in procs if (info := runner(c))}
+        if action == 'alive':
             sys.exit(0 if args[0] in running else 1)
         elif action == 'busy':
             sys.exit(0 if os.path.realpath(args[0]) in running.values() else 1)
@@ -282,14 +338,25 @@ op_spool() {
   printf '%s\n' "$command" > "$OP_STATE/spool/$job.job.tmp" && mv "$OP_STATE/spool/$job.job.tmp" "$OP_STATE/spool/$job.job" || op_fail 16 IO_ERROR spool
 }
 
+op_gptpro_init() {
+  op_main
+  OP_NYX_PROFILE=$OP_MAIN/.config/mise/conf.d/nyx-broker.toml
+  OP_NYX_LEGACY=$OP_REPO/tools/scripts/agent/nyx/nyx.py
+  if [ ! -e "$OP_NYX_PROFILE" ] && [ ! -L "$OP_NYX_PROFILE" ]; then
+    op_file "$OP_NYX_LEGACY"
+    OP_NYX_PROFILE=
+  fi
+}
+
 op_gptpro_ask() (
   local brief=$1 out=$2 rc lock=$OP_STATE/gptpro.lock n=0
+  local program=trureturing-nyx-broker
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  op_file "$brief"; op_file "$OP_REPO/tools/scripts/agent/nyx/nyx.py"
+  op_file "$brief"
   mkdir -p "$OP_STATE" || op_fail 16 IO_ERROR OP_STATE
   op_lock "$lock" || op_fail 15 LOCK_TIMEOUT gptpro.lock
-  trap 'rmdir "$lock"' EXIT
+  trap 'rm -rf -- "$lock/broker"; rmdir "$lock"' EXIT
   # Existing broker carriers must drain before a locked request starts.
   while :; do
     op_snapshot || op_fail 16 PROCESS_LIST_FAILED ps
@@ -301,6 +368,17 @@ op_gptpro_ask() (
       break
     fi
   done
-  python3 "$OP_REPO/tools/scripts/agent/nyx/nyx.py" ask "$brief" "$out"; rc=$?
-  exit "$rc"
+  if [ -n "$OP_NYX_PROFILE" ]; then
+    op_file "$OP_NYX_PROFILE"
+    op_need mise
+    # Verify the selected archive even when mise already has this version installed.
+    # The broker itself starts in the caller's directory.
+    mise --quiet -C "$OP_MAIN" install-into "http:$program" "$lock/broker" ||
+      op_fail 16 BROKER_SELECTION_FAILED "$OP_NYX_PROFILE"
+    [ -f "$lock/broker/$program" ] && [ -x "$lock/broker/$program" ] ||
+      op_fail 16 BROKER_SELECTION_FAILED "$lock/broker/$program"
+    "$lock/broker/$program" ask "$brief" "$out"
+  else
+    python3 "$OP_NYX_LEGACY" ask "$brief" "$out"
+  fi
 )
