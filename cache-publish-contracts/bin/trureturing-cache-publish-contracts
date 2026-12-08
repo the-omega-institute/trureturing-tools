@@ -8,6 +8,7 @@ import unittest
 
 
 SUITES = {
+    "material": "cache_material_contract.CacheMaterialContracts",
     "judge-producer": "judge_producer_contract.JudgeProducerContracts",
     "partition": "lean_input_contract.PartitionTests",
     "pr": "pr_cache_contract.PrCacheContracts",
