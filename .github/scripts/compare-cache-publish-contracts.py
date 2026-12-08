@@ -52,6 +52,7 @@ def compare(program, root):
         "snapshot": (fixtures / "cache_snapshot_contract.py", "SnapshotContracts"),
     }
     inline_suites = {
+        "runner-diagnostics": (root / "tools/tests/StrataLint.ReportSupervisor.Tests/Fixtures/runner_diagnostics_contract.py", "RunnerDiagnosticsTests"),
         "build-lock": (root / "tools/tests/StrataLint.LeanCacheScript.Tests/Fixtures/lean_build_lock_contract.py", "LeanBuildLockTests"),
     }
     def run_inline(command, environment):
