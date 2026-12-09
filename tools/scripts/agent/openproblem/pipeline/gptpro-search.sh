@@ -13,12 +13,23 @@ case "$track" in quick|deep) ;; *) op_fail 13 INVALID_INPUT 'TRACK must be quick
 selection=${OP_SEARCH_SELECTION:-$OP_SCRATCH/briefs/search-selection-block.md}
 exclusions=${OP_SEARCH_EXCLUSIONS:-$OP_SCRATCH/briefs/search-exclusions-compact.md}
 op_file "$selection"; op_file "$exclusions"
-op_file "$OP_REPO/tools/scripts/agent/openproblem/render-search-brief.sh"
+profile="$OP_REPO/.config/mise/conf.d/search-brief.toml"
+if [ -e "$profile" ] || [ -L "$profile" ]; then
+  op_file "$profile"
+  op_need mise
+  renderer=(mise -C "$OP_REPO" exec http:trureturing-search-brief -- trureturing-search-brief)
+else
+  script="$OP_REPO/tools/scripts/agent/openproblem/render-search-brief.sh"
+  op_file "$script"
+  renderer=(bash "$script")
+fi
 op_gptpro_init
 B=$OP_SCRATCH/briefs/gptpro-search-$ID.md
 O=$OP_SCRATCH/results/gptpro-search-$ID.out
 G=$OP_SCRATCH/logs/gptpro-search-$ID
-bash "$OP_REPO/tools/scripts/agent/openproblem/render-search-brief.sh" "nyxid-oracle:${OP_NAME_PREFIX}gptpro-search-$ID" "$B" "$track" "$window" || exit $?
+args=("nyxid-oracle:${OP_NAME_PREFIX}gptpro-search-$ID" "$B" "$track")
+if [ -n "$window" ]; then args+=("$window"); fi
+"${renderer[@]}" "${args[@]}" || exit $?
 { printf '\n'; cat "$selection"; printf '\n'; cat "$exclusions"; printf '\n'; } >> "$B" || op_fail 16 IO_ERROR brief
 echo "BRIEF_BYTES $(wc -c < "$B")"
 ask() { op_gptpro_ask "$B" "$O" > "$1" 2>&1; rc=$?; tail -1 "$1"; }

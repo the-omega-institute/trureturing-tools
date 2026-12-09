@@ -295,6 +295,35 @@ STUB
       run one quick 2601; rc=$?; check 'search asks canonical broker under lock' test "$rc" -eq 0
       check 'search complete sentinel' contains NYX_OK
       check 'selection included' grep -q selection "$OP_SCRATCH/briefs/gptpro-search-one.md"
+      mkdir -p "$t/repo/.config/mise/conf.d"
+      printf '[tools."http:trureturing-search-brief"]\nversion = "0.1.0-alpha.1"\n' > "$t/repo/.config/mise/conf.d/search-brief.toml"
+      wrapper="$t/repo/tools/scripts/agent/openproblem/render-search-brief.sh"
+      mv "$wrapper" "$wrapper.saved"
+      cat > "$t/bin/mise" <<'STUB'
+#!/bin/bash
+[ "$1" = -C ] && [ "$2" -ef "$OP_TEST_ROOT/repo" ] && [ "$3" = exec ] &&
+  [ "$4" = http:trureturing-search-brief ] && [ "$5" = -- ] && [ "$6" = trureturing-search-brief ] || exit 98
+shift 6
+[ "$#" -eq 3 ] || { [ "$#" -eq 4 ] && [ -n "$4" ]; } || exit 98
+[ ! -f "$OP_TEST_ROOT/render-fails" ] || exit 16
+printf 'pinned %s %s %s\n' "$1" "$3" "${4:-}" > "$2"
+STUB
+      chmod +x "$t/bin/mise"
+      run pinned quick 2601; rc=$?; check 'host pin renders the quick brief' test "$rc" -eq 0
+      check 'renderer receives the seat, track and window' grep -Fxq 'pinned nyxid-oracle:test-gptpro-search-pinned quick 2601' "$OP_SCRATCH/briefs/gptpro-search-pinned.md"
+      run default deep; rc=$?; check 'host pin renders deep without a window' test "$rc" -eq 0
+      : > "$t/render-fails"
+      before=$(wc -l < "$t/asks")
+      run failed quick; rc=$?; check 'renderer failure propagates' test "$rc" -eq 16
+      check 'render failure precedes the broker call' test "$(wc -l < "$t/asks")" -eq "$before"
+      rm "$t/render-fails"
+      mv "$wrapper.saved" "$wrapper"
+      profile="$t/repo/.config/mise/conf.d/search-brief.toml"
+      rm "$profile"
+      ln -s absent-profile "$profile"
+      run broken deep; rc=$?; check 'broken renderer profile is reported' test "$rc" -eq 11
+      rm "$profile"
+      run historical deep; rc=$?; check 'withdrawal restores the historical renderer' test "$rc" -eq 0
       : > "$t/nyx-fail"; run two deep; rc=$?; check 'broker failure propagated' test "$rc" -eq 1
     else
       printf 'one quality 1 12\ntwo architecture 2 13\n' > "$OP_SCRATCH/gptpro-queue.txt"
