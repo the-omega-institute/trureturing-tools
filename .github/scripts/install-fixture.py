@@ -72,7 +72,7 @@ if required not in lines:
     lines.insert(index, required)
 # The pinned consumer predates the independent Admission selftest. Install
 # the two policy entries shipped with its host adoption.
-for entry in (candidate / ".github/scripts/fixtures/admission-selftest-filemap.toml").read_text().splitlines(keepends=True):
+for entry in (candidate / ".github/scripts/fixtures/admission-selftest-filemap.txt").read_text().splitlines(keepends=True):
     if entry not in lines:
         pattern = entry.split('"', 2)[1]
         index = next(i for i, line in enumerate(lines)
