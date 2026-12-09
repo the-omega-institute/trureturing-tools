@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -7,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 import lean_actions_shards as legacy
+import lean_artifact_inventory as inventory
 from lean_artifact_inventory import Artifact, PROJECT_BUILD, Module, required_compiler_paths
 from lean_cache_release_io import archive_sha
 from lean_generation_index import encode, sha
@@ -15,6 +17,41 @@ from lean_release_index import safe_path, write_frame
 
 
 class Migration(unittest.TestCase):
+    def test_runtime_inspector_sources_and_selected_reader_are_scoped_to_the_host(self):
+        from lean_generation_facets import utility_inputs
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            inspector = inventory.INSPECTOR / 'LeanInformationAudit/TemplateEnrollment.lean'
+            interface = inventory.INTERFACE / 'Interface.lean'
+            for source in [inspector, interface]:
+                (root / source).parent.mkdir(parents=True)
+                (root / source).touch()
+            dll = root / 'StrataLint.Lean.dll'
+            dll.touch()
+            environment = {'TRURETURING_CACHE_RUNTIME_HOST': str(root),
+                           'TRURETURING_CACHE_RUNTIME_FILES': f'{inspector}\n{interface}\nLICENSE\n',
+                           'STRATALINT_LEAN_PRODUCER_DLL': str(dll)}
+            with patch.dict(os.environ, environment), patch('subprocess.run') as build, \
+                    patch('subprocess.check_output', return_value=b'[]') as read:
+                self.assertTrue(inventory.cache_runtime_host(root))
+                self.assertFalse(inventory.cache_runtime_host(root / 'seed'))
+                self.assertEqual(list(inventory.runtime_inspector_sources(root, bundled_interface=False)),
+                                 [str(inspector)])
+                self.assertEqual(list(inventory.runtime_inspector_sources(root, bundled_interface=True)),
+                                 [str(inspector), str(interface)])
+                utility_inputs(root, ['D5.A'])
+                build.assert_not_called()
+                read.assert_called_once_with(['dotnet', str(dll), 'lean-utility-input', '--targets', 'D5.A'], cwd=root)
+                dll.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    utility_inputs(root)
+                utility_inputs(root / 'seed')
+                self.assertEqual(build.call_args.kwargs['cwd'], root / 'seed')
+                (root / inspector).unlink()
+                (root / inspector).symlink_to(root / interface)
+                with self.assertRaisesRegex(ValueError, 'invalid runtime Inspector source'):
+                    list(inventory.runtime_inspector_sources(root, bundled_interface=False))
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
