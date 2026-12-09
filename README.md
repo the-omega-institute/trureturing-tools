@@ -4,6 +4,10 @@ This repository supplies the StrataLint CLI, Lean inspectors, scripts and tests 
 
 The Lean Inspector guide covers report preparation, scoped reporting and driver selection in the host checkout. [Lean Inspector guide](https://github.com/the-omega-institute/trureturing-harness-lean/blob/1b41c71bf5c40a8c8ecc4d7a66aceba447586a4f/tools/lean-inspector/README.md)
 
+The [architecture guide](ARCHITECTURE.md) describes the trust boundaries and frozen declaration measurements. The [hard-code ledger](HARDCODE-LEDGER.md) records executable guards and outstanding findings.
+
+The [issue-backed research contract](https://github.com/the-omega-institute/trureturing-harness-ci/blob/a7b3585b75521ca035496a110eb96de9ea3a0f3a/research-readouts/README.md#preregistration-block) describes registration and settlement inputs. The [compiled dependency contract](https://github.com/the-omega-institute/trureturing-harness-lean/blob/bb4d1fdf37d892ad6d3353e8986d3cddb451cc76/compiled-dependencies/README.md#finite-domain-and-reported-paths) describes finite Lean domains, evidence gaps and path counts.
+
 ## Build and test
 
 Use Git, Python 3.12 or newer, and the .NET SDK selected by `global.json`.
@@ -20,6 +24,16 @@ consumer's Makefile, FILEMAP, CI contract or Lean inputs, CI packages the
 exact candidate and pins its SHA-256 in a fixed consumer checkout. The real
 consumer installer verifies and installs the archive before CI runs the
 registered units and additional candidate test projects.
+
+The current host runs PR open and watch through Chrono PR. To replay the former
+Shell command and its tests, check out trureturing at
+`2f227f59cd917eb82b963196bd7fe4e76e8c1015` and run the following from its root.
+The checkout pins the release containing both the script and the test assembly.
+
+```sh
+make install-tools
+dotnet test tools/tests/StrataLint.PrScript.Tests/StrataLint.PrScript.Tests.csproj --configuration Release
+```
 
 The tools repository owns the tool build, regression tests and release workflows.
 The consuming repository owns CI for its Lean and Scribe source, FILEMAP,

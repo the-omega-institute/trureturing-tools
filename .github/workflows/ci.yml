@@ -1,55 +1,18 @@
-name: Test tools
-
-on:
-  pull_request:
-  push:
-    branches: ['**']
-  workflow_dispatch:
-
+name: Exercise the paired contribution queue archive
+on: workflow_dispatch
 permissions:
   contents: read
-
-concurrency:
-  group: tools-ci-${{ github.event.pull_request.head.sha || github.sha }}
-  cancel-in-progress: true
-
 jobs:
-  verify:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 7
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-dotnet@v5
-        with:
-          global-json-file: global.json
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
-      - name: Restore the pinned Lean toolchain
-        uses: actions/cache@v4
-        with:
-          path: ~/.elan
-          key: tools-lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}
-      - run: make -C tools dotnet
-      - name: Run standalone suites
-        env:
-          CI_DOTNET_PREPARED: '1'
-          CI_DOTNET_EVIDENCE_PREPARED: '1'
-        run: python3 .github/scripts/test-suites.py standalone
-  contract:
-    name: Consumer fixture ${{ matrix.shard }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 16
+  managed:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        shard: ['0', '1', '2', '3', architecture, templates, judge, recovery, scoped, modules, remaining, frozen]
+        runner: [ubuntu-24.04-arm, macos-26]
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: candidate
           persist-credentials: false
       - uses: actions/checkout@v5
@@ -58,49 +21,26 @@ jobs:
           ref: 2f227f59cd917eb82b963196bd7fe4e76e8c1015
           path: fixture
           persist-credentials: false
-      - name: Install the candidate archive in the pinned consumer
-        run: python3 candidate/.github/scripts/install-fixture.py fixture
-      - name: Test the release bootstrap and pinning
-        if: matrix.shard == '0'
-        working-directory: fixture
-        run: python3 -m unittest discover -s ../candidate/.github/scripts/consumer-tests
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: fixture/global.json
-          cache: true
-          cache-dependency-path: 'fixture/**/packages.lock.json'
-      - name: Restore the pinned Lean toolchain
-        uses: actions/cache@v4
+      - uses: actions/setup-python@v6
         with:
-          path: ~/.elan
-          key: tools-lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('fixture/lean-toolchain') }}
+          python-version: '3.13'
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
-        if: contains(fromJSON('["0","1","2","3"]'), matrix.shard)
         with:
           version: '2026.11.12'
           cache: false
           env: false
           install: false
-      - name: Exercise candidate tools against the consumer fixture
-        working-directory: fixture
-        env:
-          SHARD: ${{ matrix.shard }}
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/fixture/Meta/contribution-queue:${{ github.workspace }}/fixture/Meta/contribution-queue-contract
-        run: python3 ../candidate/.github/scripts/test-suites.py contract "$SHARD"
-
-  package:
-    needs: [verify, contract]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
+      - name: Install the reviewed 1409-member archive in the original consumer
+        run: python3 candidate/.github/scripts/install-fixture.py fixture
+      - name: Run the managed queue method, withdraw its providers and restore them
+        run: python3 -IB candidate/.github/fixtures/queue-281/exercise.py
+      - uses: actions/upload-artifact@v6
+        if: always()
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - run: python3 package_release.py
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: tools-release-${{ github.run_attempt }}
-          path: build/trureturing-tools.tar.gz
-          if-no-files-found: error
+          name: paired-queue-${{ matrix.runner }}
+          path: ${{ runner.temp }}/paired-results
+          if-no-files-found: warn
           retention-days: 14

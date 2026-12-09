@@ -88,8 +88,10 @@ internal static class DagLedgerAlignWriter
                     if (LeanSourceCatalog.ParseFileImports(file).Contains(LeanImportClosure.ModuleName(retired)))
                         throw new InvalidOperationException($"module {file.Path.Value} still imports retired registration {retired.Value}");
             }
+            var useDeclaredMeasurer = options.RefreshAnnotations ||
+                (!options.Adds.IsEmpty && options.Selectors.IsEmpty && options.Retirements.IsEmpty);
             var mathlibOnly = measure is not null ? measure(root, measurementReports, planned)
-                : FrozenDependencyMeasurement.Attach(root, measurementReports, planned, options.RefreshAnnotations
+                : FrozenDependencyMeasurement.Attach(root, measurementReports, planned, useDeclaredMeasurer
                     ? Environment.GetEnvironmentVariable("STRATALINT_FROZEN_REFRESH_MEASURER") : null);
             foreach (var (path, record) in planned)
             {

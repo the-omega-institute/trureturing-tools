@@ -33,8 +33,9 @@ class CheckTests(unittest.TestCase):
                 result, calls, plan = self.local_spies(purpose=purpose)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(["pr-lean", "D5/changed.lean"], calls)
-                if plan["hits"].get("omega"):
-                    self.assertIn(["omega", "D5/changed.lean"], calls)
+                for unit in ("omega", "omega-consumer"):
+                    if plan["hits"].get(unit):
+                        self.assertIn([unit, "D5/changed.lean"], calls)
                 self.assertFalse(any(call[:2] == ["make", "lean-report"] for call in calls))
 
     def test_report_cache_selection_excludes_compiler_roots_and_keeps_utility_members(self):
@@ -174,7 +175,7 @@ class CheckTests(unittest.TestCase):
                 with patch.object(ci_pr_lean, "plan_scope", side_effect=AssertionError("scope planned twice")), \
                         patch.dict(os.environ, GITHUB_EVENT_NAME=event, STRATALINT_LEAN_PRODUCER_DLL=supplied), \
                         patch.object(ci_pr_lean.subprocess, "run", side_effect=run), \
-                        patch.object(ci_pr_lean, "report_batches", return_value=[([target], []) for target in targets]):
+                        patch.object(ci_pr_lean, "scoped_report_batches", return_value=[([target], []) for target in targets]):
                     self.assertEqual(ci_pr_lean.check(changed, "a" * 40, scope_file), expected)
                 self.assertEqual(consumers, ["check-current", "check-delta"])
                 self.assertEqual(len(built), len(targets))
@@ -194,6 +195,7 @@ class CheckTests(unittest.TestCase):
             command = ["make", "lean-report-prepare", "LEAN_TARGETS=D5.A"]
             with contextlib.redirect_stdout(io.StringIO()) as output, \
                     patch.dict(os.environ, STRATALINT_LEAN_PRODUCER_DLL="/caller/producer.dll"), \
+                    patch.object(ci_pr_lean, "scoped_report_batches", return_value=[(["D5.A"], [])]), \
                     patch.object(ci_pr_lean.subprocess, "run", side_effect=subprocess.CalledProcessError(7, command)) as run:
                 with self.assertRaises(subprocess.CalledProcessError) as error:
                     ci_pr_lean.check(changed, "a" * 40, scope_file)
@@ -375,14 +377,17 @@ class CheckTests(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text("{}")
                     (path.parent / (path.parent.name + ".csproj")).write_text("<Project />")
-            if "omega" in data["units"]:
-                omega = root / "src/OmegaChecks/check.py"
-                omega.parent.mkdir(parents=True)
+            for unit, relative_path in (("omega", "src/OmegaChecks/check.py"),
+                                        ("omega-consumer", ".github/scripts/omega-consumer.py")):
+                if unit not in data["units"]:
+                    continue
+                omega = root / relative_path
+                omega.parent.mkdir(parents=True, exist_ok=True)
                 omega.write_text(
                     "import json, os\nfrom pathlib import Path\n"
                     "paths = Path(os.environ['CI_CHANGED_PATHS_FILE']).read_text().split(chr(0))[:-1]\n"
                     "with open(os.environ['CALLS'], 'a') as output:\n"
-                    "    output.write(json.dumps(['omega', *paths]) + '\\n')\n")
+                    f"    output.write(json.dumps([{unit!r}, *paths]) + '\\n')\n")
             (root / "lean-toolchain").write_text("fixture-pin\n")
             bindir = root / "bin"
             bindir.mkdir()
@@ -559,6 +564,27 @@ print(json.dumps(roots + (["D5.NamedExample"] if "D5.Scoped" in roots else [])))
             self.assertEqual(restored([], programs=["Program"]), {"Program"})
             self.assertEqual(restored([]), set())
             self.assertEqual(targets_file.read_bytes(), b"")
+
+    def test_scoped_report_uses_the_installed_planner_and_preserves_order(self):
+        from ci_pr_lean import scoped_report_batches
+        scope = {"targets": ["D5.B", "D5.A"], "paths": ["Blueprint/p"], "definitions": {}}
+        expected = [[["D5.B", "D5.A"], ["Blueprint/p"]]]
+        with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder), \
+                patch("ci_pr_lean.subprocess.check_output", return_value=json.dumps(expected)) as command:
+            self.assertEqual(scoped_report_batches(scope), list(ci_pr_lean.report_batches(scope)))
+            command.assert_not_called()
+            profile = Path("Meta/scoped-report-batches/mise.toml")
+            profile.parent.mkdir(parents=True)
+            profile.touch()
+            self.assertEqual(scoped_report_batches({"targets": []}), [])
+            command.assert_not_called()
+            self.assertEqual(scoped_report_batches(scope), expected)
+            args, kwargs = command.call_args
+            self.assertEqual(args[0], ["mise", "-C", "Meta/scoped-report-batches", "exec",
+                                       "http:trureturing-scoped-report", "--",
+                                       "trureturing-scoped-report", "--report-batches"])
+            self.assertEqual(json.loads(kwargs["input"]), scope)
+            self.assertEqual(kwargs["env"]["MISE_ACTIVATE_AGGRESSIVE"], "1")
 
     def test_empty_scope_has_no_build_and_large_scopes_keep_scribe_inputs_together(self):
         from ci_pr_lean import report_batches

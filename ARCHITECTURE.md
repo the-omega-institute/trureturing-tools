@@ -1,6 +1,6 @@
 # StrataLint trust topology
 
-Production harness projects, scripts, manifests, and architecture material live under
+Production harness projects, scripts, manifests, and analyzer inputs live under
 `tools/`; all harness test and compile-fail projects live under `tools/tests/`.
 `Meta/` is the data side of this boundary and contains no harness program directory.
 
@@ -47,9 +47,10 @@ requires its own build and kernel check.
 from Lean's prebuilt scoped artifacts. For existing members,
 `ledger-align --refresh-annotations --selector MODULE --candidate-lean-report FILE`
 requires the current declaration inventory and statement pin to match. The
-consumer Makefile can invoke `tools/scripts/agent/frozen-refresh.sh` with zero
-arguments from the repository root after installing its pinned tools release.
-The script refreshes existing members in batches of 32, skips byte-identical
+consumer runs `make frozen-refresh` from the repository root. With a pinned
+Tools archive, Make invokes the issued `trureturing-frozen-refresh` driver from
+`Meta/frozen-refresh/mise.toml`. The driver refreshes existing members in
+batches of 32, skips byte-identical
 results, and exits on the first failure. Earlier successful batches remain
 valid and a rerun can resume by processing the same inventory. Consumer-local
 library sources participating in scoped reports belong in the consumer's

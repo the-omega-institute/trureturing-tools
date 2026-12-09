@@ -22,10 +22,13 @@ public sealed class RunnerDiagnosticsTests
     {
         if (OperatingSystem.IsWindows()) return;
         var root = TestRepositoryLayout.FindRoot();
-        var result = TestProcessRunner.Run("python3",
-            ["-B", Path.Combine(root,
-                "tools/tests/StrataLint.ReportSupervisor.Tests/Fixtures/runner_diagnostics_contract.py"),
-                "RunnerDiagnosticsTests." + test],
+        var profile = Path.Combine(root, "Meta/cache-publish-contracts");
+        if (File.Exists(Path.Combine(root, ".github/consumer-fixture/Meta/cache-publish-contracts/mise.toml"))
+            && !File.Exists(Path.Combine(profile, "mise.toml")))
+            profile = Path.Combine(root, ".github/consumer-fixture/Meta/cache-publish-contracts");
+        var result = TestProcessRunner.Run("mise",
+            ["-C", profile, "exec", "http:trureturing-cache-publish-contracts", "--",
+             "trureturing-cache-publish-contracts", "runner-diagnostics", "--repository", root, "--case", test],
             root, TestBudgets.ScriptProcessHangGuard, 1024 * 1024);
         Assert.True(result.ExitCode == 0,
             Encoding.UTF8.GetString(result.StandardOutput) + Encoding.UTF8.GetString(result.StandardError));
