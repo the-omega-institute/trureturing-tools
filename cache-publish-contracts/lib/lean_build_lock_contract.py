@@ -85,6 +85,17 @@ class LeanBuildLockTests(unittest.TestCase):
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            # Darwin can refuse SIGKILL on an exited, unreaped group leader.
+            # Leave a genuine refusal visible if the child or its group still exists.
+            if process.poll() is None:
+                raise
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise
         process.wait()
         process.stdin.close()
         process.stdout.close()
