@@ -40,7 +40,7 @@ CLAUDE.md §3.6 的操作面。长任务使用宿主作业句柄，检查结果�
 | `briefgen/postb3.sh LANE PR` | 在 PR head 上等待 required check，读取实施 flight，再生成三 codex round-1 brief；输出 `READY`，不派席。 |
 | `briefgen/ci_body_final.py PR HEAD` | 核对 completed CI 的 required/current job，读取 current 原始日志，替换正文 CI 行；读取失败或 CI 未绿不编辑正文。 |
 | `briefgen/exclusions_compact.py [--preregistrations] [YYMM-YYMM]` | 压缩 `briefs/search-exclusions.md` 中的 arXiv、OEIS 和具名排除项；可并入 open 预登记 issue，按窗口补入 dev 的已有文献标识。 |
-| `render-search-brief.sh --codex LETTER ROUND [deep|quick] [WINDOW]` | 通过原 renderer 生成 codex 只读搜题 brief；实现为 `briefgen/codex_search.py`，与原深浅轨共用模板、dev SHA 和 open 预登记查询。 |
+| `render-search-brief.sh --codex LETTER ROUND [deep|quick] [WINDOW]` | 使用宿主固定的 Scribe 和搜题渲染器生成 Codex 只读席简报。历史检出从随包 Python 适配器生成。两轨共用 dev SHA 和公开预登记查询。 |
 | `add_base_blocks.py [--base SOURCE] FILE…` | 从唯一 tracked 基底模板补入 public-surface/import/provenance 三块；显式 SOURCE 支持已有基底。 |
 
 `OP_PROVENANCE_MD` 是实施基底或 Stage B head 的调用者产地文本；工具不内置会话身份。搜题另须显式给 `OP_SEARCH_WORKTREE`、`OP_SEARCH_OUTPUT_DIR`；深度轨还需 `OP_CODEX_EXCLUSIONS` 指向排除项文字文件。`OP_NAME_PREFIX` 进入 codex 搜题 seat 名称。

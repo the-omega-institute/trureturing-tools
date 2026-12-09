@@ -379,8 +379,64 @@ def case(tool, variant=None):
         return outputs
 
 
+def codex_component_selection(tool):
+    with tempfile.TemporaryDirectory(prefix='installed Codex entry ') as tmp:
+        root = Path(tmp).resolve()
+        host = root / 'host'
+        caller = root / 'outside checkout'
+        caller.mkdir()
+        wrapper = host / 'tools/scripts/agent/openproblem/render-search-brief.sh'
+        wrapper.parent.mkdir(parents=True)
+        shutil.copyfile(tool, wrapper)
+        legacy = wrapper.parent / 'briefgen/codex_search.py'
+        legacy.parent.mkdir()
+        legacy.write_text("print('historical')\n")
+        profile = host / '.config/mise/conf.d/search-brief.toml'
+        profile.parent.mkdir(parents=True)
+        fake = root / 'mise'
+        fake.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[:3] == ['config', 'get', '--file']:
+    pin = Path(args[3]).read_text()
+    if pin == 'broken' or args[-1] not in pin:
+        sys.exit(1)
+    print('0.1.0')
+else:
+    print(json.dumps([args, os.environ['OP_SCRATCH'], os.environ['OP_CODEX_EXCLUSIONS']]))
+    sys.exit(int(os.environ.get('SCRIBE_TEST_EXIT', 0)))
+""")
+        fake.chmod(0o755)
+        env = os.environ | {'PATH': str(root) + os.pathsep + os.environ['PATH'],
+                            'OP_SCRATCH': 'scratch dir', 'OP_CODEX_EXCLUSIONS': 'excluded.txt'}
+        def call(*args, status=0, **env_changes):
+            step = subprocess.run(['bash', wrapper, '--codex', *args], cwd=caller, env=env | env_changes,
+                                  capture_output=True, text=True)
+            assert step.returncode == status, (step.returncode, step.stdout, step.stderr)
+            return step.stdout.strip()
+        original = '[tools."http:trureturing-search-brief"]\nversion="0.1"\n'
+        selected = '[tools."http:trureturing-scribe-search-brief"]\nversion="0.1"\n'
+        assert call('A', '01') == 'historical'
+        profile.write_text(original)
+        assert call('A', '01') == 'historical'
+        profile.write_text(original + '\n' + selected)
+        for args in (['A', '01'], ['A', '01', 'quick', '2611-2612']):
+            data = call(*args)
+            assert data != 'historical', 'the installed --codex caller ignored the Scribe pin'
+            command, scratch, exclusions = json.loads(data)
+            assert command == ['-C', str(host), 'exec', 'http:trureturing-search-brief',
+                               'http:trureturing-scribe-search-brief', '--', 'trureturing-scribe', 'codex-search', *args]
+            assert Path(scratch) == caller / 'scratch dir' and Path(exclusions) == caller / 'excluded.txt'
+        call('A', '01', status=13, SCRIBE_TEST_EXIT='13')
+        profile.write_text('broken')
+        call('A', '01', status=16)
+
+
 def run(tool):
     tool=tool.resolve()
+    if tool.name == 'render-search-brief.sh':
+        codex_component_selection(tool)
     if tool.stem in ('common', 'implb_head', 'lane_brief', 'rework_brief', 'gen_stage_briefs', 'stages'):
         build_scope_regressions()
     if tool.stem == 'implb_head':
