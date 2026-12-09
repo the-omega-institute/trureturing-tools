@@ -23,7 +23,9 @@ internal static class CurrentRegInterface
             return current;
 
         ProcessOutput output;
-        if (current.TryGetFile("Reg/lake-manifest.json", out var manifest) && IsLocalInterface(manifest.Text)
+        // A protected Git dependency resolves from its recorded declarations without a working checkout.
+        if (current.TryGetFile("Reg/lake-manifest.json", out var manifest)
+            && UsesSnapshotInventory(manifest.Text, protectedTree: root is null)
             && current.TryGetFile("lake-manifest.json", out var rootManifest)
             && current.TryGetFile(ReleasedInspectorManifests.Profile, out var inspector))
         {
@@ -68,13 +70,14 @@ internal static class CurrentRegInterface
         };
     }
 
-    private static bool IsLocalInterface(string text)
+    private static bool UsesSnapshotInventory(string text, bool protectedTree)
     {
         using var manifest = JsonDocument.Parse(text);
         return manifest.RootElement.TryGetProperty("packages", out var packages)
             && packages.ValueKind == JsonValueKind.Array && packages.EnumerateArray().Any(package =>
                 package.TryGetProperty("name", out var name) && name.GetString() == "leanInspectorInterface"
-                && package.TryGetProperty("type", out var kind) && kind.GetString() == "path");
+                && package.TryGetProperty("type", out var kind)
+                && (kind.GetString() == "path" || protectedTree && kind.GetString() == "git"));
     }
 
     private static string SnapshotExecutable(string text)
