@@ -4,6 +4,8 @@ This repository supplies the StrataLint CLI, Lean inspectors, scripts and tests 
 
 The Lean Inspector guide covers report preparation, scoped reporting and driver selection in the host checkout. [Lean Inspector guide](https://github.com/the-omega-institute/trureturing-harness-lean/blob/1b41c71bf5c40a8c8ecc4d7a66aceba447586a4f/tools/lean-inspector/README.md)
 
+The [architecture guide](ARCHITECTURE.md) describes the trust boundaries and frozen declaration measurements. The [hard-code ledger](HARDCODE-LEDGER.md) records executable guards and outstanding findings.
+
 ## Build and test
 
 Use Git, Python 3.12 or newer, and the .NET SDK selected by `global.json`.

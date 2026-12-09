@@ -1,6 +1,6 @@
 # StrataLint trust topology
 
-Production harness projects, scripts, manifests, and architecture material live under
+Production harness projects, scripts, manifests, and analyzer inputs live under
 `tools/`; all harness test and compile-fail projects live under `tools/tests/`.
 `Meta/` is the data side of this boundary and contains no harness program directory.
 
