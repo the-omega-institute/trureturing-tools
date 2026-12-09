@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
+using System.Text;
 using System.Text.Json;
 using StrataLint.Engine;
+using StrataLint.Runtime;
 using StrataLint.Scribe;
 
 namespace StrataLint.Cli;
@@ -258,6 +260,20 @@ internal sealed partial class ProductionCliEnvironment : ICliEnvironment
             if (arguments.Count != 0)
             {
                 return new CommandResult(false, string.Empty, "USAGE: StrataLint selftest\n");
+            }
+
+            const string profile = "Meta/admission-selftest";
+            if (!Path.Exists(Path.Combine(repositoryRoot, RepositoryRules.TowerManifestPath))
+                && File.Exists(Path.Combine(repositoryRoot, profile, "mise.toml"))
+                && ToolsRelease.Current(repositoryRoot) is { } release
+                && !release.Files.ContainsKey(RepositoryRules.TowerManifestPath))
+            {
+                var result = BoundedProcessRunner.Run("mise",
+                    ["--quiet", "-C", profile, "exec", "http:trureturing-admission", "--",
+                     "/usr/bin/env", "-C", repositoryRoot, "trureturing-admission", "selftest"],
+                    repositoryRoot, BoundedProcessRunner.HangDetectionBudget, 1024 * 1024);
+                return new CommandResult(result.ExitCode == 0, Encoding.UTF8.GetString(result.StandardOutput),
+                    Encoding.UTF8.GetString(result.StandardError), result.ExitCode);
             }
 
             var fileMap = LoadPolicy();
