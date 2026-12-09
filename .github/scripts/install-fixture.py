@@ -45,6 +45,7 @@ for retired in (
         "tools/scripts/workflow/test_ci_contract.py",
         "tools/scripts/workflow/test_ci_detect.py",
         "tools/scripts/workflow/test_ci_required.py",
+        "tools/scripts/worktree/lean_generation_seed.py",
         "tools/scripts/worktree/test_lean_cache_generation.py",
         "tools/scripts/worktree/test_lean_compile_layers.py",
         "tools/scripts/worktree/test_lean_generation_plan.py",
