@@ -625,19 +625,6 @@ def partial_index(plan, rows):
             'shards': rows}
 
 
-def legacy_compiler_inputs(root, modules, targets, source):
-    import lean_generation_plan as legacy
-    graph = {n: set(r['deps']) for n, r in targets.items()}
-    criteria = legacy.module_targets(root, modules, graph)
-    domain, _ = legacy.package_inputs(root)
-    remote = legacy.checkpoints.remote_for(root)
-    empty = {'source': source, 'targets': {}, 'volumes': {}}
-    rows, sizes = legacy.verified_inputs(remote, domain, criteria, empty)
-    rows = {name: row for name, row in rows.items()
-            if not modules[name].extra_builds and not modules[name].plugin_input}
-    return dict(empty, targets=rows, volumes={row['volume']: sizes[row['volume']] for row in rows.values()})
-
-
 def restore_legacy(remote, index, names, destination):
     from lean_cache_generation import restore as restore_frames
     rows = {n: index['targets'][n] for n in names & index['targets'].keys()}
@@ -1326,15 +1313,9 @@ def plan_publication(root, args, remote, source):
         if not compiler_index:
             raise ValueError('report publication requires a published compiler cache for ' + source)
         targets = {n: r for n, r in targets.items() if 'report_inputs' in r}
-    legacy = None
-    if args.kind == 'compiler' and args.legacy_checkpoints and not base:
-        try:
-            legacy = legacy_compiler_inputs(root, modules, targets, source)
-        except (OSError, EOFError, ValueError, subprocess.SubprocessError) as error:
-            print(f'Compiler checkpoints unavailable; continuing with Lake: {error}', file=sys.stderr)
     mathlib, mathlib_version = publication_mathlib(root)
     return make_plan(source, mathlib, targets, base, remote, args.capacity, args.workers,
-                       mathlib_version=mathlib_version, legacy=legacy, prepare_release=args.prepare_release,
+                       mathlib_version=mathlib_version, prepare_release=args.prepare_release,
                        kind=args.kind, compiler_index=compiler_index, compiler_dag=args.compiler_dag,
                        modules=modules, root=root)
 
@@ -1348,7 +1329,6 @@ def run():
     plan.add_argument('--base', type=Path)
     plan.add_argument('--kind', choices=('compiler', 'report'), default='compiler')
     plan.add_argument('--compiler-dag', action='store_true', help='schedule cold compiler units by dependency')
-    plan.add_argument('--legacy-checkpoints', action='store_true')
     plan.add_argument('--prepare-release', action='store_true', help='create the shared Release before starting its workers')
     plan.add_argument('--capacity', type=int, default=DEFAULT_CAPACITY)
     plan.add_argument('--workers', type=int, default=20)
