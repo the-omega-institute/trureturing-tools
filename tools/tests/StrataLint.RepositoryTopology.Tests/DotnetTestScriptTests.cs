@@ -143,6 +143,40 @@ public sealed class DotnetTestScriptTests
         }
     }
 
+    [Fact]
+    public void PublishedEvidenceSelectsOwnersAndVerifiesTrxWithoutLeakingIntoTests()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = TestRepositoryLayout.FindRoot();
+        using var fixture = new TemporaryDirectory();
+        var log = Path.Combine(fixture.Path, "calls.log");
+        var evidence = Path.Combine(fixture.Path, "published evidence.dll");
+        File.WriteAllText(evidence, "");
+        WriteExecutable(Path.Combine(fixture.Path, "dotnet"), """
+            #!/bin/bash
+            [[ -z "${TRURETURING_TEST_EVIDENCE_DLL+x}" ]] || exit 33
+            if [[ "$1" == test ]]; then
+              echo test >> "$CALL_LOG"
+              exit 0
+            fi
+            [[ "$1" == "$EXPECTED_EVIDENCE" ]] || exit 34
+            echo "$2" >> "$CALL_LOG"
+            case "$2" in
+              list-test-owner-assemblies) echo Registered.Assembly ;;
+              verify-trx) [[ "${5:-}" == --required-assembly && "${6:-}" == Registered.Assembly ]] ;;
+              *) exit 35 ;;
+            esac
+            """);
+        var result = TestProcessRunner.Run("env",
+            [$"PATH={fixture.Path}:/usr/bin:/bin", $"TRURETURING_TEST_EVIDENCE_DLL={evidence}",
+                $"EXPECTED_EVIDENCE={evidence}", $"CALL_LOG={log}",
+                "/bin/bash", Path.Combine(root, "tools/scripts/dotnet-test.sh"),
+                Path.Combine(root, "tools/tests/StrataLint.RepositoryTopology.Tests/StrataLint.RepositoryTopology.Tests.csproj")],
+            root, TestBudgets.ScriptProcessHangGuard, 64 * 1024);
+        Assert.True(result.ExitCode == 0, Encoding.UTF8.GetString(result.StandardError));
+        Assert.Equal(new[] { "test", "list-test-owner-assemblies", "verify-trx" }, File.ReadAllLines(log));
+    }
+
     [Fact(DisplayName = "dotnet-test rejects a zero-match filter on Bash 3.2")]
     public void DotnetTestRejectsZeroMatchFilterOnBash32()
     {
