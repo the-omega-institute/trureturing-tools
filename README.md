@@ -2,6 +2,8 @@
 
 This repository supplies the StrataLint CLI, Lean inspectors, scripts and tests used by trureturing. Each GitHub Release contains a source archive named `trureturing-tools.tar.gz`. The consumer pins its release tag and SHA-256 in `Meta/tools-release.json` and installs the archive under `tools/`.
 
+The Lean Inspector guide covers report preparation, scoped reporting and driver selection in the host checkout. [Lean Inspector guide](https://github.com/the-omega-institute/trureturing-harness-lean/blob/1b41c71bf5c40a8c8ecc4d7a66aceba447586a4f/tools/lean-inspector/README.md)
+
 The [architecture guide](ARCHITECTURE.md) describes the trust boundaries and frozen declaration measurements. The [hard-code ledger](HARDCODE-LEDGER.md) records executable guards and outstanding findings.
 
 ## Build and test
@@ -20,6 +22,16 @@ consumer's Makefile, FILEMAP, CI contract or Lean inputs, CI packages the
 exact candidate and pins its SHA-256 in a fixed consumer checkout. The real
 consumer installer verifies and installs the archive before CI runs the
 registered units and additional candidate test projects.
+
+The current host runs PR open and watch through Chrono PR. To replay the former
+Shell command and its tests, check out trureturing at
+`2f227f59cd917eb82b963196bd7fe4e76e8c1015` and run the following from its root.
+The checkout pins the release containing both the script and the test assembly.
+
+```sh
+make install-tools
+dotnet test tools/tests/StrataLint.PrScript.Tests/StrataLint.PrScript.Tests.csproj --configuration Release
+```
 
 The tools repository owns the tool build, regression tests and release workflows.
 The consuming repository owns CI for its Lean and Scribe source, FILEMAP,
@@ -41,6 +53,8 @@ gh workflow run release.yml --ref dev -f source=dev
 gh workflow run release.yml --ref dev -f source=my-feature
 gh workflow run release.yml --ref dev -f source=pr/123
 ```
+
+When the Test tools run ID is known, add `-f ci_run_id=RUN_ID` to select its verified archive for the requested source.
 
 To refresh an expired artifact, rerun all jobs in the pull request CI or use `gh workflow run ci.yml --ref my-feature` for a branch.
 
@@ -79,3 +93,5 @@ gh workflow run stable.yml --ref main -f preview="$preview" -f version="$version
 ```
 
 Promotion verifies the preview asset digest and compares its bytes with the package from the selected `main` commit. It publishes the tested asset under the stable tag.
+
+The independently versioned `stratalint-restore-inputs.tar.gz` contains the solution, its managed project descriptors, package locks, inherited build properties and repository license. Use `python3 package_release.py --restore-solution` to build it from a Git revision. Its `stratalint-restore-v*` tag workflow compares every project.assets.json against a full source checkout on Linux x86-64, Linux ARM64 and macOS ARM64 before publishing the identical archive.

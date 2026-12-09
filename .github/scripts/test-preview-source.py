@@ -36,6 +36,41 @@ class DevPublication(unittest.TestCase):
                 {"id": 99, "name": name, "expired": False}] if artifact else []},
         }
 
+    def test_dispatch_with_ci_run_id_validates_the_selected_attempt(self):
+        sha = self.run["head_sha"]
+        entries = self.metadata()
+        entries["actions/runs/30"] = self.run
+        del entries[f"actions/workflows/ci.yml/runs?head_sha={sha}&status=success&per_page=100"]
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output"
+            env = dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_RUN_NUMBER="8", SERIES="0.1.1",
+                       SOURCE="pr/45", CI_RUN_ID="30", GITHUB_OUTPUT=str(output))
+            with patch.dict(os.environ, env), patch.object(preview, "source_head", return_value=(sha, "pr.45", "dev", 2)), \
+                    patch.object(preview, "api", side_effect=entries.__getitem__):
+                preview.main()
+            self.assertEqual(output.read_text().splitlines(),
+                             [f"sha={sha}", f"tag=v0.1.1-pr.45.8.g{sha[:12]}", "artifact=99"])
+
+    def test_known_run_requires_the_same_workflow_source_and_artifact(self):
+        for changes in [dict(workflow_id=13), dict(head_sha="b" * 40), dict(head_branch="other"),
+                        dict(head_repository={"id": 3}), dict(conclusion="failure"), dict(status="in_progress"),
+                        dict(event="schedule"), dict(event="pull_request", pull_requests=[{"number": 5}])]:
+            entries = self.metadata()
+            entries["actions/runs/30"] = self.run | changes
+            with self.subTest(changes=changes), patch.object(preview, "api", side_effect=entries.__getitem__), \
+                    self.assertRaises(SystemExit):
+                preview.tested_archive(self.run["head_sha"], "dev", 2, 45, "30")
+        for jobs, artifact in [(JOBS[:-1], True), (JOBS, False)]:
+            entries = self.metadata(jobs=jobs, artifact=artifact)
+            entries["actions/runs/30"] = self.run
+            with patch.object(preview, "api", side_effect=entries.__getitem__), self.assertRaises(SystemExit):
+                preview.tested_archive(self.run["head_sha"], "dev", 2, 45, "30")
+        for value in ["0", "../30", "30/attempts/1", " 30", "٣"]:
+            with self.subTest(value=value), patch.object(preview, "api") as query:
+                with self.assertRaises(SystemExit):
+                    preview.tested_archive(self.run["head_sha"], "dev", 2, 45, value)
+                query.assert_not_called()
+
     def test_publish_exact_attempt_with_repeatable_tag(self):
         with tempfile.TemporaryDirectory() as temp:
             event = Path(temp) / "event"
