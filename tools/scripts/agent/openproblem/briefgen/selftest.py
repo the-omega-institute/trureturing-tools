@@ -435,10 +435,55 @@ else:
         call('A', '01', status=16)
 
 
+def positional_component_selection(tool):
+    with tempfile.TemporaryDirectory(prefix='installed positional entry ') as tmp:
+        root = Path(tmp).resolve()
+        host = root / 'host'
+        caller = root / 'outside'
+        caller.mkdir()
+        wrapper = host / 'tools/scripts/agent/openproblem/render-search-brief.sh'
+        wrapper.parent.mkdir(parents=True)
+        shutil.copyfile(tool, wrapper)
+        profile = host / '.config/mise/conf.d/search-brief.toml'
+        profile.parent.mkdir(parents=True)
+        profile.write_text('[tools."http:trureturing-search-brief"]\nversion="0.1"\n')
+        fake = root / 'mise'
+        fake.write_text("""#!/usr/bin/env python3
+from pathlib import Path
+import os, sys
+args = sys.argv[1:]
+if args[:3] == ['config', 'get', '--file']:
+    sys.exit(0 if args[4] in Path(args[3]).read_text() else 1)
+assert args[:6] == ['-C', os.environ['TEST_HOST'], 'exec', 'http:trureturing-search-brief', '--', 'trureturing-search-brief']
+seat, out, *options = args[6:]
+os.chdir(os.environ['TEST_HOST'])
+track = options[0] if options else 'deep'
+if seat == 'reject':
+    sys.exit(13)
+Path(out).write_text(seat)
+print(f'RENDERED track={track} out={out} sha=fixture bytes={len(seat)}')
+""")
+        fake.chmod(0o755)
+        env = os.environ | {'PATH': str(root) + os.pathsep + os.environ['PATH'], 'TEST_HOST': str(host)}
+        def call(seat, target, *args):
+            return subprocess.run(['bash', wrapper, seat, target, *args], cwd=caller, env=env,
+                                  capture_output=True, text=True)
+        for target, args in (('./brief Ω.md', []), (str(caller / 'quick.md'), ['quick', '2611-2612'])):
+            result = call('seat', target, *args)
+            assert result.returncode == 0, (result.returncode, result.stderr)
+            assert (caller / target).read_text() == 'seat'
+            assert result.stdout == f"RENDERED track={args[0] if args else 'deep'} out={target} sha=fixture bytes=4\n", result.stdout
+        assert call('reject', 'unused.md').returncode == 13
+        profile.write_text('[tools."http:trureturing-scribe-search-brief"]\nversion="0.1"\n')
+        assert call('seat', 'unused.md').returncode == 16
+        assert not (caller / 'unused.md').exists()
+
+
 def run(tool):
     tool=tool.resolve()
     if tool.name == 'render-search-brief.sh':
         codex_component_selection(tool)
+        positional_component_selection(tool)
     if tool.stem in ('common', 'implb_head', 'lane_brief', 'rework_brief', 'gen_stage_briefs', 'stages'):
         build_scope_regressions()
     if tool.stem == 'implb_head':

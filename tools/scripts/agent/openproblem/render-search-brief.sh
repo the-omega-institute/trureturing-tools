@@ -15,16 +15,19 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ "${1:-}" == --selftest ]]; then
   exec python3 "$script_dir/briefgen/selftest.py" "${BASH_SOURCE[0]}"
 fi
+host=$(cd "$script_dir/../../../.." && pwd -P)
+profile="$host/.config/mise/conf.d/search-brief.toml"
+require_renderer() {
+  if ! command -v mise >/dev/null; then
+    echo "render-search-brief: missing mise for $profile" >&2
+    exit 12
+  fi
+  mise config get --file "$profile" 'tools."http:trureturing-search-brief"' >/dev/null || exit 16
+}
 if [[ "${1:-}" == --codex ]]; then
   shift
-  host=$(cd "$script_dir/../../../.." && pwd -P)
-  profile="$host/.config/mise/conf.d/search-brief.toml"
   if [[ -e "$profile" || -L "$profile" ]]; then
-    if ! command -v mise >/dev/null; then
-      echo "render-search-brief: missing mise for $profile" >&2
-      exit 12
-    fi
-    mise config get --file "$profile" 'tools."http:trureturing-search-brief"' >/dev/null || exit 16
+    require_renderer
     if mise config get --file "$profile" 'tools."http:trureturing-scribe-search-brief"' >/dev/null 2>&1; then
       # Scribe renders in the checkout. Resolve session input paths against the caller's directory first.
       if [[ -n "${OP_SCRATCH:-}" && "$OP_SCRATCH" != /* ]]; then
@@ -59,6 +62,19 @@ fi
 if [[ -n "$window" && ! "$window" =~ ^[0-9]{4}(-[0-9]{4})?$ ]]; then
   echo "render-search-brief: WINDOW must be YYMM or YYMM-YYMM, got '$window'" >&2
   exit 13
+fi
+if [[ -e "$profile" || -L "$profile" ]]; then
+  require_renderer
+  renderer=(mise -C "$host" exec http:trureturing-search-brief -- trureturing-search-brief)
+  if [[ "$out" == /* ]]; then
+    exec "${renderer[@]}" "$@"
+  fi
+  # The renderer looks up issues in the host. OUT and its printed spelling belong to the caller.
+  output_prefix="${PWD%/}/"
+  rendered=$("${renderer[@]}" "$seat_id" "$output_prefix$out" "${@:3}")
+  prefix="RENDERED track=$track out="
+  printf '%s%s\n' "$prefix" "${rendered#"$prefix$output_prefix"}"
+  exit 0
 fi
 command -v git >/dev/null || { echo "render-search-brief: git not found" >&2; exit 12; }
 command -v gh >/dev/null || { echo "render-search-brief: gh not found" >&2; exit 12; }
