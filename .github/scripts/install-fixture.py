@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -14,15 +15,19 @@ source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=candidate, te
 archive = candidate / "build/trureturing-tools.tar.gz"
 with archive.open("rb") as stream:
     digest = hashlib.file_digest(stream, "sha256").hexdigest()
-pin = {"version": f"v0.0.0-ci.g{source}", "sha256": digest}
+# The offline CI fixture uses the consumer's paired-preview pin format.
+pin = {"version": f"v0.0.0-pr.1.1.g{source[:12]}", "sha256": digest, "source_sha": source}
 lock = fixture / "Meta/tools-release.json"
 lock.write_text(json.dumps(pin, indent=2) + "\n")
+profile = fixture / "Meta/admission-selftest"
+shutil.copytree(candidate / ".github/admission-selftest", profile, dirs_exist_ok=True)
 # Apply the FILEMAP changes that accompany this archive in the consumer.
 filemap = fixture / "Meta/FILEMAP.toml"
 lines = filemap.read_text().splitlines(keepends=True)
 for retired in (
         "tools/ARCHITECTURE.md",
         "tools/Architecture/HARDCODE-LEDGER.md",
+        "tools/TOWER.yaml",
         "tools/consumer/tests/*.py",
         "tools/lean-inspector/README.md",
         "tools/lean-inspector/tests/test_cached_roots.py",
@@ -65,13 +70,21 @@ if required not in lines:
     index = next(i for i, line in enumerate(lines)
                  if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
     lines.insert(index, required)
+# The pinned consumer predates the independent Admission selftest. Install
+# the two policy entries shipped with its host adoption.
+for entry in (candidate / ".github/scripts/fixtures/admission-selftest-filemap.toml").read_text().splitlines(keepends=True):
+    if entry not in lines:
+        pattern = entry.split('"', 2)[1]
+        index = next(i for i, line in enumerate(lines)
+                     if line.startswith('  { pattern = "') and line.split('"', 2)[1] > pattern)
+        lines.insert(index, entry)
 filemap.write_text("".join(lines))
 projects = fixture / "Meta/engineering-projects.json"
 registry = json.loads(projects.read_bytes())
 registry["projects"] = [entry for entry in registry["projects"]
                         if entry["path"] != "tools/tests/StrataLint.PrScript.Tests/StrataLint.PrScript.Tests.csproj"]
 projects.write_text(json.dumps(registry, indent=2, ensure_ascii=False) + "\n")
-subprocess.run(["git", "add", "--", lock, filemap, projects], cwd=fixture, check=True)
+subprocess.run(["git", "add", "--", lock, filemap, projects, profile], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
                 "commit", "--allow-empty", "-qm", "Test the candidate release"], cwd=fixture, check=True)
 subprocess.run([sys.executable, "-I", "-B", ".github/scripts/install-tools.py", "--archive",
