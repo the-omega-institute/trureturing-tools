@@ -1,0 +1,73 @@
+name: Verify and publish locked restore inputs
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - package_release.py
+      - .github/scripts/compare-restore-inputs.py
+      - .github/workflows/restore-solution.yml
+      - 'tools/**/*.csproj'
+      - 'tools/**/*.props'
+      - 'tools/**/*.targets'
+      - 'tools/**/packages.lock.json'
+      - tools/StrataLint.sln
+      - Directory.Build.props
+      - Directory.Packages.props
+      - global.json
+  push:
+    tags: ['stratalint-restore-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  restore:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - run: python3 package_release.py --restore-solution
+      - run: python3 .github/scripts/compare-restore-inputs.py build/stratalint-restore-inputs.tar.gz build/restore.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: restore-inputs-${{ matrix.runner }}
+          path: |
+            build/stratalint-restore-inputs.tar.gz
+            build/restore.json
+          if-no-files-found: error
+  publish:
+    if: github.ref_type == 'tag'
+    needs: restore
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: restore-inputs-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          asset=stratalint-restore-inputs.tar.gz
+          cp "evidence/restore-inputs-ubuntu-24.04/$asset" "$asset"
+          for platform in ubuntu-24.04 ubuntu-24.04-arm macos-26; do
+            cmp "$asset" "evidence/restore-inputs-$platform/$asset"
+            digest=$(jq -er .sha "evidence/restore-inputs-$platform/restore.json")
+            echo "$digest  $asset" | sha256sum -c -
+          done
+          gh release create "$TAG" "$asset" --verify-tag --repo "$GITHUB_REPOSITORY" --prerelease --title "$TAG" --notes 'Inputs to dotnet restore --locked-mode for the StrataLint solution.'

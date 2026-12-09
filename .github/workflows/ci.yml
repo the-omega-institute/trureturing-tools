@@ -33,6 +33,12 @@ jobs:
           path: ~/.elan
           key: tools-lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}
       - run: make -C tools dotnet
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        with:
+          version: '2026.11.12'
+          working_directory: .github/admission-projects
+          cache: false
+          env: false
       - name: Run standalone suites
         env:
           CI_DOTNET_PREPARED: '1'
@@ -63,7 +69,7 @@ jobs:
       - name: Test the release bootstrap and pinning
         if: matrix.shard == '0'
         working-directory: fixture
-        run: python3 -m unittest discover -s tools/consumer/tests
+        run: python3 -m unittest discover -s ../candidate/.github/scripts/consumer-tests
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: fixture/global.json
