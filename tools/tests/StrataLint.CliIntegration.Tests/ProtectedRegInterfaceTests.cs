@@ -6,6 +6,19 @@ namespace StrataLint.CliIntegration.Tests;
 
 public sealed class ProtectedRegInterfaceTests
 {
+    [Fact]
+    public void HistoricalGitInventoryRejectsAChangedReader()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "different inventory");
+            var error = Assert.Throws<InvalidDataException>(() => HistoricalRegGitInventory.Verify(path));
+            Assert.Contains("differs from the issued executable", error.Message);
+        }
+        finally { File.Delete(path); }
+    }
+
     [Theory]
     [InlineData("git")]
     [InlineData("path")]
