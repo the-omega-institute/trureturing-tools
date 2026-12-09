@@ -429,6 +429,8 @@ else:
                                'http:trureturing-scribe-search-brief', '--', 'trureturing-scribe', 'codex-search', *args]
             assert Path(scratch) == caller / 'scratch dir' and Path(exclusions) == caller / 'excluded.txt'
         call('A', '01', status=13, SCRIBE_TEST_EXIT='13')
+        profile.write_text(selected)
+        call('A', '01', status=16)
         profile.write_text('broken')
         call('A', '01', status=16)
 
