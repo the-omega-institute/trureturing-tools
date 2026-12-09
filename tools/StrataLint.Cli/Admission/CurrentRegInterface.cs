@@ -23,11 +23,13 @@ internal static class CurrentRegInterface
             return current;
 
         ProcessOutput output;
-        if (current.TryGetFile("Reg/lake-manifest.json", out var manifest) && IsLocalInterface(manifest.Text)
+        // A protected Git dependency resolves from its recorded declarations without a working checkout.
+        if (current.TryGetFile("Reg/lake-manifest.json", out var manifest)
+            && SnapshotPackageKind(manifest.Text, protectedTree: root is null) is { } kind
             && current.TryGetFile("lake-manifest.json", out var rootManifest)
             && current.TryGetFile(ReleasedInspectorManifests.Profile, out var inspector))
         {
-            var command = SnapshotExecutable(profile.Text);
+            var command = SnapshotExecutable(profile.Text, kind);
             var request = JsonSerializer.SerializeToUtf8Bytes(new {
                 reg_lakefile = lakefile.Text, reg_manifest = manifest.Text,
                 root_manifest = rootManifest.Text, inspector_profile = inspector.Text
@@ -68,16 +70,24 @@ internal static class CurrentRegInterface
         };
     }
 
-    private static bool IsLocalInterface(string text)
+    private static string? SnapshotPackageKind(string text, bool protectedTree)
     {
         using var manifest = JsonDocument.Parse(text);
-        return manifest.RootElement.TryGetProperty("packages", out var packages)
-            && packages.ValueKind == JsonValueKind.Array && packages.EnumerateArray().Any(package =>
-                package.TryGetProperty("name", out var name) && name.GetString() == "leanInspectorInterface"
-                && package.TryGetProperty("type", out var kind) && kind.GetString() == "path");
+        if (!manifest.RootElement.TryGetProperty("packages", out var packages) || packages.ValueKind != JsonValueKind.Array)
+            return null;
+        foreach (var package in packages.EnumerateArray())
+        {
+            if (package.TryGetProperty("name", out var name) && name.GetString() == "leanInspectorInterface"
+                && package.TryGetProperty("type", out var kind))
+            {
+                var value = kind.GetString();
+                if (value == "path" || protectedTree && value == "git") return value;
+            }
+        }
+        return null;
     }
 
-    private static string SnapshotExecutable(string text)
+    private static string SnapshotExecutable(string text, string kind)
     {
         const string tool = "http:trureturing-interface-inventory";
         var profile = TomlSerializer.Deserialize<TomlTable>(text);
@@ -86,12 +96,16 @@ internal static class CurrentRegInterface
             || !release.TryGetValue("version", out var value) || value is not string version
             || !ReleasedInspectorManifests.ReleaseVersion().IsMatch(version))
             throw new InvalidDataException("expected an exact Reg interface inventory version");
+        var historicalGit = kind == "git" && version == HistoricalRegGitInventory.Predecessor;
+        if (historicalGit) version = HistoricalRegGitInventory.Reader;
         var output = BoundedProcessRunner.Run("mise", ["--no-config", "where", tool + "@" + version],
             AppContext.BaseDirectory, BoundedProcessRunner.HangDetectionBudget, 64 * 1024);
         var directory = Encoding.UTF8.GetString(output.StandardOutput).TrimEnd('\r', '\n');
         if (output.ExitCode != 0 || !Path.IsPathFullyQualified(directory))
             throw new InvalidDataException("cannot locate the installed Reg interface inventory: " + version);
-        return Path.Combine(directory, "tools", "lean-inspector", "trureturing-interface-inventory");
+        var binary = Path.Combine(directory, "tools", "lean-inspector", "trureturing-interface-inventory");
+        if (historicalGit) HistoricalRegGitInventory.Verify(binary);
+        return binary;
     }
 
     private static bool IsSource(string path) =>
