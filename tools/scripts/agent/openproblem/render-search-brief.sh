@@ -17,6 +17,26 @@ if [[ "${1:-}" == --selftest ]]; then
 fi
 if [[ "${1:-}" == --codex ]]; then
   shift
+  host=$(cd "$script_dir/../../../.." && pwd -P)
+  profile="$host/.config/mise/conf.d/search-brief.toml"
+  if [[ -e "$profile" || -L "$profile" ]]; then
+    if ! command -v mise >/dev/null; then
+      echo "render-search-brief: missing mise for $profile" >&2
+      exit 12
+    fi
+    mise config get --file "$profile" 'tools."http:trureturing-search-brief"' >/dev/null || exit 16
+    if mise config get --file "$profile" 'tools."http:trureturing-scribe-search-brief"' >/dev/null 2>&1; then
+      # Scribe renders in the checkout. Resolve session input paths against the caller's directory first.
+      if [[ -n "${OP_SCRATCH:-}" && "$OP_SCRATCH" != /* ]]; then
+        export OP_SCRATCH="$PWD/$OP_SCRATCH"
+      fi
+      if [[ -n "${OP_CODEX_EXCLUSIONS:-}" && "$OP_CODEX_EXCLUSIONS" != /* ]]; then
+        export OP_CODEX_EXCLUSIONS="$PWD/$OP_CODEX_EXCLUSIONS"
+      fi
+      exec mise -C "$host" exec http:trureturing-search-brief http:trureturing-scribe-search-brief -- trureturing-scribe codex-search "$@"
+    fi
+    # Historical hosts pinned only the positional renderer.
+  fi
   exec python3 "$script_dir/briefgen/codex_search.py" "$@"
 fi
 if [[ $# -lt 2 || $# -gt 4 || -z "$1" || -z "$2" ]]; then
