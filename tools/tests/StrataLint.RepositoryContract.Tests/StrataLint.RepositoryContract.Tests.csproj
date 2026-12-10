@@ -8,6 +8,10 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../StrataLint.Cli/StrataLint.Cli.csproj" />
+    <CallerScript Include="../../scripts/**/*.sh" />
+    <EmbeddedResource Include="@(CallerScript)" LogicalName="tools/scripts/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../Makefile" LogicalName="tools/Makefile" />
+    <ProjectReference Include="../../TestSupport/StrataLint.ProcessTestSupport/StrataLint.ProcessTestSupport.csproj" />
     <ProjectReference Include="../../TestSupport/StrataLint.TestSupport/StrataLint.TestSupport.csproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
