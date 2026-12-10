@@ -137,5 +137,5 @@ grep -q '^## Compile-cost gate (binding before Stage B' "$S/briefs/impl-op-w1-$L
 for f in "$S/briefs/impl-op-w1-$L.stageB.md"; do
   grep -q "## Escape audit (CLAUDE.md" "$f" || { printf '\n' >> "$f"; cat "$(op_block escape-audit-block.md)" >> "$f"; echo "stageB escape-audit block added"; }
 done
-python3 "$OP_BRIEF_DIR/fix_door_base.py" "$S/briefs/impl-op-w1-$L.stageA.md" "$S/briefs/impl-op-w1-$L.stageB.md" "$S/briefs/mirror-check-$L.md"
+op_fix_door_base "$S/briefs/impl-op-w1-$L.stageA.md" "$S/briefs/impl-op-w1-$L.stageB.md" "$S/briefs/mirror-check-$L.md"
 grep -q "Reuse spot-check before the freeze" "$S/briefs/mirror-check-$L.md" || cat "$(op_block mirror-reuse-block.md)" >> "$S/briefs/mirror-check-$L.md"

@@ -45,7 +45,7 @@ CLAUDE.md §3.6 的操作面。长任务使用宿主作业句柄，检查结果�
 
 `OP_PROVENANCE_MD` 是实施基底或 Stage B head 的调用者产地文本；工具不内置会话身份。搜题另须显式给 `OP_SEARCH_WORKTREE`、`OP_SEARCH_OUTPUT_DIR`；深度轨还需 `OP_CODEX_EXCLUSIONS` 指向排除项文字文件。`OP_NAME_PREFIX` 进入 codex 搜题 seat 名称。
 
-`templates/blocks/` 是通用块的 tracked 居所；`Context.block()` 优先读取调用者显式提供的 `OP_SCRATCH/briefs/同名文件`，其余读取 tracked 块。所有 stage/rework 必需块均有通用 tracked 默认值；调用者可显式覆盖特定输入。`briefgen/stages.sh`、`stageb_prep.sh`、`review.sh` 只组织 canonical 生成器和共享块，面向调用者使用表中的主入口。
+`templates/blocks/` 是通用块的 tracked 居所；`Context.block()` 优先读取调用者显式提供的 `OP_SCRATCH/briefs/同名文件`，其余读取 tracked 块。所有 stage/rework 必需块均有通用 tracked 默认值；调用者可显式覆盖特定输入。`briefgen/stages.sh`、`stageb_prep.sh`、`review.sh` 只组织 canonical 生成器和共享块，面向调用者使用表中的主入口。 生成 Stage A/B 和 mirror 或填入 mirror 结果时，宿主可用 `Meta/brief-door-base/mise.toml` 固定 Scribe。两条准备命令会用它更新各文件的门禁基线和首轮评审措辞。
 
 运行 `python3 briefgen/selftest.py --selftest` 可检查全部生成器；`python3 standing-check.py --selftest` 检查 standing parser。也可逐文件执行 `--selftest`。测试覆盖带空格的路径和不同工作目录；真实联网行为仍由对应 GitHub/make 命令返回值裁决。
 
