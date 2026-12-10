@@ -68,10 +68,17 @@ fi
 [ -d "$WT" ] || { echo "RESUME_FAIL worktree-missing $WT"; exit 3; }
 OUT="${BRIEF%.md}.a${ATT}.md"
 if [ "$ATT" -gt 1 ]; then
-  {
-    printf '> RESUME NOTE (orchestrator, %s) — this is ATTEMPT %s of flight `%s`. The previous attempt(s) were killed externally by a host job teardown (not by a verdict). The worktree `%s` may already contain their work: FIRST inspect `git status --porcelain`, `git log --oneline origin/dev..HEAD`, `ls Golden/Frozen/state/<module>.lean.json`, and `gh pr list --head <branch>`; then RESUME from the last completed step instead of starting over (a valid module state record means `make deposit` is done — never run it twice; if a PR already exists do not open a second one). Re-run a door only if its inputs changed since it last passed. If the tree is inconsistent (e.g. half-written Scribe/Markdown), say so and repair minimally. Keep the PR body focused on current results, evidence and unresolved obligations. Everything below is the original brief.\n\n' "$(date -u +%FT%TZ)" "$ATT" "$FLIGHT" "$WT"
-    cat "$BRIEF"
-  } > "$OUT"
+  __OP_REPO=$(cd "$__OP_SEAT_DIR/../../../.." && pwd -P)
+  if [ -f "$__OP_REPO/Meta/seat-recovery-brief/mise.toml" ]; then
+    mise -C "$__OP_REPO/Meta/seat-recovery-brief" exec http:trureturing-scribe-seat-recovery -- \
+      trureturing-scribe seat-recovery-brief "$BRIEF" "$(date -u +%FT%TZ)" "$ATT" "$FLIGHT" "$WT" > "$OUT" || {
+        echo "RESUME_FAIL recovery-brief $OUT"; exit 3; }
+  else
+    {
+      printf '> RESUME NOTE (orchestrator, %s) — this is ATTEMPT %s of flight `%s`. The previous attempt(s) were killed externally by a host job teardown (not by a verdict). The worktree `%s` may already contain their work: FIRST inspect `git status --porcelain`, `git log --oneline origin/dev..HEAD`, `ls Golden/Frozen/state/<module>.lean.json`, and `gh pr list --head <branch>`; then RESUME from the last completed step instead of starting over (a valid module state record means `make deposit` is done — never run it twice; if a PR already exists do not open a second one). Re-run a door only if its inputs changed since it last passed. If the tree is inconsistent (e.g. half-written Scribe/Markdown), say so and repair minimally. Keep the PR body focused on current results, evidence and unresolved obligations. Everything below is the original brief.\n\n' "$(date -u +%FT%TZ)" "$ATT" "$FLIGHT" "$WT"
+      cat "$BRIEF"
+    } > "$OUT"
+  fi
 else
   cp "$BRIEF" "$OUT"
 fi

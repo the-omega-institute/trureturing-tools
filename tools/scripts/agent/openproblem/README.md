@@ -118,7 +118,7 @@ Watch bounds are positive integers: `OP_MERGE_ROUNDS=240`, `OP_RUN_ROUNDS=40`, `
 Each entry's `--selftest` uses synthetic Git/GitHub/make responses in temporary paths containing `__` and spaces, with no real network, dispatch, build or long wait; warming uses a synthetic clock. Landing tests cover head mismatch, rejected standing, duplicate/empty/conflicting freeze trees and running/failed CI. Watch tests cover own green, red with containing later green, red without qualifying later green, closed unmerged and no run. Warming tests cover strict ancestry, dirty/non-dev/equal/divergent skips, newest producer choice, lock exclusion and restore/build failures. `pipeline/landing_selftest.py --selftest` runs all three suites.
 
 ## 脚本
-- `op-resume-seat.sh FLIGHT ATTEMPT BRIEF WORKTREE STAGE [STAGGER] [MAX_CODEX]`:fail-closed 负载门(idle ≥ 20% ∧ lean ≤ 4 ∧ codex 进程 ≤ MAX,300 轮 × 60 s,超时不启动)+ sshx runner。
+- `op-resume-seat.sh FLIGHT ATTEMPT BRIEF WORKTREE STAGE [STAGGER] [MAX_CODEX]`:fail-closed 负载门(idle ≥ 20% ∧ lean ≤ 4 ∧ codex 进程 ≤ MAX,300 轮 × 60 s,超时不启动)+ sshx runner。 第 2 次及以后尝试生成交给 runner 的续跑文档，宿主可用 `Meta/seat-recovery-brief/mise.toml` 固定 Scribe 发行。
 - `gen_stage_briefs.py SCRATCH LANE WORKTREE BRANCH MODULE`:从既有实施 brief 切 Stage A、Stage B 和 mirror；模板取 tracked `templates/`，错误码遵守上表。
 - `fill_mirror_fixes.py SCRATCH LANE RESULT_JSON`:把镜像核对的 blocking/advisory 填进 Stage B brief。
 - `add_base_blocks.py FILE…`:把基底模板的三个纪律块补进缺失的 brief。
