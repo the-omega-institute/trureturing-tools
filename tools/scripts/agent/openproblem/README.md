@@ -93,7 +93,7 @@ Every new entry supports `--selftest`. `chains/selftest.py --selftest` covers al
 
 席位 gate 每次读取 `max-seats`；文件不存在时取 `OP_MAX_SEATS`，默认 16，并把同一值作为 `MAX_CODEX` 参数交给 dispatch。移除 `OP_NAME_PREFIX` 后，`review-`、`implb-`、`rework-`、`hotfix-` 优先级为 0；`mirror-`、`impla-`、`fixa-`、`fixb-`、`fix-` 为 1；其他为 2。更高优先级的存活等待者只有在其进程安全 gate 允许启动且尚无 runner 时阻挡低优先级者；该 gate 只防止同一任务的并发 runner，不决定 worktree 的复用或移除资格。优先级 2 等满 14400 秒且同类运行席少于两个时可越过优先级等待；`OP_WAIT_SINCE`（兼容 `DWF_WAIT_SINCE`）传入原始 epoch 起点。进程表读取失败为具名错误。WAIT preset 只在三次连续成功读取的进程表均无 runner 后结束；结果取数字最大的 `attempt-N/result.json`。结束时只清理命令包含该 flight attempt 路径且可执行文件名为 Lean、Lake 或 Python 的遗留子任务。
 
-pipeline 的容量判据只有席位 cap 和同一任务的并发进程安全 gate，不读取 CPU 负载或 Lean 进程数；worktree 复用和移除仍只按 native HEAD 年龄与 stale marker 决定。`seat/dispatch.sh` 是独立依赖，其自身门策略由该入口负责；调用方须使用满足运行要求的 dispatch 版本。`OP_POLL_SECONDS` 默认 30，`OP_LOCK_ROUNDS` 默认 120，`OP_GATE_ROUNDS` 默认 1440，`OP_RUNNER_POLL_SECONDS` 默认 5，`OP_REFRESH_LOCK_ROUNDS` 默认 480。调度 gate 锁等待有界，未取得锁不会继续执行；锁由取得者释放。等待或停止期间的子任务由同一脚本 wait 收拢。
+pipeline 的容量判据只有席位 cap 和同一任务的并发进程安全 gate，不读取 CPU 负载或 Lean 进程数；worktree 复用和移除仍只按 native HEAD 年龄与 stale marker 决定。`seat/dispatch.sh` 是独立依赖，其自身门策略由该入口负责；宿主选用 `Meta/research-seat-attempt/mise.toml` 后，从已发行 runner 的实际目录选出空闲 attempt，发生冲突时仍以 40 为重试上界；调用方须使用满足运行要求的 dispatch 版本。`OP_POLL_SECONDS` 默认 30，`OP_LOCK_ROUNDS` 默认 120，`OP_GATE_ROUNDS` 默认 1440，`OP_RUNNER_POLL_SECONDS` 默认 5，`OP_REFRESH_LOCK_ROUNDS` 默认 480。调度 gate 锁等待有界，未取得锁不会继续执行；锁由取得者释放。等待或停止期间的子任务由同一脚本 wait 收拢。
 
 启动验证使用具名 `PIPELINE_*` 诊断：10 用法错误，11 必需输入缺失，12 工具缺失或版本不符，13 输入值无效，14 已有 job 或身份冲突，15 锁或 gate 到期，16 I/O、Git 或进程读取失败。prep 的 3–6 保留 fetch、fast-forward、merge conflict 和 dirty 分歧状态；实际子命令的失败码由对应入口传出。
 

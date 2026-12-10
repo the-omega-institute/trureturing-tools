@@ -269,11 +269,20 @@ done
 [ "$gate_ok" = "1" ] || {
   echo "GATE_TIMEOUT rounds=$GATE_ROUNDS idle=${idle:-?} lean=${lean:-?} codex=${cdx:-?}"; exit 4; }
 
-RUNROOT="${TMPDIR:-/tmp}/consensus-rnd/sshx"
-while [ -e "$RUNROOT/$FLIGHT/attempt-$ATT" ]; do
-  ATT=$((ATT + 1))
-  [ "$ATT" -gt 40 ] && { echo "DISPATCH_FAIL no-free-attempt for $FLIGHT"; exit 3; }
-done
+SELECTOR_PROFILE="$SEAT_DIR/../../../../Meta/research-seat-attempt"
+if [ -z "${SSHX_PLUGIN_ROOT:-}" ] && [ -f "$SELECTOR_PROFILE/mise.toml" ]; then
+  ATT=$(mise -C "$SELECTOR_PROFILE" exec http:trureturing-seat-attempt -- \
+    trureturing-seat-attempt "$RUNNER" "$FLIGHT" "$ATT") || {
+    [ -z "$ATT" ] || printf '%s\n' "$ATT"
+    exit 3
+  }
+else
+  RUNROOT="${TMPDIR:-/tmp}/consensus-rnd/sshx"
+  while [ -e "$RUNROOT/$FLIGHT/attempt-$ATT" ]; do
+    ATT=$((ATT + 1))
+    [ "$ATT" -gt 40 ] && { echo "DISPATCH_FAIL no-free-attempt for $FLIGHT"; exit 3; }
+  done
+fi
 echo "FLIGHT $FLIGHT attempt=$ATT"
 
 bash "$RUNNER" --flight-id "$FLIGHT" --attempt "$ATT" --stage "$STAGE" --work-target "$WT" < "$BRIEF"
