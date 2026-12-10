@@ -11,24 +11,35 @@ public sealed class LeanCachePublishTests
     public void ReleaseSeedsUsePartitionAndAtomicPublication(string testName)
     {
         if (OperatingSystem.IsWindows()) return;
-        var root = TestRepositoryLayout.FindRoot();
-        var result = EngineeringProcess.Process(root, "python3", ["-B",
-            Path.Combine(root, "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_contract.py"), testName],
-            hangGuard: TestBudgets.LongWorkflowProcessHangGuard, maximumOutputBytes: 1024 * 1024);
+        var result = RunContract(testName, TestBudgets.LongWorkflowProcessHangGuard);
         Assert.True(result.Exit == 0,
             result.Text);
     }
 
     public static IEnumerable<object[]> ReleaseCases()
     {
-        var root = TestRepositoryLayout.FindRoot();
-        var fixture = Path.Combine(root, "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_contract.py");
-        var result = EngineeringProcess.Process(root, "python3", ["-B", fixture, "--list"],
-            hangGuard: TestBudgets.ScriptProcessHangGuard, maximumOutputBytes: 1024 * 1024);
+        var result = RunContract("--list", TestBudgets.ScriptProcessHangGuard);
         if (result.Exit != 0)
             throw new InvalidOperationException("Release fixture case discovery failed:\n" + result.Text);
 
         foreach (var name in result.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             yield return ["TransportTests." + name];
+    }
+
+    private static (int Exit, string Text) RunContract(string argument, TimeSpan hangGuard)
+    {
+        var command = Environment.GetEnvironmentVariable("TRURETURING_CACHE_TEST_CONTRACTS");
+        if (command is null)
+        {
+            var root = TestRepositoryLayout.FindRoot();
+            var fixture = Path.Combine(root, "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_contract.py");
+            return EngineeringProcess.Process(root, "python3", ["-B", fixture, argument],
+                hangGuard: hangGuard, maximumOutputBytes: 1024 * 1024);
+        }
+
+        var inputs = Environment.GetEnvironmentVariable("TRURETURING_CACHE_TEST_INPUTS")
+            ?? throw new DirectoryNotFoundException("Missing cache release test inputs");
+        return EngineeringProcess.Process(inputs, command, ["release", "--repository", inputs, argument],
+            hangGuard: hangGuard, maximumOutputBytes: 1024 * 1024);
     }
 }
