@@ -23,9 +23,7 @@ public sealed class PublishedCheckMaterialsTests
     {
         using var package = new Package();
         string[] inputs = [.. Locks, Tower];
-        var sourceRoot = TestRepositoryLayout.FindRoot();
-        var originals = inputs.ToDictionary(path => path,
-            path => System.IO.File.ReadAllBytes(Path.Combine(sourceRoot, path)), StringComparer.Ordinal);
+        var originals = inputs.ToDictionary(path => path, CheckMaterialFixture.Read, StringComparer.Ordinal);
         var hashes = originals.ToDictionary(entry => entry.Key, entry => package.Write(entry.Key, entry.Value),
             StringComparer.Ordinal);
         var towerHash = hashes[Tower];
@@ -74,7 +72,7 @@ public sealed class PublishedCheckMaterialsTests
     public void LedgerKeepsPublishedTowerOutsideTrackedAndHistoricalScopes()
     {
         using var package = new Package();
-        var valid = System.IO.File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(), Tower));
+        var valid = CheckMaterialFixture.ReadText(Tower);
         var binding = Bind(Tower, package.Write(Tower, "missing_required: []\n"u8.ToArray()));
         var published = Snapshot(binding, [], [Tower]);
         var indexed = RepositorySnapshot.Create(published.Files,

@@ -38,9 +38,8 @@ public sealed class RegisteredCheckMaterialsTests
     public void ResolvesSelectedOriginalBytesWithoutAddingSnapshotFiles(string id)
     {
         using var package = new Package();
-        var root = TestRepositoryLayout.FindRoot();
         foreach (var path in Inputs)
-            package.Write(path, System.IO.File.ReadAllBytes(Path.Combine(root, path)));
+            package.Write(path, CheckMaterialFixture.Read(path));
         var snapshot = Snapshot(id, Inputs, package.Declaration);
         var selected = RegisteredCheckMaterials.Read(snapshot, id, package.Root);
 
