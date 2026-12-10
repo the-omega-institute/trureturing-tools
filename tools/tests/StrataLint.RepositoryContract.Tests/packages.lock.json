@@ -183,6 +183,14 @@
           "StrataLint.Runtime": "[1.0.0, )"
         }
       },
+      "stratalint.processtestsupport": {
+        "type": "Project",
+        "dependencies": {
+          "StrataLint.Runtime": "[1.0.0, )",
+          "Xunit.SkippableFact": "[1.5.85, )",
+          "xunit": "[2.9.3, )"
+        }
+      },
       "stratalint.runtime": {
         "type": "Project"
       },
