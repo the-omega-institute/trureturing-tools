@@ -15,7 +15,7 @@ public sealed class LeanReportPairScriptTests(Xunit.Abstractions.ITestOutputHelp
         File.WriteAllText(producer, "#!/bin/sh\nprintf '%s\\n' \"$LAKE_BIN\" \"$@\"\nexit 71\n");
         File.SetUnixFileMode(producer, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var output = Path.Combine(temporary.Path, "candidate report.json");
-        var result = TestProcessRunner.Run("bash", [Path.Combine(TestRepositoryLayout.FindRoot(), "tools/scripts/lean-report-pair.sh"),
+        var result = TestProcessRunner.Run("bash", [Path.Combine(LeanReportScriptInputs.Root, "tools/scripts/lean-report-pair.sh"),
             "--producer", producer, "--lake-bin", "/usr/bin/true", "--candidate-root", temporary.Path,
             "--candidate-output", output], temporary.Path, BoundedProcessRunner.HangDetectionBudget, 1024 * 1024);
         if (result.ExitCode != 71)
@@ -33,7 +33,7 @@ public sealed class LeanReportPairScriptTests(Xunit.Abstractions.ITestOutputHelp
     public void IncompleteOrUnknownInterfacesFail(string argument)
     {
         if (OperatingSystem.IsWindows()) return;
-        var root = TestRepositoryLayout.FindRoot();
+        var root = LeanReportScriptInputs.Root;
         var result = TestProcessRunner.Run("bash", [Path.Combine(root, "tools/scripts/lean-report-pair.sh"), argument], root,
             BoundedProcessRunner.HangDetectionBudget, 1024 * 1024);
         Assert.Equal(2, result.ExitCode);

@@ -324,8 +324,9 @@ public sealed partial class LeanReportInputScriptTests
         internal LeanReportInputFixture(string repositoryName = "repository")
         {
             repository = Path.Combine(temporary.Path, repositoryName);
+            var inputs = LeanReportScriptInputs.Root;
             script = Path.Combine(
-                TestRepositoryLayout.FindRoot(),
+                inputs,
                 "tools", "scripts", "report", "lean-report-input.sh");
             Directory.CreateDirectory(Path.Combine(repository, "D5"));
             Directory.CreateDirectory(Path.Combine(
@@ -339,7 +340,7 @@ public sealed partial class LeanReportInputScriptTests
             Write(inspectorSourcePath, "def fixture : True := by trivial\n");
             Write(InputHelperPath, "#!/usr/bin/env bash\n");
             Write("tools/scripts/worktree/lean-cache-input.sh", File.ReadAllText(
-                Path.Combine(TestRepositoryLayout.FindRoot(), "tools/scripts/worktree/lean-cache-input.sh"),
+                Path.Combine(inputs, "tools/scripts/worktree/lean-cache-input.sh"),
                 Encoding.UTF8));
             // Explicit fixture producer source registration.
             Write("tools/StrataLint.Cli/Commands/FixtureProbe.cs", "// fixture\n");
@@ -353,40 +354,40 @@ public sealed partial class LeanReportInputScriptTests
                 PairScriptPath,
                 File.ReadAllText(
                     Path.Combine(
-                        TestRepositoryLayout.FindRoot(),
+                        inputs,
                         "tools", "scripts", "lean-report-pair.sh"),
                     Encoding.UTF8));
             Write(
                 SupervisorScriptPath,
                 File.ReadAllText(
                     Path.Combine(
-                        TestRepositoryLayout.FindRoot(),
+                        inputs,
                         "tools", "scripts", "report", "report-supervisor.sh"),
                     Encoding.UTF8));
             Write(
                 NativeProducerPath,
                 File.ReadAllText(
                     Path.Combine(
-                        TestRepositoryLayout.FindRoot(),
+                        inputs,
                         "tools", "lean-inspector", "native.py"),
                     Encoding.UTF8));
             Write(CacheEnsureScriptPath, "#!/usr/bin/env bash\n");
             Write("tools/lean-inspector/publication.py", File.ReadAllText(
-                Path.Combine(TestRepositoryLayout.FindRoot(), "tools", "lean-inspector", "publication.py")));
+                Path.Combine(inputs, "tools", "lean-inspector", "publication.py")));
             Write("tools/lean-inspector/materials.py", File.ReadAllText(
-                Path.Combine(TestRepositoryLayout.FindRoot(), "tools", "lean-inspector", "materials.py")));
+                Path.Combine(inputs, "tools", "lean-inspector", "materials.py")));
             Write(
                 CachePublishScriptPath,
                 File.ReadAllText(
                     Path.Combine(
-                        TestRepositoryLayout.FindRoot(),
+                        inputs,
                         "tools", "scripts", "worktree", "lean-cache-publish.sh"),
                     Encoding.UTF8));
             Write(
                 ResourceObservationLibraryPath,
                 File.ReadAllText(
                     Path.Combine(
-                        TestRepositoryLayout.FindRoot(),
+                        inputs,
                         "tools", "scripts", "lib", "resource-observation-lib.sh"),
                     Encoding.UTF8));
             Write(ToolchainInstallerPath, "#!/usr/bin/env bash\n");
@@ -403,7 +404,7 @@ public sealed partial class LeanReportInputScriptTests
             Write(ScribeLockPath, "{}\n");
             Write(TruthLockPath, "{}\n");
             Write("global.json", "{}\n");
-            LeanReportRegistrationFixture.Install(repository);
+            LeanReportRegistrationFixture.Install(repository, inputs);
         }
 
         internal void RegisterProducer(string path, string scope = "lean-report") =>

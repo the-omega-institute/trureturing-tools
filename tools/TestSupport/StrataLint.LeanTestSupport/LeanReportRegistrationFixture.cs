@@ -235,12 +235,14 @@ public static class LeanReportRegistrationFixture
           "schema_version": 1
         }
         """;
-    public static void Install(string repository)
+    public static void Install(string repository) => Install(repository, TestRepositoryLayout.FindRoot());
+
+    public static void Install(string repository, string sourceRoot)
     {
         var loader = Path.Combine(repository, LoaderPath);
         TemporaryFileSystem.Directory.CreateDirectory(Path.GetDirectoryName(loader)!);
         TemporaryFileSystem.File.WriteAllText(loader,
-            System.IO.File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(), LoaderPath)));
+            System.IO.File.ReadAllText(Path.Combine(sourceRoot, LoaderPath)));
         TemporaryFileSystem.File.WriteAllText(Path.Combine(repository, ManifestPath), Manifest + "\n");
     }
 
