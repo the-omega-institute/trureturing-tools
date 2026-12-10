@@ -48,9 +48,9 @@ def prepare_mathlib(roots, compiled_judge):
         subprocess.run(["lake", "exe", "cache", "get", *mathlib], check=True)
 
 
-def check(*arguments):
+def check(*arguments, env=None):
     print("+", *arguments, flush=True)
-    subprocess.run(arguments, check=True)
+    subprocess.run(arguments, check=True, env=env)
 
 
 def prepared_project(name):
@@ -100,22 +100,18 @@ def install_lean():
     os.environ["PATH"] = str(Path.home() / ".elan/bin") + os.pathsep + os.environ["PATH"]
 
 
-def test_project(name, *args):
+def test_project(name, *args, environment=None):
     global EVIDENCE_PREPARED
-    inherited = os.environ.get("CI_DOTNET_EVIDENCE_PREPARED")
-    try:
-        if EVIDENCE_PREPARED:
-            os.environ["CI_DOTNET_EVIDENCE_PREPARED"] = "1"
-        else:
-            os.environ.pop("CI_DOTNET_EVIDENCE_PREPARED", None)
-        check("bash", "tools/scripts/dotnet-test.sh", "--project-assembly",
-              f"tools/tests/{name}/{name}.csproj", *args)
-        EVIDENCE_PREPARED = True
-    finally:
-        if inherited is None:
-            os.environ.pop("CI_DOTNET_EVIDENCE_PREPARED", None)
-        else:
-            os.environ["CI_DOTNET_EVIDENCE_PREPARED"] = inherited
+    env = os.environ.copy()
+    if environment:
+        env.update(environment)
+    if EVIDENCE_PREPARED:
+        env["CI_DOTNET_EVIDENCE_PREPARED"] = "1"
+    else:
+        env.pop("CI_DOTNET_EVIDENCE_PREPARED", None)
+    check("bash", "tools/scripts/dotnet-test.sh", "--project-assembly",
+          f"tools/tests/{name}/{name}.csproj", *args, env=env)
+    EVIDENCE_PREPARED = True
 
 
 def installed_filemap_policy(name, test):
@@ -178,11 +174,15 @@ def contract(shard):
                           and ET.parse(p).findtext(".//IsTestProject") == "true")[int(shard)::4]
         if shard == "0" or {"StrataLint.Cache.Native.Tests", "StrataLint.ScriptTests", "StrataLint.Tests"}.intersection(selected):
             install_lean()
+        checkout_variables = {
+            "StrataLint.WorkflowScript.Tests": "TRURETURING_WORKFLOW_SCRIPT_TEST_CHECKOUT",
+            "StrataLint.ScriptTests": "TRURETURING_TEST_CHECKOUT",
+        }
         for name in selected:
-            if name == "StrataLint.WorkflowScript.Tests":
-                os.environ["TRURETURING_WORKFLOW_SCRIPT_TEST_CHECKOUT"] = str(Path.cwd())
+            if name in checkout_variables:
                 with TemporaryDirectory() as assemblies:
-                    test_project(name, f"-p:OutDir={assemblies}/")
+                    test_project(name, f"-p:OutDir={assemblies}/",
+                                 environment={checkout_variables[name]: str(Path.cwd())})
             else:
                 test_project(name)
         if "StrataLint.FileMap.Tests" in selected:

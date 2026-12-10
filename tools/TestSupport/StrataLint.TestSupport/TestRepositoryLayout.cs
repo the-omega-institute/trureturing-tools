@@ -43,6 +43,14 @@ public static class TestRepositoryLayout
 
     public static string FindRoot()
     {
+        var checkout = Environment.GetEnvironmentVariable("TRURETURING_TEST_CHECKOUT");
+        if (checkout is not null)
+        {
+            if (!Path.IsPathFullyQualified(checkout) || !Directory.Exists(checkout))
+                throw new DirectoryNotFoundException($"Expected an absolute test checkout at '{checkout}'.");
+            return checkout;
+        }
+
         for (var current = new DirectoryInfo(AppContext.BaseDirectory);
              current is not null;
              current = current.Parent)
