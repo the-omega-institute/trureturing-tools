@@ -78,7 +78,14 @@ dotnet test tools/tests/StrataLint.Scribe.Tests/StrataLint.Scribe.Tests.csproj \
 echo "SCRIBE_TEST_EXIT=$?"
 grep -E "Passed!|Failed!" /tmp/op-land-scribe-$$.log | tail -1
 
-bash tools/scripts/agent/header-check.sh "$MOD.lean"; HDR=$?
+if [ -f Meta/research-header-check/mise.toml ]; then
+  header_version=$(mise --quiet config get --file Meta/research-header-check/mise.toml 'tools."http:trureturing-admission".version') &&
+    MISE_ACTIVATE_AGGRESSIVE=1 mise --quiet -C Meta/research-header-check exec "http:trureturing-admission@$header_version" -- \
+      /usr/bin/env -C "$PWD" trureturing-admission header-check "$MOD.lean"
+else
+  bash tools/scripts/agent/header-check.sh "$MOD.lean"
+fi
+HDR=$?
 echo "HEADER_EXIT=$HDR"
 # The header check is a gate, not an announcement. Its own output ends with
 # "不要 deposit", and a chain that prints that and commits anyway has turned a
