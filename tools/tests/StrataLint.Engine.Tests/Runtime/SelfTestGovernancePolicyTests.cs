@@ -178,7 +178,7 @@ public sealed class SelfTestGovernancePolicyTests
     public void RegisteredDataSourceIsOutsideProgramNamespaceOwnership()
     {
         using var fixture = new NamespaceFixture();
-        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindRoot());
+        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindFileMapRoot());
         fixture.Write(FileMapLoader.RelativePath,
             System.Text.Encoding.UTF8.GetString(FileMapCanonicalWriter.Write(manifest).AsSpan()));
         fixture.Write("Blueprint/D5/S0/Carrier/Probe.scribe.cs", "independent script data");
