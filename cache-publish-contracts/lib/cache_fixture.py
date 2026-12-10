@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-REPO = pathlib.Path(__file__).resolve().parents[4]
+REPO = pathlib.Path.cwd()
 CACHE = REPO / "tools/scripts/worktree/lean_actions.py"
 REV = "a" * 40
 

@@ -6,12 +6,6 @@ if [ "${1:-}" = --selftest ]; then
   python3 "$BRIEF_ENTRY_DIR/selftest.py" "${BASH_SOURCE[0]}"
   exit $?
 fi
-BRIEF_STAGE_ROOT=$(cd "$BRIEF_ENTRY_DIR/../../../../.." && pwd -P)
-if [ -f "$BRIEF_STAGE_ROOT/Meta/staged-preparation/mise.toml" ]; then
-  case "${OP_SCRATCH:-}" in ''|/*) ;; *) export OP_SCRATCH="$PWD/$OP_SCRATCH";; esac
-  exec mise -C "$BRIEF_STAGE_ROOT/Meta/staged-preparation" exec http:trureturing-scribe-staged-preparation -- \
-    /usr/bin/env -C "$BRIEF_STAGE_ROOT" trureturing-scribe prepare-stage-briefs "$@"
-fi
 . "$BRIEF_ENTRY_DIR/common.sh"
 [ "$#" = 2 ] || op_fail 10 USAGE "stages.sh: expected 2 arguments"
 set -euo pipefail
@@ -21,21 +15,11 @@ op_name "$L"
 op_file "$S/lanes/$L.json"
 op_file "$S/briefs/goal-artifact.yaml"
 for b in compile-cost-block.md cost-gate-block.md definition-fidelity-block.md dossier-sections-block.md escape-audit-block.md gate-disclosure-block.md importer-repin-block.md lean-report-block.md library-locator-block.md mirror-import-rule-block.md mirror-module-admission-block.md mirror-proofshape-block.md mirror-reuse-block.md no-preflight-block.md opr-shape-block.md result-node-block.md reuse-sweep-block.md scribe-vocab-block.md stagea-scribe-build-block.md stagea-stop-block.md stageb-body-rules-block.md; do op_file "$(op_block "$b")"; done
-if [ -f "$OP_REPO/Meta/lane-brief/mise.toml" ]; then
-  mise -C "$OP_REPO/Meta/lane-brief" exec http:trureturing-scribe-lane-brief -- \
-    /usr/bin/env -C "$PWD" trureturing-scribe lane-brief "$S" "$S/lanes/$L.json"
-else
-  python3 "$OP_BRIEF_DIR/lane_brief.py" "$S" "$S/lanes/$L.json"
-fi
+python3 "$OP_BRIEF_DIR/lane_brief.py" "$S" "$S/lanes/$L.json"
 WT=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["worktree"])' "$S/lanes/$L.json")
 BR=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["branch"])' "$S/lanes/$L.json")
 MOD=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["module"])' "$S/lanes/$L.json")
-if [ -f "$OP_REPO/Meta/stage-brief-split/mise.toml" ]; then
-  mise -C "$OP_REPO/Meta/stage-brief-split" exec http:trureturing-scribe-stage-split -- \
-    /usr/bin/env -C "$PWD" trureturing-scribe split-stage-brief "$S" "$L" "$WT" "$BR" "$MOD" "$NYX"
-else
-  python3 "$OP_OPENPROBLEM_DIR/gen_stage_briefs.py" "$S" "$L" "$WT" "$BR" "$MOD" "$NYX"
-fi
+python3 "$OP_OPENPROBLEM_DIR/gen_stage_briefs.py" "$S" "$L" "$WT" "$BR" "$MOD" "$NYX"
 python3 - "$S/briefs/impl-op-w1-$L.stageB.md" <<'PY'
 from common import Context
 import sys,re,pathlib
@@ -143,5 +127,5 @@ grep -q '^## Compile-cost gate (binding before Stage B' "$S/briefs/impl-op-w1-$L
 for f in "$S/briefs/impl-op-w1-$L.stageB.md"; do
   grep -q "## Escape audit (CLAUDE.md" "$f" || { printf '\n' >> "$f"; cat "$(op_block escape-audit-block.md)" >> "$f"; echo "stageB escape-audit block added"; }
 done
-op_fix_door_base "$S/briefs/impl-op-w1-$L.stageA.md" "$S/briefs/impl-op-w1-$L.stageB.md" "$S/briefs/mirror-check-$L.md"
+python3 "$OP_BRIEF_DIR/fix_door_base.py" "$S/briefs/impl-op-w1-$L.stageA.md" "$S/briefs/impl-op-w1-$L.stageB.md" "$S/briefs/mirror-check-$L.md"
 grep -q "Reuse spot-check before the freeze" "$S/briefs/mirror-check-$L.md" || cat "$(op_block mirror-reuse-block.md)" >> "$S/briefs/mirror-check-$L.md"

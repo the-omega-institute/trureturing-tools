@@ -30,38 +30,13 @@ def main(argv):
 raise SystemExit(entry(main, minimum=2, maximum=2))
 PY
 )
-if [ -f "$OP_REPO/Meta/stage-b-preparation/mise.toml" ]; then
-  if [ -n "${ORCH_NOTE:-}" ]; then
-    op_file "$ORCH_NOTE"
-    case "$ORCH_NOTE" in
-      /*) ;;
-      *) if [ -f "$OP_MAIN/$ORCH_NOTE" ]; then
-           export ORCH_NOTE="$OP_MAIN/$ORCH_NOTE"
-         else
-           unset ORCH_NOTE
-         fi ;;
-    esac
-  fi
-  mise -C "$OP_REPO/Meta/stage-b-preparation" exec http:trureturing-scribe-stage-b-preparation -- \
-    /usr/bin/env -C "$OP_REPO" trureturing-scribe prepare-stage-b "$L" "$NYX" "$MF"
-  if [ "$dispatch" = 1 ]; then
-    cd "$OP_MAIN" || exit 3
-    bash "$OP_OPENPROBLEM_DIR/pipeline/seat-wait.sh" "${OP_NAME_PREFIX}implb-$L-r1" "$S/briefs/impl-op-w1-$L.stageB.filled.md" "$WT" implementation 0
-  fi
-  exit 0
-fi
 for b in lean-report-block.md scoped-doors-block.md ci-gate-block.md dossier-sections-block.md frozen-state-contract-block.md sync-before-emit-block.md one-builder-commit-block.md reuse-sweep-block.md; do op_file "$(op_block "$b")"; done
 if [ -n "${ORCH_NOTE:-}" ]; then op_file "$ORCH_NOTE"; fi
 cd "$OP_MAIN" || exit 3
 if [ "${REGEN:-1}" = 1 ]; then bash "$OP_BRIEF_DIR/stages.sh" "$L" "$NYX" || exit 3; fi
 R=$(op_latest_result "$MF")
 [ "$R" != NO_RESULT ] || op_fail 11 INPUT_MISSING "mirror result $MF"
-if [ -f "$OP_REPO/Meta/mirror-findings/mise.toml" ]; then
-  mise -C "$OP_REPO/Meta/mirror-findings" exec http:trureturing-scribe-mirror-findings -- \
-    /usr/bin/env -C "$PWD" trureturing-scribe fill-mirror-fixes "$S" "$L" "$R" || exit 3
-else
-  python3 "$OP_OPENPROBLEM_DIR/fill_mirror_fixes.py" "$S" "$L" "$R" || exit 3
-fi
+python3 "$OP_OPENPROBLEM_DIR/fill_mirror_fixes.py" "$S" "$L" "$R" || exit 3
 f="$S/briefs/impl-op-w1-$L.stageB.filled.md"
 grep -q 'One lean-report producer per machine' "$f" || { printf '\n' >> "$f"; cat "$(op_block lean-report-block.md)" >> "$f"; }
 grep -q 'Report kinds at the freeze doors' "$f" || { printf '\n' >> "$f"; cat "$(op_block scoped-doors-block.md)" >> "$f"; }
@@ -95,7 +70,7 @@ open(sys.argv[2],'a').write('\n'.join(out)+'\n')
 PYJ
 fi
 printf '\n## Pre-freeze review identity\nThe mirror-check seat for this lane is codex-cli flight `%s` (verdict %s; any blocking findings are listed under "Mirror-check fixes" and must all be applied before the doors). Use this id in the PR body sentence (a).\n' "$MF" "$V" >> "$f"
-op_fix_door_base "$S/briefs/impl-op-w1-$L.stageB.filled.md"
+python3 "$OP_BRIEF_DIR/fix_door_base.py" "$S/briefs/impl-op-w1-$L.stageB.filled.md"
 if [ "$dispatch" = 1 ]; then
   bash "$OP_OPENPROBLEM_DIR/pipeline/seat-wait.sh" "${OP_NAME_PREFIX}implb-$L-r1" "$f" "$WT" implementation 0
 fi
