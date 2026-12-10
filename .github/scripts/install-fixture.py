@@ -29,6 +29,7 @@ for retired in (
         "tools/lean-inspector/tests/test_program_inputs.py",
         "tools/lean-inspector/tests/test_report_trace.py",
         "tools/lean-inspector/tests/test_report_workspace.py",
+        "tools/scripts/agent/contribution_queue.py",
         "tools/scripts/agent/integration-mirror-test.sh",
         "tools/scripts/agent/research_readouts/README.md",
         "tools/scripts/lean-fork-contribute/tests/*.py",
@@ -50,6 +51,7 @@ for retired in (
         "tools/scripts/worktree/test_lean_module_shards.py",
         "tools/scripts/worktree/test_lean_release_volumes.py",
         "tools/scripts/worktree/test_restore_observations.py",
+        "tools/tests/StrataLint.ScriptTests/Fixtures/contribution_queue_contract.py",
         "tools/tests/StrataLint.PrScript.Tests/**/*.cs",
         "tools/tests/StrataLint.PrScript.Tests/**/*.csproj",
         "tools/tests/StrataLint.PrScript.Tests/**/*.json",
@@ -66,13 +68,30 @@ if required not in lines:
     index = next(i for i, line in enumerate(lines)
                  if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
     lines.insert(index, required)
+# The frozen host predates the installed queue and its managed test profile.
+queue_profiles = (
+    ("Meta/contribution-queue/mise.toml", "developer", "repository-policy"),
+    ("Meta/contribution-queue/source/mise.toml", "developer", "repository-policy"),
+    ("Meta/contribution-queue-contract/mise.toml", "dotnet", "dotnet-test"),
+)
+for name, consumer, verifier in queue_profiles:
+    target = fixture / name
+    target.parent.mkdir(exist_ok=True, parents=True)
+    target.write_bytes((candidate / ".github/consumer-fixture" / name).read_bytes())
+    declaration = (f'  {{ pattern = "{name}", kind = "program", admission_plane = "judge", '
+                   f'produced_by = "none", consumed_by = ["{consumer}"], verified_by = ["{verifier}"], '
+                   'artifact_id = "none", runtime_disposition = "committed-source" },\n')
+    if declaration not in lines:
+        at = next(i for i, row in enumerate(lines)
+                  if row.startswith('  { pattern = "') and row.split('"', 2)[1] > name)
+        lines.insert(at, declaration)
 filemap.write_text("".join(lines))
 projects = fixture / "Meta/engineering-projects.json"
 registry = json.loads(projects.read_bytes())
 registry["projects"] = [entry for entry in registry["projects"]
                         if entry["path"] != "tools/tests/StrataLint.PrScript.Tests/StrataLint.PrScript.Tests.csproj"]
 projects.write_text(json.dumps(registry, indent=2, ensure_ascii=False) + "\n")
-subprocess.run(["git", "add", "--", lock, filemap, projects], cwd=fixture, check=True)
+subprocess.run(["git", "add", "--", lock, filemap, *(row[0] for row in queue_profiles), projects], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
                 "commit", "--allow-empty", "-qm", "Test the candidate release"], cwd=fixture, check=True)
 subprocess.run([sys.executable, "-I", "-B", ".github/scripts/install-tools.py", "--archive",
