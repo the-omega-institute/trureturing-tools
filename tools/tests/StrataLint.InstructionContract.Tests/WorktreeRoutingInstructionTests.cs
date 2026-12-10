@@ -112,7 +112,7 @@ public sealed class WorktreeRoutingInstructionTests
     [Fact]
     public void ReviewSeatsAllowFetchAndAssignedWorktreeBuildsWithoutChangingHeadOrStatus()
     {
-        var instructions = Read("tools/scripts/agent/openproblem/templates/blocks/review-readonly-block.md");
+        var instructions = ReadReviewInstructions();
 
         Assert.Contains("git fetch origin dev", instructions, StringComparison.Ordinal);
         Assert.Contains("Do not merge, rebase, commit, reset, stash or switch branches in this worktree, and do not push", instructions, StringComparison.Ordinal);
@@ -126,7 +126,7 @@ public sealed class WorktreeRoutingInstructionTests
     [Fact]
     public void ReviewSeatsUsePinnedReadsAndAskCallerForAnotherWorktree()
     {
-        var instructions = Read("tools/scripts/agent/openproblem/templates/blocks/review-readonly-block.md");
+        var instructions = ReadReviewInstructions();
 
         foreach (var command in new[]
         {
@@ -165,8 +165,11 @@ public sealed class WorktreeRoutingInstructionTests
         Assert.DoesNotContain("#61-独立-worktree-与-merged-完成态", guide, StringComparison.Ordinal);
     }
 
+    private static string ReadReviewInstructions() => File.ReadAllText(Path.Combine(
+        InstructionSources.Tools, "scripts/agent/openproblem/templates/blocks/review-readonly-block.md"));
+
     private static string Read(string path) =>
-        File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(), path));
+        File.ReadAllText(Path.Combine(InstructionSources.Checkout, path));
 
     private static string Section(string text, string start, string end)
     {

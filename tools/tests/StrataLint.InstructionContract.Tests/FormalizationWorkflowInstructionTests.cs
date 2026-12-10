@@ -6,7 +6,7 @@ public sealed class FormalizationWorkflowInstructionTests
     public void WorktreeDisciplineDoesNotRequireCommittedBlobBeforeDeposit()
     {
         var instructions = File.ReadAllText(Path.Combine(
-            TestRepositoryLayout.FindRoot(),
+            InstructionSources.Checkout,
             "CLAUDE.md"));
 
         Assert.DoesNotContain("未提交 blob", instructions, StringComparison.Ordinal);
@@ -18,8 +18,7 @@ public sealed class FormalizationWorkflowInstructionTests
     public void BatchDepositLaneDocumentsFourArtifacts()
     {
         var script = File.ReadAllText(Path.Combine(
-            TestRepositoryLayout.FindRoot(),
-            "tools",
+            InstructionSources.Tools,
             "scripts",
             "agent",
             "batch_pr.sh"));
@@ -34,7 +33,7 @@ public sealed class FormalizationWorkflowInstructionTests
     public void FormalAnswerSkillDoesNotImportRetiredFormalizationReceiptLedger()
     {
         var skill = File.ReadAllText(Path.Combine(
-            TestRepositoryLayout.FindRoot(),
+            InstructionSources.Checkout,
             "skills",
             "formal-thinking-and-answer",
             "SKILL.md"));
