@@ -88,7 +88,12 @@ pass_gate() {
   op_fail 15 GATE_TIMEOUT "$why"
 }
 BRIEF2=$OP_SCRATCH/briefs/.dispatched-$F.md
-{ cat "$BRIEF"; printf '\n'; sed "s/__FLIGHT__/$F/g" "$OP_SCRATCH/briefs/process-safety-block.md"; } > "$BRIEF2" || op_fail 16 IO_ERROR brief
+if [ -f "$OP_REPO/Meta/seat-dispatch-brief/mise.toml" ]; then
+  mise -C "$OP_REPO/Meta/seat-dispatch-brief" exec http:trureturing-scribe-seat-brief -- \
+    trureturing-scribe seat-dispatch-brief "$BRIEF" "$OP_SCRATCH/briefs/process-safety-block.md" "$F" > "$BRIEF2" || op_fail 16 IO_ERROR brief
+else
+  { cat "$BRIEF"; printf '\n'; sed "s/__FLIGHT__/$F/g" "$OP_SCRATCH/briefs/process-safety-block.md"; } > "$BRIEF2" || op_fail 16 IO_ERROR brief
+fi
 rc=16
 for attempt in 1 2 3 4 5 6; do
   pass_gate
