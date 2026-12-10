@@ -23,7 +23,7 @@ CLAUDE.md §3.6 的操作面。长任务使用宿主作业句柄，检查结果�
 
 | 入口 | 输入与用途 |
 | --- | --- |
-| `gen_stage_briefs.py --lane-spec LANE NYXID_SEAT` | 读取 `lanes/LANE.json`，生成实施基底、Stage A、Stage B 和 mirror brief；`NYXID_SEAT` 为兼容位置参数 `architecture` 或 `quality`，评审布局为三 codex。 |
+| `mise -C Meta/staged-preparation exec http:trureturing-scribe-staged-preparation -- /usr/bin/env -C "$PWD" trureturing-scribe prepare-stage-briefs LANE NYXID_SEAT` | 在检出根目录从 `OP_SCRATCH` 的 lane 与目标生成实施、Stage A、Stage B 和 mirror 四份简报。旧 `gen_stage_briefs.py --lane-spec LANE NYXID_SEAT` 会选用宿主固定的完整生成器。 |
 | `gen_stage_briefs.py SCRATCH LANE WORKTREE BRANCH MODULE [NYXID_SEAT]` | 保留从既有实施 brief 切分两阶段与镜像的接口。 |
 | `mise -C Meta/lane-brief exec http:trureturing-scribe-lane-brief -- /usr/bin/env -C "$PWD" trureturing-scribe lane-brief SCRATCH SPEC.json` | 在 trureturing 检出根目录运行，从 lane JSON 和 SCRATCH/briefs/goal-artifact.yaml 生成实施基底。旧检出可用 `briefgen/lane_brief.py SCRATCH SPEC.json` 重放。字段为 `lane,title,worktree,branch,module,gid,target_md,commit_subject,pr_title_hint`；module 为不带扩展名的单个路径。 |
 | `fill_mirror_fixes.py SCRATCH LANE RESULT.json` | 将 blocking/advisory findings 填入 Stage B 的唯一 `<<MIRROR_FIXES>>`。 |

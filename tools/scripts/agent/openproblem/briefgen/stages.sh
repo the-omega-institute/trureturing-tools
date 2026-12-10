@@ -6,6 +6,12 @@ if [ "${1:-}" = --selftest ]; then
   python3 "$BRIEF_ENTRY_DIR/selftest.py" "${BASH_SOURCE[0]}"
   exit $?
 fi
+BRIEF_STAGE_ROOT=$(cd "$BRIEF_ENTRY_DIR/../../../../.." && pwd -P)
+if [ -f "$BRIEF_STAGE_ROOT/Meta/staged-preparation/mise.toml" ]; then
+  case "${OP_SCRATCH:-}" in ''|/*) ;; *) export OP_SCRATCH="$PWD/$OP_SCRATCH";; esac
+  exec mise -C "$BRIEF_STAGE_ROOT/Meta/staged-preparation" exec http:trureturing-scribe-staged-preparation -- \
+    /usr/bin/env -C "$BRIEF_STAGE_ROOT" trureturing-scribe prepare-stage-briefs "$@"
+fi
 . "$BRIEF_ENTRY_DIR/common.sh"
 [ "$#" = 2 ] || op_fail 10 USAGE "stages.sh: expected 2 arguments"
 set -euo pipefail
