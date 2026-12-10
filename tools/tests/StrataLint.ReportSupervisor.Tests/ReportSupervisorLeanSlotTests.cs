@@ -10,8 +10,9 @@ public sealed class ReportSupervisorLeanSlotTests
     [Fact]
     public void ConcurrencyFixtureUsesReleaseSignalsInsteadOfElapsedWindows()
     {
-        var source = TestRepositoryLayout.ReadAllText(RepositoryRelativePath.Create(
-            "tools/tests/StrataLint.ReportSupervisor.Tests/ReportSupervisorFixture.cs"));
+        using var reader = new StreamReader(typeof(ReportSupervisorFixture).Assembly.GetManifestResourceStream(
+            "ReportSupervisorFixture.cs") ?? throw new FileNotFoundException("Missing supervisor fixture source"));
+        var source = reader.ReadToEnd();
 
         Assert.DoesNotContain("sleep 1", source, StringComparison.Ordinal);
         Assert.DoesNotContain("sleep 60", source, StringComparison.Ordinal);
@@ -108,6 +109,6 @@ public sealed class ReportSupervisorLeanSlotTests
 
     private static string SupervisorScriptPath() =>
         Path.Combine(
-            TestRepositoryLayout.FindRoot(), "tools", "scripts", "report", "report-supervisor.sh");
+            ReportSupervisorFixture.SelectedReportRoot, "tools", "scripts", "report", "report-supervisor.sh");
 
 }

@@ -293,7 +293,9 @@ internal sealed class ReportSupervisorFixture : IDisposable
     }
 
     internal string Root => temporary.Path;
-    internal string RepositoryRoot => TestRepositoryLayout.FindRoot();
+    internal static string SelectedReportRoot =>
+        Environment.GetEnvironmentVariable("TRURETURING_REPORT_SUPERVISOR_WORKSPACE") ?? TestRepositoryLayout.FindRoot();
+    internal string RepositoryRoot => SelectedReportRoot;
     internal string Supervisor => Path.Combine(
         RepositoryRoot, "tools", "scripts", "report", "report-supervisor.sh");
     internal string StateRoot => Path.Combine(Root, "state");

@@ -21,6 +21,18 @@ public sealed class RunnerDiagnosticsTests
     public void OptInObservationPreservesBusinessAndReapsObservers(string test)
     {
         if (OperatingSystem.IsWindows()) return;
+        if (Environment.GetEnvironmentVariable("TRURETURING_REPORT_RUNNER_CONTRACTS") is { } command)
+        {
+            var inputs = Environment.GetEnvironmentVariable("TRURETURING_REPORT_RUNNER_INPUTS")
+                ?? throw new DirectoryNotFoundException("Missing runner diagnostics test inputs");
+            var contract = TestProcessRunner.Run(command,
+                ["runner-diagnostics", "--repository", inputs, "--case", test],
+                inputs, TestBudgets.ScriptProcessHangGuard, 1024 * 1024);
+            Assert.True(contract.ExitCode == 0,
+                Encoding.UTF8.GetString(contract.StandardOutput) + Encoding.UTF8.GetString(contract.StandardError));
+            return;
+        }
+
         var root = TestRepositoryLayout.FindRoot();
         var result = TestProcessRunner.Run("python3",
             ["-B", Path.Combine(root,
