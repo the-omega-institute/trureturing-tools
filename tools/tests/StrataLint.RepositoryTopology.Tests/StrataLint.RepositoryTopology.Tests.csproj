@@ -7,6 +7,8 @@
     <AssemblyName>StrataLint.RepositoryTopology.Tests</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../Makefile" LogicalName="tools/Makefile" />
+    <EmbeddedResource Include="../../scripts/dotnet-test.sh" LogicalName="tools/scripts/dotnet-test.sh" />
     <ProjectReference Include="../../StrataLint.Engineering/StrataLint.Engineering.csproj" />
     <ProjectReference Include="../../StrataLint.Runtime/StrataLint.Runtime.csproj" />
     <ProjectReference Include="../../StrataLint.Cli/StrataLint.Cli.csproj" />
