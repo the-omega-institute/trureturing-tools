@@ -7,7 +7,7 @@ public sealed class RepositoryPolicyInstructionTests
     [Fact]
     public void FormalizationInstructionsPermitCheckpointHistoryBeforePublication()
     {
-        var text = File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(),
+        var text = File.ReadAllText(Path.Combine(InstructionSources.Checkout,
             "skills/codex-formalize/SKILL.md"), Encoding.UTF8);
 
         Assert.DoesNotMatch(@"(?i)remain\s+uncommitted[^.]*Step 7", text);
@@ -22,7 +22,7 @@ public sealed class RepositoryPolicyInstructionTests
     [Fact]
     public void GoverningInstructionsDoNotRequirePublishingEveryLocalCheckpoint()
     {
-        var text = File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(), "CLAUDE.md"), Encoding.UTF8);
+        var text = File.ReadAllText(Path.Combine(InstructionSources.Checkout, "CLAUDE.md"), Encoding.UTF8);
 
         Assert.DoesNotContain("提交即推", text, StringComparison.Ordinal);
         Assert.DoesNotContain("及时提交、推送", text, StringComparison.Ordinal);
@@ -33,7 +33,7 @@ public sealed class RepositoryPolicyInstructionTests
     [Fact]
     public void WorktreeCheckpointInstructionsSeparateSavingFromDelivery()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = InstructionSources.Checkout;
         foreach (var path in new[] { "CLAUDE.md", "skills/formal-thinking-and-answer/SKILL.md", "skills/codex-formalize/SKILL.md" })
         {
             var text = File.ReadAllText(Path.Combine(root, path), Encoding.UTF8);
@@ -54,7 +54,7 @@ public sealed class RepositoryPolicyInstructionTests
     [InlineData("docs/develop/spec/golden-ledger-repo-spec.md")]
     public void WorktreeReleaseUsesNativeStaleMarkerWithoutDeliveryGates(string path)
     {
-        var text = File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(), path), Encoding.UTF8);
+        var text = File.ReadAllText(Path.Combine(InstructionSources.Checkout, path), Encoding.UTF8);
         Assert.Contains("make worktree-stale", text, StringComparison.Ordinal);
         Assert.Contains("make worktree-return", text, StringComparison.Ordinal);
         Assert.Contains("worktreeStaleHead", text, StringComparison.Ordinal);
@@ -69,7 +69,7 @@ public sealed class RepositoryPolicyInstructionTests
     public void PrToolDocumentationNoLongerRequiresCallerPolling()
     {
         var text = File.ReadAllText(
-            Path.Combine(TestRepositoryLayout.FindRoot(), "CLAUDE.md"), Encoding.UTF8);
+            Path.Combine(InstructionSources.Checkout, "CLAUDE.md"), Encoding.UTF8);
         Assert.Contains("`pr.sh` 为 `open`/`watch` 双动词", text, StringComparison.Ordinal);
         Assert.Contains("默认 arm auto-merge", text, StringComparison.Ordinal);
         Assert.Contains("`AUTO_MERGE=0` 不 arm 但仍等 CI", text, StringComparison.Ordinal);

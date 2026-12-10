@@ -28,7 +28,7 @@ public sealed partial class CodexFormalAnswerSkillTests
     public void CodexFormalAnswerPlacesSourceByMathematicalOwnership()
     {
         var skill = File.ReadAllText(Path.Combine(
-            TestRepositoryLayout.FindRoot(),
+            InstructionSources.Checkout,
             "skills",
             "formal-thinking-and-answer",
             "SKILL.md"));

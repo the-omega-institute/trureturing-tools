@@ -70,7 +70,7 @@ public sealed partial class CodexFormalAnswerSkillTests
     public void CodexFormalAnswerDefinesConversationContract()
     {
         var skill = File.ReadAllText(Path.Combine(
-            TestRepositoryLayout.FindRoot(),
+            InstructionSources.Checkout,
             "skills",
             "formal-thinking-and-answer",
             "SKILL.md"));
@@ -125,12 +125,12 @@ public sealed partial class CodexFormalAnswerSkillTests
     public void CodexFormalAnswerAnchorsResolveToTrackedTheorems()
     {
         var skill = Parse(File.ReadAllText(Path.Combine(
-            TestRepositoryLayout.FindRoot(),
+            InstructionSources.Checkout,
             "skills",
             "formal-thinking-and-answer",
             "SKILL.md")));
         var leanSources = StrataLint.Engine.GitIndexRepositoryFiles
-            .Enumerate(TestRepositoryLayout.FindRoot())
+            .Enumerate(InstructionSources.Checkout)
             .Where(static entry => entry.RelativePath.StartsWith("D5/", StringComparison.Ordinal))
             .Select(static entry => (entry.RelativePath, Text: File.ReadAllText(entry.FullPath)))
             .ToDictionary(
