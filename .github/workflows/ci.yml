@@ -64,6 +64,13 @@ jobs:
           ref: 2f227f59cd917eb82b963196bd7fe4e76e8c1015
           path: fixture
           persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        if: matrix.shard == '0'
+        with:
+          version: '2026.11.12'
+          install: false
+          cache: false
+          env: false
       - name: Install the candidate archive in the pinned consumer
         run: python3 candidate/.github/scripts/install-fixture.py fixture
       - name: Test the release bootstrap and pinning
