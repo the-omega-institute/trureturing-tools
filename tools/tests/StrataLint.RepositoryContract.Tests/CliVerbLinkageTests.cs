@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using StrataLint.Cli;
+using Tomlyn;
+using Tomlyn.Model;
 
 namespace StrataLint.RepositoryContract.Tests;
 
@@ -8,12 +10,20 @@ namespace StrataLint.RepositoryContract.Tests;
 // 就必须有机器验证那个动词存在。
 //
 // 本测试提取 Makefile 与脚本交给 CLI 的动词,并核对 dispatch 表中的注册,
-// 以判定引用是否可解析。断言在进程内执行,不启动 CLI 子进程。
+// 以判定引用是否可解析。独立安装时也核对宿主 Make 实际选中的程序和参数。
 public sealed class CliVerbLinkageTests
 {
     [Fact]
     public void DepositWorkflowInvokesRegisteredFreezeCommands()
     {
+        if (SelectedCheckout is { } checkout)
+        {
+            var profile = File.Exists(Path.Combine(checkout, "Meta", "tools-release.json"))
+                ? "Meta/lean-deposit" : "Meta/lean-deposit-standalone";
+            AssertMakeInvocation(checkout, "deposit", profile, "trureturing-lean-deposit",
+                $"/usr/bin/env -C \"{checkout}\" trureturing-lean-deposit \"deposit\" \"$DEPOSIT_BASE\" \"$DEPOSIT_GID\"");
+        }
+
         var calls = CollectInvocations()
             .Where(invocation => invocation.File == "tools/scripts/workflow/playbook-workflows.sh")
             .Select(invocation => invocation.Verb)
@@ -82,6 +92,11 @@ public sealed class CliVerbLinkageTests
     [Fact]
     public void ScribeEmissionRemainsVisibleToTheExtractor()
     {
+        if (SelectedCheckout is { } checkout)
+        {
+            AssertMakeInvocation(checkout, "emit", "Meta/scribe-emit", "trureturing-scribe", "trureturing-scribe emit");
+        }
+
         var invocations = CollectInvocations();
 
         Assert.Contains(invocations, invocation =>
@@ -93,6 +108,11 @@ public sealed class CliVerbLinkageTests
     [Fact]
     public void ReleaseCommandsRemainVisibleToTheExtractor()
     {
+        if (SelectedCheckout is { } checkout)
+        {
+            AssertMakeInvocation(checkout, "scribe-release", null, "trureturing-scribe", "trureturing-scribe release");
+        }
+
         var invocations = CollectInvocations()
             .Where(invocation => invocation.File == "tools/scripts/scribe-release.sh").ToArray();
         Assert.Equal(2, invocations.Length);
@@ -128,13 +148,10 @@ public sealed class CliVerbLinkageTests
 
     private static ImmutableArray<VerbInvocation> CollectInvocations()
     {
-        var root = Environment.GetEnvironmentVariable("TRURETURING_REPOSITORY_CONTRACT_CHECKOUT")
-            ?? TestRepositoryLayout.FindRoot();
+        var root = SelectedCheckout ?? TestRepositoryLayout.FindRoot();
         var builder = ImmutableArray.CreateBuilder<VerbInvocation>();
-        foreach (var file in CallerFiles(root))
+        foreach (var (relative, physicalLines) in CallerInputs(root))
         {
-            var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
-            var physicalLines = File.ReadAllLines(file);
             var arrays = ArrayLiteralVerbs(physicalLines);
             var projectIsScribe = physicalLines.Any(line => line.StartsWith("PROJECT=", StringComparison.Ordinal)
                 && line.Contains("StrataLint.Scribe.csproj", StringComparison.Ordinal));
@@ -234,6 +251,65 @@ public sealed class CliVerbLinkageTests
         }
 
         return arrays;
+    }
+
+    private static string? SelectedCheckout =>
+        Environment.GetEnvironmentVariable("TRURETURING_REPOSITORY_CONTRACT_CHECKOUT");
+
+    private static void AssertMakeInvocation(string checkout, string target, string? profile, string tool, string command)
+    {
+        var (code, output, error) = TestProcessRunner.CaptureText("make", ["-n", target],
+            checkout, TestBudgets.ScriptProcessHangGuard, 65536);
+        Assert.True(code == 0, $"make -n {target} exited {code}: {error}");
+        var config = profile is null ? ".config/mise/conf.d/scribe.toml" : Path.Combine(profile, "mise.toml");
+        var document = TomlSerializer.Deserialize<TomlTable>(File.ReadAllText(Path.Combine(checkout, config)));
+        var tools = Assert.IsType<TomlTable>(document!["tools"]);
+        var release = Assert.IsType<TomlTable>(tools[$"http:{tool}"]);
+        var owner = tool == "trureturing-lean-deposit" ? "lean" : "scribe";
+        if (release.TryGetValue("platforms", out var platforms))
+        {
+            var variants = Assert.IsType<TomlTable>(platforms);
+            Assert.NotEmpty(variants);
+            Assert.All(variants.Values, variant => AssertIssuedAsset(Assert.IsType<TomlTable>(variant), owner));
+        }
+        else
+        {
+            AssertIssuedAsset(release, owner);
+        }
+
+        var invocation = profile is null ? "mise exec" : $"mise -C {profile} exec";
+        var expected = $"{invocation} http:{tool} -- {command}";
+        Assert.Contains(output.Split('\n'), line =>
+            line.Trim() == expected || line.Trim() == $"MISE_ACTIVATE_AGGRESSIVE=1 {expected}");
+    }
+
+    private static void AssertIssuedAsset(TomlTable asset, string owner)
+    {
+        Assert.StartsWith($"https://github.com/the-omega-institute/trureturing-harness-{owner}/releases/download/",
+            Assert.IsType<string>(asset["url"]), StringComparison.Ordinal);
+        Assert.Matches("^sha256:[0-9a-f]{64}$", Assert.IsType<string>(asset["checksum"]));
+    }
+
+    private static IEnumerable<(string File, string[] Lines)> CallerInputs(string root)
+    {
+        foreach (var file in CallerFiles(root))
+        {
+            yield return (Path.GetRelativePath(root, file).Replace('\\', '/'), File.ReadAllLines(file));
+        }
+
+        // A withdrawn archive has no producer shell files. Keep testing their shipped bytes
+        // alongside the selected checkout's own callers. A partial installation stays visible.
+        if (SelectedCheckout is null || File.Exists(Path.Combine(root, "tools", "Makefile")) || Directory.Exists(Path.Combine(root, "tools", "scripts")))
+        {
+            yield break;
+        }
+
+        var assembly = typeof(CliVerbLinkageTests).Assembly;
+        foreach (var path in assembly.GetManifestResourceNames().Where(path => path.StartsWith("tools/", StringComparison.Ordinal)))
+        {
+            using var reader = new StreamReader(assembly.GetManifestResourceStream(path)!);
+            yield return (path, reader.ReadToEnd().ReplaceLineEndings("\n").Split('\n'));
+        }
     }
 
     private static IEnumerable<string> CallerFiles(string root)
