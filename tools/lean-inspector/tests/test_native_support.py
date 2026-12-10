@@ -167,7 +167,8 @@ defaultFacets = ["static"]
         git = dict(type='git', name='mathlib', url=str(mathlib), rev=rev, inputRev=rev,
                    subDir=None, configFile='lakefile.toml', manifestFile='lake-manifest.json',
                    scope='', inherited=False)
-        self.write('lake-manifest.json', json.dumps(dict(version='1.2.0',
+        reg = json.loads((ROOT / 'Reg/lake-manifest.json').read_text())
+        self.write('lake-manifest.json', json.dumps(dict(version=reg['version'],
             packagesDir='.lake/packages', packages=[dict(type='path', scope='',
                 name='leanInspector', manifestFile='lake-manifest.json', inherited=False,
                 dir='tools/lean-inspector', configFile='lakefile.lean'), git],
@@ -175,10 +176,9 @@ defaultFacets = ["static"]
         # Admission runs during compiler staging, before any per-case setup.
         # Even root-selected tests need the mandatory, valid empty Reg package.
         self.copy('Reg/lakefile.toml')
-        reg = json.loads((ROOT / 'Reg/lake-manifest.json').read_text())
         # The fixture root requires the Impl package, so it reaches Reg through
         # `trureturing` as an inherited path entry (the real root requires none).
-        reg['packages'] = [p for p in reg['packages'] if p['type'] == 'path'] + [
+        reg['packages'] = [p for p in reg['packages'] if not p['inherited']] + [
             dict(type='path', scope='', name='leanInspector', manifestFile='lake-manifest.json',
                  inherited=True, dir='../tools/lean-inspector', configFile='lakefile.lean'),
             dict(git, inherited=True)]
@@ -259,6 +259,13 @@ defaultFacets = ["static"]
                      'tools/scripts/lib/resource-observation-lib.sh',
                      'tools/StrataLint.Lean/Lean/LeanUtilityInputCommand.cs']:
             self.copy(name)
+        # This fixture runs the same Makefile as its consumer. Supply that
+        # revision's published tool pins when the consumer selects them.
+        for name in ('.config/mise/conf.d/distribution.toml', '.config/mise/conf.d/chrono-pr.toml',
+                     '.config/mise/conf.d/reg-interface.toml', '.config/mise/conf.d/lean-inspector.toml',
+                     '.config/mise/conf.d/lean-scoped-targets.toml'):
+            if (ROOT / name).is_file():
+                self.copy(name)
         self.write('bin/dotnet', '#!/usr/bin/env python3\nimport os, sys\nfrom pathlib import Path\n'
             + f'dotnet, cli = {self.dotnet!r}, {str(self.cli)!r}\n'
             + 'operation = next((word for word in sys.argv if word in ("ensure-cache", "with-cache-writer", "with-cache-reader")), None)\n'
