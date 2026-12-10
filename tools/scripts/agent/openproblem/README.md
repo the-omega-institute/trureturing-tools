@@ -8,7 +8,7 @@ CLAUDE.md §3.6 的操作面。长任务使用宿主作业句柄，检查结果�
 2. **靶清查**(`TARGET-GATES.md`;已判条目见 `SCREENED-OUT.md`,别重筛):派席前四关,按成本升序——① curl OEIS 原文查是否已被证(语料的 `research open` 标注只说明没人改过那个文件,不能代替现行文献核对);② 对象级去重,**先查钉版 mathlib** 再查本仓(上游一般定理会静默实例化、不留标识符痕迹);③ 档位(悬赏题、名题的精确等价物、只剩有限残余的已发表结果,全部出局);④ 从**定义**而非猜想模式算数值。四关各自独立,过三关不算过。
 3. **探针**(codex-cli,只读 worktree,scratch `/tmp/op-pNN/`):先用 Python 独立核算真假(可证伪预测写在跑之前),再 Lean 整证;`propose` 只认「主陈述以标准三公理编译且无 sorry」;`refuted` 也是结果。已知结果不派席(只 cover 或作前置桥)。
 4. **预登记**(GitHub issue,探针之前):写逐字出处、量词写全的陈述、档位、文献核对读数、逃逸见证与范围墙。形式化直接写 D5 Lean 与 Blueprint Scribe,不以理论卷或 ingest 为前置(CLAUDE.md §1.2);模块统一用 `make deposit GID=…` 冻结。理论卷、摄入和覆盖登记在 trureturing-source-theories 中按需维护。
-5. **Stage A**(`op-resume-seat.sh … implementation`):模块 + Scribe 镜像 + `make lean`/`lean-report`/`emit`,**在任何门之前停下**(envelope `mirror-ready`)。brief 由 `gen_stage_briefs.py` 从实施 brief 切出;基底模板 `templates/impl-base-brief.md` 带产地类型化、import 最小化、公开面自觉、header 工具校验、emit 前刷新报告等块(`add_base_blocks.py` 可补进旧 brief)。
+5. **Stage A**(`op-resume-seat.sh … implementation`):模块 + Scribe 镜像 + `make lean`/`lean-report`/`emit`,**在任何门之前停下**(envelope `mirror-ready`)。brief 由 `gen_stage_briefs.py` 从实施 brief 切出;基底模板 `templates/impl-base-brief.md` 带产地类型化、import 最小化、公开面自觉、header 工具校验、emit 前刷新报告等块。旧 brief 的三个纪律块按下表的 Scribe 命令补齐。
 6. **判形核对**(只读 codex 席,`templates/judgement-form-check-template.md`):逐声明判 §3.2 的 `content` / `bind-only`,并要求为每条 content 点名逃逸见证。与镜像核对同属**冻结之前**的只读阶段,理由相同:冻结后改 `.lean` 撞 SL-008,只能整条重做。两种最会藏的形状是「沿显然同构传输上游定理」与「把两元素 `decide` 当成内容」。同席顺带核对交付陈述与源句是否同强度(猜想说 `rank = 2`,只证 `∃ 两个生成元` 不算)。
 7. **镜像核对**(只读 codex 席,`templates/mirror-check-template.md` 十二项):括号/合取/绑定变量/强制转换/整除/关系节点/完备性(公开 def 也要镜像或 private)/取值核对/header/定义保真/产地(FromLiterature 须有带 DOI 或 arXiv 的 L 平面注)/import 最小化。
 8. **Stage B**(`fill_mirror_fixes.py` 把核对结果填进 Stage B brief):**发射次序先于一切**——带 `OpenProblemResolutionClaim` 的 lane,Stage A 只发射不含该节点、也没有 `Problems/` 卷宗的 Phase A 形态(`Library/` 注相反,`FromLiterature` 要求它在树上);冻结前那次 emit 带上结算元数据必 exit 2 `invalid-problem-resolution-source`,且没有任何冻结前状态能满足该校验。deposit 之后才还原两样、二次发射、折进一个 builder commit。然后先修镜像,改过镜像必做渲染检查(发射 md 无 `&&`/`||`/`==`;`make gate BASE=<40-hex-commit-sha>` 中点名本模块的 `markdown red` 行即停),再冻结:`make deposit GID=…`、一个 builder commit、晚期去重、push、`make pr-open AUTO_MERGE=0`(等待评审后再开启自动合并)。
@@ -41,7 +41,7 @@ CLAUDE.md §3.6 的操作面。长任务使用宿主作业句柄，检查结果�
 | `briefgen/ci_body_final.py PR HEAD` | 核对 completed CI 的 required/current job，读取 current 原始日志，替换正文 CI 行；读取失败或 CI 未绿不编辑正文。 |
 | `briefgen/exclusions_compact.py [--preregistrations] [YYMM-YYMM]` | 压缩 `briefs/search-exclusions.md` 中的 arXiv、OEIS 和具名排除项；可并入 open 预登记 issue，按窗口补入 dev 的已有文献标识。 |
 | `render-search-brief.sh --codex LETTER ROUND [deep|quick] [WINDOW]` | 通过原 renderer 生成 codex 只读搜题 brief；实现为 `briefgen/codex_search.py`，与原深浅轨共用模板、dev SHA 和 open 预登记查询。 |
-| `add_base_blocks.py [--base SOURCE] FILE…` | 从唯一 tracked 基底模板补入 public-surface/import/provenance 三块；显式 SOURCE 支持已有基底。 |
+| `mise -C Meta/stage-a-brief exec http:trureturing-scribe-stage-a -- /usr/bin/env -C "$PWD" trureturing-scribe add-base-blocks [--base SOURCE] FILE…` | 从发行包补入 public-surface/import/provenance 三块；显式 SOURCE 支持已有基底。 |
 
 `OP_PROVENANCE_MD` 是实施基底或 Stage B head 的调用者产地文本；工具不内置会话身份。搜题另须显式给 `OP_SEARCH_WORKTREE`、`OP_SEARCH_OUTPUT_DIR`；深度轨还需 `OP_CODEX_EXCLUSIONS` 指向排除项文字文件。`OP_NAME_PREFIX` 进入 codex 搜题 seat 名称。
 
@@ -121,7 +121,7 @@ Each entry's `--selftest` uses synthetic Git/GitHub/make responses in temporary 
 - `op-resume-seat.sh FLIGHT ATTEMPT BRIEF WORKTREE STAGE [STAGGER] [MAX_CODEX]`:fail-closed 负载门(idle ≥ 20% ∧ lean ≤ 4 ∧ codex 进程 ≤ MAX,300 轮 × 60 s,超时不启动)+ sshx runner。
 - `gen_stage_briefs.py SCRATCH LANE WORKTREE BRANCH MODULE`:从既有实施 brief 切 Stage A、Stage B 和 mirror；模板取 tracked `templates/`，错误码遵守上表。
 - `fill_mirror_fixes.py SCRATCH LANE RESULT_JSON`:把镜像核对的 blocking/advisory 填进 Stage B brief。
-- `add_base_blocks.py FILE…`:把基底模板的三个纪律块补进缺失的 brief。
+- 为旧 Stage A brief 补段时，从 trureturing 检出根目录运行上表的 Scribe 命令，设置本次会话的 `OP_SCRATCH`。文件和可选的 `--base SOURCE` 相对该根目录解析。仍使用历史 Tools pin 的检出可用 `add_base_blocks.py [--base SOURCE] FILE…` 重放。
 - `gen_review.py LANE PR BRANCH WORKTREE IMPL_ENVELOPE TARGET_FILE NYXID_SEAT`:生成三席评审 brief(在 SCRATCH 目录运行,写到该目录的 `briefs/`)。模板取本目录 tracked 的 `templates/review-template.md`,GoalArtifact 取 `templates/impl-base-brief.md` 的 yaml 段——两者都不依赖 scratchpad,scratchpad 被清空不影响它。缺输入、席位名不是 architecture/quality、参数个数不对,一律 exit 1。
 - `op-sync-dev.sh WORKTREE BRANCH PR`:merge-only 合 dev、推送、等待三门(重算 merge ref;`gh run rerun` 不重算)。
 - `op-governance-pr.sh WORKTREE BRANCH COMMIT_MSG PR_MSG [AUTO]`:governance 改动的提交/推送/开 PR。
