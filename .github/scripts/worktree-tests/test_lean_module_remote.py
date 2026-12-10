@@ -252,6 +252,48 @@ class VersionedShards(unittest.TestCase):
             self.remote.publish(index)
             self.assertEqual(self.remote.latest(), index)
 
+    def test_failed_compiler_upload_reconciles_hidden_reservation_before_overflow(self):
+        plan = self.plan('a' * 40)
+        version = plan['version']
+        name = plan['shards']['Small']['asset']
+        starter = {'id': 101, 'name': name, 'state': 'starter', 'digest': None, 'size': 243488604}
+        first_page = [{'name': f'other-{i}', 'state': 'uploaded'} for i in range(100)]
+        self.remote.catalog(version, create=True)
+        self.remote.lane = 3
+        api = self.service.api
+
+        def embedded(path, **kwargs):
+            reply = api(path, **kwargs)
+            if path == f'releases/tags/{version}':
+                return dict(reply, assets=first_page)
+            return reply
+
+        def stage(command, deadline):
+            _, _, repo, rid, asset, digest, path = command
+            if rid == '1':
+                raise transport.host.GitHubCommandError(1, command, stderr='immutable release asset identity differs')
+            url = f'https://uploads.github.com/repos/{repo}/releases/{rid}/assets?name={asset}'
+            body = self.service.request(url, method='POST', path=Path(path)).read()
+            return subprocess.CompletedProcess(command, 0, body)
+
+        with patch.object(self.service, 'api', side_effect=embedded), \
+             patch.dict(transport.os.environ, TRURETURING_COMPILER_SHARD_STAGER='pinned-stage'), \
+             patch.object(transport.host, 'checked_run', side_effect=stage):
+            primary = self.service.releases[version]
+            for reserved in ([], [dict(starter, state='uploaded', digest='sha256:' + '0' * 64)],
+                             [starter, dict(starter, id=102)]):
+                with self.subTest(reserved=reserved):
+                    primary['assets'] = first_page + reserved
+                    with self.assertRaisesRegex(transport.host.GitHubCommandError, 'identity differs'):
+                        self.save(plan, b'compiler payload')
+                    self.assertEqual(set(self.service.releases), {version})
+                    self.assertFalse(self.ci)
+            primary['assets'] = first_page + [starter]
+            saved = self.save(plan, b'compiler payload')
+            self.assertEqual(saved['version'], version + '-part-5')
+            self.assertEqual(self.service.files[saved['version'], name], self.ci[saved['key']])
+            self.assertEqual(primary['assets'][-1], starter)
+
     def test_compiler_component_rejection_does_not_accept_conflicting_catalog_or_write_cache(self):
         plan = self.plan('a' * 40)
 
@@ -819,6 +861,44 @@ class VersionedShards(unittest.TestCase):
         self.remote.publish(next_index)
         self.assertEqual(self.remote.latest(), next_index)
         self.assertEqual(self.remote.latest(first['version']), first)
+
+    def test_report_partial_conflict_requires_a_verified_publication_owner(self):
+        report = transport.Remote(self.root, kind='report')
+        report.http = self.service
+        report.actions = self.remote.actions
+        report.tags = lambda current, base: [*self.service.releases, current]
+        self.remote = report
+
+        def report_plan(source):
+            return dict(self.plan(source), kind='report', version=report.version(source))
+
+        plan = report_plan('c' * 40)
+        self.save(report_plan('a' * 40), b'first historical archive')
+        self.save(report_plan('b' * 40), b'second historical archive')
+        with self.assertRaisesRegex(ValueError, 'conflicting partials'):
+            report.partials(plan)
+
+        owned = self.save(plan, b'archive from the planned source')
+        self.assertEqual(cache.recover_partials(plan, {}, report), {'Small': owned})
+        with patch.object(report, 'api', wraps=report.api) as api:
+            self.assertEqual(report.partials(plan), {'Small': owned})
+            api.assert_any_call('git/ref/tags/' + plan['version'])
+
+        original_api = report.api
+
+        def wrong_tag(path, *args, **kwargs):
+            if path == 'git/ref/tags/' + plan['version']:
+                return {'object': {'type': 'commit', 'sha': 'b' * 40}}
+            return original_api(path, *args, **kwargs)
+
+        with patch.object(report, 'api', side_effect=wrong_tag):
+            with self.assertRaisesRegex(ValueError, 'tag differs'):
+                report.partials(plan)
+
+        sibling = dict(plan, version=plan['version'] + '-part-2')
+        self.save(sibling, b'conflicting archive from the planned source')
+        with self.assertRaisesRegex(ValueError, 'conflicting partials'):
+            report.partials(plan)
 
     def test_overflow_and_cross_run_split_checkpoints(self):
         plan = self.plan('a'*40)

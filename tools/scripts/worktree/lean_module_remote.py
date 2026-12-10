@@ -718,6 +718,17 @@ class Remote:
                 complete.update(loaded)
         return complete
 
+    def has_upload_reservation(self, release, name):
+        # The release document can omit a starter which still reserves the name.
+        states = []
+        page = 1
+        while True:
+            rows = self.api(f'releases/{release}/assets?per_page=100&page={page}')
+            states.extend(row['state'] for row in rows if row['name'] == name)
+            if len(rows) < 100:
+                return states == ['starter']
+            page += 1
+
     def stage(self, version, name, path, digest, *, compiler_shard=False):
         if UNIT_ASSET.fullmatch(name) or UNIT_CATALOG.fullmatch(name):
             raise ValueError('temporary compiler units belong in Actions cache')
@@ -757,7 +768,8 @@ class Remote:
                         continue
                     if stager:
                         # The component already reconciled this write. Only the planner can select another part.
-                        if existing and existing['state'] == 'starter':
+                        if (existing and existing['state'] == 'starter') or (
+                                not existing and self.has_upload_reservation(release, name)):
                             continue
                         raise
                     if not existing:
@@ -860,7 +872,11 @@ class Remote:
             legacy_key = plan['mathlib'] + '-' + name
             expected.setdefault(legacy_key + '.tar.gz', (name, dict(row, key=legacy_key, asset=legacy_key + '.tar.gz')))
         result = {}
+        owned_reports = {}
+        conflicting_reports = set()
+        version = plan['version']
         for tag, assets in self.candidates(plan):
+            owned_report = self.kind == 'report' and (tag == version or tag.startswith(version + '-part-'))
             for name in expected.keys() & assets.keys():
                 shard, row = expected[name]
                 asset = assets[name]
@@ -869,8 +885,19 @@ class Remote:
                         or asset['size'] <= 0 or not self.matches_checkpoint(tag, asset, row['fingerprint'])):
                     continue
                 candidate = {**row, 'sha256': digest, 'bytes': asset['size'], 'version': tag}
-                if result.setdefault(shard, candidate)['sha256'] != digest:
+                if owned_report and owned_reports.setdefault(shard, candidate)['sha256'] != digest:
                     raise ValueError('conflicting partials for module shard: ' + shard)
+                if result.setdefault(shard, candidate)['sha256'] != digest:
+                    if self.kind != 'report':
+                        raise ValueError('conflicting partials for module shard: ' + shard)
+                    conflicting_reports.add(shard)
+        # Only an archive bound to this publication resolves a disagreement across sources.
+        for shard in sorted(conflicting_reports):
+            candidate = owned_reports.get(shard)
+            if candidate is None:
+                raise ValueError('conflicting partials for module shard: ' + shard)
+            self.require_source_tag(candidate['version'])
+            result[shard] = candidate
         return result
 
     def save(self, plan, name, path, row):
