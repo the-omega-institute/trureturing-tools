@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using Xunit.Abstractions;
@@ -334,13 +335,37 @@ internal static class ScriptHarnessScratch
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     internal static void WriteExecutableStub(string path, string body)
     {
-        File.WriteAllText(
-            path,
-            "#!/usr/bin/env bash\nset -euo pipefail\n" + body + "\n",
+        var destination = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(destination)!;
+        using var scratch = new TemporaryDirectory();
+        var input = Path.Combine(scratch.Path, "script");
+        File.WriteAllText(input, "#!/usr/bin/env bash\nset -euo pipefail\n" + body + "\n",
             new System.Text.UTF8Encoding(false, true));
-        File.SetUnixFileMode(
-            path,
-            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        // A concurrent fork of the testhost can inherit writable descriptors until exec.
+        // Only the installer opens the executable for writing. Publish it after the installer exits.
+        var staged = Path.Combine(directory, Path.GetRandomFileName());
+        try
+        {
+            var start = new ProcessStartInfo("/usr/bin/install")
+            {
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                ArgumentList = { "-m", "700", input, staged }
+            };
+            using var installer = Process.Start(start)
+                ?? throw new IOException($"Could not start the installer for '{destination}'.");
+            var error = installer.StandardError.ReadToEnd();
+            installer.WaitForExit();
+            if (installer.ExitCode != 0)
+                throw new IOException($"Could not install '{destination}' (exit {installer.ExitCode}): {error}");
+
+            File.Move(staged, destination, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(staged);
+        }
     }
 
     internal static string[] ReadRecordedCalls(string path) =>
