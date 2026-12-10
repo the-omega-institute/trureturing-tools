@@ -7,16 +7,42 @@ namespace StrataLint.RepositoryFileMap.Tests;
 [Collection(nameof(CanonicalFileMapCollection))]
 public sealed partial class FileMapPolicyTests(CanonicalFileMapFixture fixture)
 {
+    private const string ScopedReportScript = "tools/scripts/report/lean-report-scoped.sh";
+
+    private static bool UsesReleasedScopedReport(string root, FileMapManifest manifest) =>
+        manifest.Match(ScopedReportScript).IsEmpty && !File.Exists(Path.Combine(root, ScopedReportScript));
+
     [Theory]
     [InlineData("tools/lean-inspector/scoped.py")]
-    [InlineData("tools/scripts/report/lean-report-scoped.sh")]
+    [InlineData(ScopedReportScript)]
     [InlineData("tools/tests/StrataLint.Lean.Tests/Native/lean_report_scoped_fixture.py")]
     public void ScopedReportProgramsHaveCanonicalFileMapEntries(string path)
     {
-        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindFileMapRoot());
-        var entry = Assert.Single(manifest.Match(path));
-        Assert.Equal(FileMapKind.Program, entry.Kind);
-        Assert.Equal(FileMapAdmissionPlane.Judge, entry.AdmissionPlane);
+        var root = TestRepositoryLayout.FindFileMapRoot();
+        var manifest = FileMapLoader.LoadRepository(root);
+        if (path == ScopedReportScript && UsesReleasedScopedReport(root, manifest))
+        {
+            // The installed workspace dispatches through its supervisor and the released inspector.
+            foreach (var profile in new[] { ".config/mise/conf.d/lean-inspector.toml", "Meta/scoped-report-workspace/mise.toml" })
+            {
+                Assert.True(File.Exists(Path.Combine(root, profile)), profile);
+                AssertJudgeProgram(profile);
+            }
+            AssertJudgeProgram("tools/scripts/report/report-supervisor.sh");
+            AssertJudgeProgram("tools/lean-inspector/scoped.py");
+        }
+        else
+        {
+            AssertJudgeProgram(path);
+        }
+
+        void AssertJudgeProgram(string program)
+        {
+            var entry = Assert.Single(manifest.Match(program));
+            Assert.Equal(FileMapKind.Program, entry.Kind);
+            Assert.Equal(FileMapAdmissionPlane.Judge, entry.AdmissionPlane);
+            Assert.Equal("committed-source", entry.RuntimeDisposition);
+        }
     }
 
     [Theory]
