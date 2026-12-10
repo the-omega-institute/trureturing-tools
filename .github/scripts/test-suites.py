@@ -3,8 +3,10 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 import xml.etree.ElementTree as ET
 
@@ -116,6 +118,23 @@ def test_project(name, *args):
             os.environ["CI_DOTNET_EVIDENCE_PREPARED"] = inherited
 
 
+def installed_filemap_policy():
+    name = "StrataLint.FileMap.Tests"
+    method = name + ".FileMapPolicyTests.AcceptedPathIsRejectedByCanonicalFileMapCoverage"
+    with TemporaryDirectory() as scratch:
+        folder = Path(scratch)
+        install = folder / "installed"
+        shutil.copytree(Path("tools/tests") / name / "bin/Release/net10.0", install)
+        subprocess.run(["dotnet", "vstest", install / (name + ".dll"),
+                        "--TestCaseFilter:FullyQualifiedName=" + method,
+                        "--logger:trx;LogFileName=filemap.trx", "--ResultsDirectory:" + str(folder)],
+                       cwd=folder, env=os.environ | {"TRURETURING_FILEMAP_TEST_CHECKOUT": str(Path.cwd())},
+                       check=True)
+        results = ET.parse(folder / "filemap.trx").findall(".//{*}UnitTestResult")
+        if [(row.attrib["testName"], row.attrib["outcome"]) for row in results] != [(method, "Passed")]:
+            raise ValueError("Installed test assembly did not verify the consumer FILEMAP")
+
+
 def contract(shard):
     if shard == "judge":
         install_lean()
@@ -160,6 +179,8 @@ def contract(shard):
             install_lean()
         for name in selected:
             test_project(name)
+        if "StrataLint.FileMap.Tests" in selected:
+            installed_filemap_policy()
         if shard == "0":
             check(sys.executable, "-B", "tools/scripts/worktree/test_lean_release_volumes.py")
             check("make", "-C", "tools", "selftest")

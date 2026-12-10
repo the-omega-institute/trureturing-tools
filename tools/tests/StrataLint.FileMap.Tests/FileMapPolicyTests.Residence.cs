@@ -7,7 +7,8 @@ public sealed partial class FileMapPolicyTests
     [Fact]
     public void AcceptedPathIsRejectedByCanonicalFileMapCoverage()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = Environment.GetEnvironmentVariable("TRURETURING_FILEMAP_TEST_CHECKOUT")
+            ?? TestRepositoryLayout.FindRoot();
         var manifest = FileMapLoader.Parse(
             System.IO.File.ReadAllBytes(System.IO.Path.Combine(root, "Meta/FILEMAP.toml")),
             "Meta/FILEMAP.toml",
