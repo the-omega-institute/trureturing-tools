@@ -118,9 +118,8 @@ def test_project(name, *args):
             os.environ["CI_DOTNET_EVIDENCE_PREPARED"] = inherited
 
 
-def installed_filemap_policy():
-    name = "StrataLint.FileMap.Tests"
-    method = name + ".FileMapPolicyTests.AcceptedPathIsRejectedByCanonicalFileMapCoverage"
+def installed_filemap_policy(name, test):
+    method = name + ".FileMapPolicyTests." + test
     with TemporaryDirectory() as scratch:
         folder = Path(scratch)
         install = folder / "installed"
@@ -180,7 +179,9 @@ def contract(shard):
         for name in selected:
             test_project(name)
         if "StrataLint.FileMap.Tests" in selected:
-            installed_filemap_policy()
+            installed_filemap_policy("StrataLint.FileMap.Tests", "AcceptedPathIsRejectedByCanonicalFileMapCoverage")
+        if "StrataLint.RepositoryFileMap.Tests" in selected:
+            installed_filemap_policy("StrataLint.RepositoryFileMap.Tests", "CommittedDataFixturesRespectTheProgramResidenceBoundary")
         if shard == "0":
             check(sys.executable, "-B", "tools/scripts/worktree/test_lean_release_volumes.py")
             check("make", "-C", "tools", "selftest")

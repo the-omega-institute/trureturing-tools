@@ -11,7 +11,7 @@ public sealed partial class FileMapPolicyTests
     [Fact]
     public void EmptyRegPackagePassesRepositoryFileMapConformance()
     {
-        Assert.Empty(FileMapPolicy.InspectRepository(TestRepositoryLayout.FindRoot()));
+        Assert.Empty(FileMapPolicy.InspectRepository(TestRepositoryLayout.FindFileMapRoot()));
     }
 
     [Theory]
@@ -20,7 +20,7 @@ public sealed partial class FileMapPolicyTests
     [InlineData("Reg/lake-manifest.json", 3)]
     public void EmptyRegFamiliesRequireBothRegisteredPackageFiles(string? missing, int expected)
     {
-        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindRoot());
+        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindFileMapRoot());
         string[] configs = [RegManifestAgreement.LakefilePath, RegManifestAgreement.ManifestPath];
         var findings = FileMapPolicy.InspectPatternPopulation(manifest, configs.Where(path => path != missing));
         Assert.Equal(expected, findings.Count(finding =>
@@ -32,7 +32,7 @@ public sealed partial class FileMapPolicyTests
     [InlineData("Reg/lake-manifest.json")]
     public void EmptyRegFamiliesRejectUnregisteredPackageFiles(string unregistered)
     {
-        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindRoot());
+        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindFileMapRoot());
         var incomplete = new FileMapManifest(manifest.ResidencePolicy,
             manifest.Entries.Where(entry => !entry.Matches(unregistered)).ToImmutableArray(), manifest.ArtifactKinds);
         var findings = FileMapPolicy.InspectPatternPopulation(incomplete,
@@ -43,7 +43,7 @@ public sealed partial class FileMapPolicyTests
     [Fact]
     public void PopulatedRegFamilyStillUsesItsTrackedSource()
     {
-        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindRoot());
+        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindFileMapRoot());
         var findings = FileMapPolicy.InspectPatternPopulation(manifest, ["Reg/Support/Actual.lean"]);
         Assert.DoesNotContain(findings, finding => finding.Path == "Reg/Support/**/*.lean");
         Assert.Contains(findings, finding => finding.Path == "Reg/D5/**/*.lean");
@@ -54,7 +54,7 @@ public sealed partial class FileMapPolicyTests
     [InlineData("lean-inspector", "tools/scripts/report/lean-report-scoped.sh")]
     public void RegLeanVerifiersRequireTheirRegisteredImplementation(string verifier, string implementation)
     {
-        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindRoot());
+        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindFileMapRoot());
         Assert.Contains(verifier, FileMapPolicy.AvailableDataVerifiers(manifest,
             new HashSet<string>(StringComparer.Ordinal) { implementation }));
         Assert.DoesNotContain(verifier, FileMapPolicy.AvailableDataVerifiers(manifest,
@@ -89,7 +89,7 @@ public sealed partial class FileMapPolicyTests
     public void RegChangesParticipateInCurrentCheckMaterials(string rule, string path, bool report)
     {
         using var json = JsonDocument.Parse(File.ReadAllBytes(
-            Path.Combine(TestRepositoryLayout.FindRoot(), "Meta/ci-checks.json")));
+            Path.Combine(TestRepositoryLayout.FindFileMapRoot(), "Meta/ci-checks.json")));
         var check = json.RootElement.GetProperty("checks").EnumerateArray()
             .Single(item => item.GetProperty("id").GetString() == rule);
         Assert.Contains(check.GetProperty("materials").EnumerateArray(),
@@ -108,7 +108,7 @@ public sealed partial class FileMapPolicyTests
     [InlineData("Reg/Catalogs/Family/X.lean", true)]
     public void RegPathsHaveExactlyOneEntry(string path, bool declaration)
     {
-        var entry = Assert.Single(FileMapLoader.LoadRepository(TestRepositoryLayout.FindRoot()).Match(path));
+        var entry = Assert.Single(FileMapLoader.LoadRepository(TestRepositoryLayout.FindFileMapRoot()).Match(path));
         Assert.Equal(declaration ? FileMapKind.Data : FileMapKind.Program, entry.Kind);
         Assert.Equal(declaration ? FileMapAdmissionPlane.Content : FileMapAdmissionPlane.Judge, entry.AdmissionPlane);
         if (declaration)
