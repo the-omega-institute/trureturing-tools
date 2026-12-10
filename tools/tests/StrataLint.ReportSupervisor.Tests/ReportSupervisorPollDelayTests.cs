@@ -103,8 +103,8 @@ public sealed class ReportSupervisorPollDelayTests
                 "STRATALINT_TEST_CLOCK_GATE_FILE=" + run.ReadEntered,
                 "PREFLIGHT_DEADLINE_AT=2000000008");
             run.ArmFaultAfterRealWorkerReady();
-            run.AwaitReadEntry();
             var stderr = run.Finish(124);
+            Assert.True(File.Exists(run.ReadEntered), "deadline must follow the fallback read entry");
             Assert.True(File.Exists(run.ReadCompleted), "deadline must follow a real timed read completion");
             Assert.Contains("PREFLIGHT_BUDGET_EXHAUSTED owner=outer-deadline", stderr, StringComparison.Ordinal);
             Assert.True(run.Fixture.ClockReads >= 8);
