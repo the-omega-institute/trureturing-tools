@@ -1,6 +1,20 @@
 #!/bin/bash
 # Usage: gptpro-search.sh ID TRACK [WINDOW]. Search blocks are explicit file inputs.
 set -uo pipefail
+# Run in the caller's directory so relative operator inputs and broker configuration are preserved.
+if [ "${1:-}" != --selftest ]; then
+  repo=$(cd "$(dirname "$0")/../../../../.." && pwd -P) || exit 16
+  scope="$repo/Meta/research-search-operator"
+  if [ -e "$scope/mise.toml" ] || [ -L "$scope/mise.toml" ]; then
+    [ -r "$scope/mise.toml" ] || { printf 'PIPELINE_INPUT_MISSING %s\n' "$scope/mise.toml" >&2; exit 11; }
+    command -v mise >/dev/null || { echo 'PIPELINE_TOOL_MISSING mise' >&2; exit 12; }
+    program=trureturing-research-search
+    mise -q -C "$scope" install "http:$program" >&2 || exit 16
+    installed=$(mise -C "$scope" where "http:$program") || exit 16
+    [ -x "$installed/$program" ] || { echo "PIPELINE_TOOL_MISSING $program" >&2; exit 12; }
+    exec "$installed/$program" --repo "$repo" "$@"
+  fi
+fi
 . "$(dirname "$0")/common.sh"
 [ "${1:-}" != --selftest ] || { op_selftest gptpro-search; exit $?; }
 [ "$#" -ge 2 ] && [ "$#" -le 3 ] || op_fail 10 USAGE 'gptpro-search.sh ID TRACK [WINDOW]'
