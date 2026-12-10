@@ -718,6 +718,17 @@ class Remote:
                 complete.update(loaded)
         return complete
 
+    def has_upload_reservation(self, release, name):
+        # The release document can omit a starter which still reserves the name.
+        states = []
+        page = 1
+        while True:
+            rows = self.api(f'releases/{release}/assets?per_page=100&page={page}')
+            states.extend(row['state'] for row in rows if row['name'] == name)
+            if len(rows) < 100:
+                return states == ['starter']
+            page += 1
+
     def stage(self, version, name, path, digest, *, compiler_shard=False):
         if UNIT_ASSET.fullmatch(name) or UNIT_CATALOG.fullmatch(name):
             raise ValueError('temporary compiler units belong in Actions cache')
@@ -757,7 +768,8 @@ class Remote:
                         continue
                     if stager:
                         # The component already reconciled this write. Only the planner can select another part.
-                        if existing and existing['state'] == 'starter':
+                        if (existing and existing['state'] == 'starter') or (
+                                not existing and self.has_upload_reservation(release, name)):
                             continue
                         raise
                     if not existing:
