@@ -16,11 +16,14 @@ public sealed class LeanBuildLockScriptTests
     public void BuildExclusionSpansWorktreesAndPreservesFailureAndCancellation(string test)
     {
         if (OperatingSystem.IsWindows()) return;
-        var root = TestRepositoryLayout.FindRoot();
-        var result = TestProcessRunner.Run("python3",
-            ["-B", Path.Combine(root,
+        var root = LeanCacheScriptInputs.Root;
+        var command = Environment.GetEnvironmentVariable("TRURETURING_CACHE_TEST_CONTRACTS");
+        string[] arguments = command is null
+            ? ["-B", Path.Combine(root,
                 "tools/tests/StrataLint.LeanCacheScript.Tests/Fixtures/lean_build_lock_contract.py"),
-                "LeanBuildLockTests." + test],
+                "LeanBuildLockTests." + test]
+            : ["build-lock", "--repository", root, "--case", test];
+        var result = TestProcessRunner.Run(command ?? "python3", arguments,
             root, TestBudgets.ScriptProcessHangGuard, 1024 * 1024);
         Assert.True(result.ExitCode == 0,
             Encoding.UTF8.GetString(result.StandardOutput) + Encoding.UTF8.GetString(result.StandardError));
