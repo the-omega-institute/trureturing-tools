@@ -34,4 +34,10 @@ for r in architecture quality tests; do
   cat "$(op_block review-readonly-block.md)" >> "$S/briefs/review-$L-$r.md"
 done
 grep -c "$PH" "$S/briefs/review-$L-$NYX.md" | sed 's/^/head_mentions=/'
-python3 "$OP_BRIEF_DIR/fix_review.py" "$S/briefs/review-$L-architecture.md" "$S/briefs/review-$L-quality.md" "$S/briefs/review-$L-tests.md"
+if [ -f "$OP_REPO/Meta/review-revisions/mise.toml" ]; then
+  mise -C "$OP_REPO/Meta/review-revisions" exec http:trureturing-scribe-review-revisions -- \
+    /usr/bin/env -C "$PWD" trureturing-scribe apply-review-revisions \
+    "$S/briefs/review-$L-architecture.md" "$S/briefs/review-$L-quality.md" "$S/briefs/review-$L-tests.md"
+else
+  python3 "$OP_BRIEF_DIR/fix_review.py" "$S/briefs/review-$L-architecture.md" "$S/briefs/review-$L-quality.md" "$S/briefs/review-$L-tests.md"
+fi
