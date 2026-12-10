@@ -24,7 +24,12 @@ fi
 WT=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["worktree"])' "$S/lanes/$L.json")
 BR=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["branch"])' "$S/lanes/$L.json")
 MOD=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["module"])' "$S/lanes/$L.json")
-python3 "$OP_OPENPROBLEM_DIR/gen_stage_briefs.py" "$S" "$L" "$WT" "$BR" "$MOD" "$NYX"
+if [ -f "$OP_REPO/Meta/stage-brief-split/mise.toml" ]; then
+  mise -C "$OP_REPO/Meta/stage-brief-split" exec http:trureturing-scribe-stage-split -- \
+    /usr/bin/env -C "$PWD" trureturing-scribe split-stage-brief "$S" "$L" "$WT" "$BR" "$MOD" "$NYX"
+else
+  python3 "$OP_OPENPROBLEM_DIR/gen_stage_briefs.py" "$S" "$L" "$WT" "$BR" "$MOD" "$NYX"
+fi
 python3 - "$S/briefs/impl-op-w1-$L.stageB.md" <<'PY'
 from common import Context
 import sys,re,pathlib

@@ -119,7 +119,7 @@ Each entry's `--selftest` uses synthetic Git/GitHub/make responses in temporary 
 
 ## 脚本
 - `op-resume-seat.sh FLIGHT ATTEMPT BRIEF WORKTREE STAGE [STAGGER] [MAX_CODEX]`:fail-closed 负载门(idle ≥ 20% ∧ lean ≤ 4 ∧ codex 进程 ≤ MAX,300 轮 × 60 s,超时不启动)+ sshx runner。
-- `gen_stage_briefs.py SCRATCH LANE WORKTREE BRANCH MODULE`:从既有实施 brief 切 Stage A、Stage B 和 mirror；模板取 tracked `templates/`，错误码遵守上表。
+- `mise -C Meta/stage-brief-split exec http:trureturing-scribe-stage-split -- /usr/bin/env -C "$PWD" trureturing-scribe split-stage-brief SCRATCH LANE WORKTREE BRANCH MODULE [NYXID_SEAT]`：从检出根目录运行，把实施 brief 拆成 Stage A、Stage B 和 mirror。可选席位为 architecture 或 quality。历史检出可用 `gen_stage_briefs.py SCRATCH LANE WORKTREE BRANCH MODULE [NYXID_SEAT]` 重放。
 - `fill_mirror_fixes.py SCRATCH LANE RESULT_JSON`:把镜像核对的 blocking/advisory 填进 Stage B brief。
 - 为旧 Stage A brief 补段时，从 trureturing 检出根目录运行上表的 Scribe 命令，设置本次会话的 `OP_SCRATCH`。文件和可选的 `--base SOURCE` 相对该根目录解析。仍使用历史 Tools pin 的检出可用 `add_base_blocks.py [--base SOURCE] FILE…` 重放。
 - `gen_review.py LANE PR BRANCH WORKTREE IMPL_ENVELOPE TARGET_FILE NYXID_SEAT`:生成三席评审 brief(在 SCRATCH 目录运行,写到该目录的 `briefs/`)。模板取本目录 tracked 的 `templates/review-template.md`,GoalArtifact 取 `templates/impl-base-brief.md` 的 yaml 段——两者都不依赖 scratchpad,scratchpad 被清空不影响它。缺输入、席位名不是 architecture/quality、参数个数不对,一律 exit 1。
