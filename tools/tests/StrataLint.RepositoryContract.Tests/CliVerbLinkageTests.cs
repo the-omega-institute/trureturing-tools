@@ -14,7 +14,7 @@ public sealed class CliVerbLinkageTests
     [Fact]
     public void DepositWorkflowInvokesRegisteredFreezeCommands()
     {
-        var calls = CollectInvocations(TestRepositoryLayout.FindRoot())
+        var calls = CollectInvocations()
             .Where(invocation => invocation.File == "tools/scripts/workflow/playbook-workflows.sh")
             .Select(invocation => invocation.Verb)
             .ToHashSet(StringComparer.Ordinal);
@@ -44,8 +44,7 @@ public sealed class CliVerbLinkageTests
     [Fact]
     public void EveryCliVerbTheRepositoryInvokesIsImplemented()
     {
-        var root = TestRepositoryLayout.FindRoot();
-        var invocations = CollectInvocations(root);
+        var invocations = CollectInvocations();
 
         Assert.True(
             invocations.Length >= MinimumRecognisedInvocations,
@@ -83,7 +82,7 @@ public sealed class CliVerbLinkageTests
     [Fact]
     public void ScribeEmissionRemainsVisibleToTheExtractor()
     {
-        var invocations = CollectInvocations(TestRepositoryLayout.FindRoot());
+        var invocations = CollectInvocations();
 
         Assert.Contains(invocations, invocation =>
             invocation.File == "tools/scripts/scribe.sh"
@@ -94,7 +93,7 @@ public sealed class CliVerbLinkageTests
     [Fact]
     public void ReleaseCommandsRemainVisibleToTheExtractor()
     {
-        var invocations = CollectInvocations(TestRepositoryLayout.FindRoot())
+        var invocations = CollectInvocations()
             .Where(invocation => invocation.File == "tools/scripts/scribe-release.sh").ToArray();
         Assert.Equal(2, invocations.Length);
         Assert.All(invocations, invocation =>
@@ -127,8 +126,10 @@ public sealed class CliVerbLinkageTests
         @"(?<![\w-])run_cli\s+""\$\{(?<array>[a-z_][a-z0-9_]*)\[@\]\}""",
         RegexOptions.CultureInvariant);
 
-    private static ImmutableArray<VerbInvocation> CollectInvocations(string root)
+    private static ImmutableArray<VerbInvocation> CollectInvocations()
     {
+        var root = Environment.GetEnvironmentVariable("TRURETURING_REPOSITORY_CONTRACT_CHECKOUT")
+            ?? TestRepositoryLayout.FindRoot();
         var builder = ImmutableArray.CreateBuilder<VerbInvocation>();
         foreach (var file in CallerFiles(root))
         {
