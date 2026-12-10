@@ -59,7 +59,13 @@ else
   echo "FROZEN_STATE=MISSING"; tail -20 /tmp/op-land-align-$$.log; exit 3
 fi
 
-dotnet run --project "$PROJECT" --configuration Release -- ledger-frozen --target "$MOD.lean"
+if [ -f Meta/frozen-membership/mise.toml ]; then
+  membership_version=$(mise --quiet config get --file Meta/frozen-membership/mise.toml 'tools."http:trureturing-frozen-refresh".version') &&
+    MISE_ACTIVATE_AGGRESSIVE=1 mise --quiet -C Meta/frozen-membership exec "http:trureturing-frozen-refresh@$membership_version" -- \
+      /usr/bin/env -C "$PWD" trureturing-frozen-refresh membership "$MOD.lean"
+else
+  dotnet run --project "$PROJECT" --configuration Release -- ledger-frozen --target "$MOD.lean"
+fi
 echo "LEDGER_FROZEN_EXIT=$?"
 
 make emit > /tmp/op-land-emit1-$$.log 2>&1; E1=$?
