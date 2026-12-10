@@ -18,7 +18,7 @@ public sealed class LeanCacheRunScriptTests
         const string relativeScript = "tools/scripts/worktree/lean-cache-run.sh";
         var script = Path.Combine(root, relativeScript);
         Directory.CreateDirectory(Path.GetDirectoryName(script)!);
-        File.Copy(Path.Combine(TestRepositoryLayout.FindRoot(), relativeScript), script);
+        File.Copy(Path.Combine(LeanCacheScriptInputs.Root, relativeScript), script);
         Directory.CreateDirectory(Path.Combine(root, "Meta"));
         File.WriteAllText(Path.Combine(root, "Meta/tools-release.json"), "{}");
         var cache = Directory.CreateDirectory(Path.Combine(root, "build/tools-releases"));
@@ -54,9 +54,9 @@ public sealed class LeanCacheRunScriptTests
         const string gitReader = "tools/scripts/worktree/lean-git/git";
         var gitTarget = Path.Combine(repository, gitReader);
         Directory.CreateDirectory(Path.GetDirectoryName(gitTarget)!);
-        File.Copy(Path.Combine(TestRepositoryLayout.FindRoot(), gitReader), gitTarget);
+        File.Copy(Path.Combine(LeanCacheScriptInputs.Root, gitReader), gitTarget);
         File.SetUnixFileMode(gitTarget, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        File.Copy(Path.Combine(TestRepositoryLayout.FindRoot(), "tools/scripts/worktree/lean-cache-run.sh"), script);
+        File.Copy(Path.Combine(LeanCacheScriptInputs.Root, "tools/scripts/worktree/lean-cache-run.sh"), script);
         WriteExecutable(Path.Combine(bin, "dotnet"),
             "#!/bin/bash\nprintf '%s\\n' call \"$@\" >> \"$CALLS\"\nexit \"$BUILD_EXIT\"\n");
         var result = TestProcessRunner.Run("/bin/bash",
@@ -95,10 +95,10 @@ public sealed class LeanCacheRunScriptTests
         const string gitReader = "tools/scripts/worktree/lean-git/git";
         var gitTarget = Path.Combine(repository, gitReader);
         Directory.CreateDirectory(Path.GetDirectoryName(gitTarget)!);
-        File.Copy(Path.Combine(TestRepositoryLayout.FindRoot(), gitReader), gitTarget);
+        File.Copy(Path.Combine(LeanCacheScriptInputs.Root, gitReader), gitTarget);
         File.SetUnixFileMode(gitTarget, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         File.Copy(
-            Path.Combine(TestRepositoryLayout.FindRoot(), "tools/scripts/worktree/lean-cache-run.sh"),
+            Path.Combine(LeanCacheScriptInputs.Root, "tools/scripts/worktree/lean-cache-run.sh"),
             script);
         WriteExecutable(
             Path.Combine(bin, "dotnet"),
