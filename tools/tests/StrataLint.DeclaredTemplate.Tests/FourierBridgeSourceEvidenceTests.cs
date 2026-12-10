@@ -10,8 +10,6 @@ namespace StrataLint.DeclaredTemplate.Tests;
 
 public sealed class FourierBridgeSourceEvidenceTests(Xunit.Abstractions.ITestOutputHelper output)
 {
-    private const string SourceInputs = "tools/tests/StrataLint.DeclaredTemplate.Tests/FourierBridgeSourceInputs.json";
-
     // Required production evidence has a hard deadline: expiration is a failure,
     // not an infrastructure skip. Keep the original 300-second process budget.
     private static readonly TimeSpan NativeEvidenceDeadline = TimeSpan.FromSeconds(300);
@@ -26,8 +24,9 @@ public sealed class FourierBridgeSourceEvidenceTests(Xunit.Abstractions.ITestOut
     public void original_passes_production_materials_join_and_rejects_corruption(
         string sourceKey, string theoremName, int telescope, int state, int scope, int[] coordinates)
     {
-        var root = TestRepositoryLayout.FindRoot();
-        using var inputs = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, SourceInputs)));
+        var root = DeclaredTemplateInputs.Repository;
+        using var sourceInputs = DeclaredTemplateInputs.Open("tools/tests/StrataLint.DeclaredTemplate.Tests/FourierBridgeSourceInputs.json");
+        using var inputs = JsonDocument.Parse(sourceInputs);
         var sourcePath = inputs.RootElement.GetProperty(sourceKey).GetString()!;
         var module = sourcePath[..^5].Replace('/', '.');
         var directory = Environment.GetEnvironmentVariable("FOURIER_BRIDGE_SOURCE_ARTIFACTS");
@@ -41,15 +40,19 @@ public sealed class FourierBridgeSourceEvidenceTests(Xunit.Abstractions.ITestOut
             {
                 // The build supervisor owns the cold compiler budget. The evidence deadline
                 // applies to producing the two native report facets from those inputs.
-                var prepared = BoundedProcessRunner.Run("/bin/bash",
-                    ["tools/scripts/report/report-supervisor.sh", "--role", "source-evidence-prepare", "--",
-                        "make", "lean-report-prepare", $"LEAN_TARGETS={module} Reg.{module}"],
+                var installed = DeclaredTemplateInputs.UsesInstalledProject;
+                var targets = $"LEAN_TARGETS={module} Reg.{module}";
+                var prepared = BoundedProcessRunner.Run(installed ? "make" : "/bin/bash",
+                    installed ? ["lean-report-prepare", targets] :
+                        ["tools/scripts/report/report-supervisor.sh", "--role", "source-evidence-prepare", "--",
+                            "make", "lean-report-prepare", targets],
                     root, Timeout.InfiniteTimeSpan, 4 * 1024 * 1024,
                     standardOutput: stdout, standardError: stderr);
                 Assert.True(prepared.ExitCode == 0, "Native source/mirror input preparation failed.");
-                var produced = BoundedProcessRunner.Run("/bin/bash",
-                    ["tools/scripts/worktree/lean-cache-run.sh", "lake", "-d", "tools/lean-inspector-reg", "build",
-                        "+" + module + ":report", "+Reg." + module + ":report"],
+                var produced = BoundedProcessRunner.Run(installed ? "make" : "/bin/bash",
+                    installed ? ["lean-report-scoped", targets] :
+                        ["tools/scripts/worktree/lean-cache-run.sh", "lake", "-d", "tools/lean-inspector-reg", "build",
+                            "+" + module + ":report", "+Reg." + module + ":report"],
                     root, NativeEvidenceDeadline, 4 * 1024 * 1024,
                     standardOutput: stdout, standardError: stderr);
                 Assert.True(produced.ExitCode == 0, "Native source/mirror report production failed.");

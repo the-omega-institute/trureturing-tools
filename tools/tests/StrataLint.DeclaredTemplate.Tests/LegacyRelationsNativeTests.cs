@@ -16,7 +16,7 @@ public sealed class LegacyRelationsNativeTests
     {
         var directory = Environment.GetEnvironmentVariable("LEGACY_RELATIONS_ARTIFACTS");
         Skip.If(string.IsNullOrEmpty(directory), "Focused native artifacts were not supplied.");
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         var files = new Dictionary<string, LeanFileReport>();
         var sources = new Dictionary<string, RawRepositoryEntry>();
         RawRepositoryEntry Source(string path) => new(path,

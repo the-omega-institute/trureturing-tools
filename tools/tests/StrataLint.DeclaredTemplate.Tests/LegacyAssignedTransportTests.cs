@@ -14,7 +14,7 @@ public sealed class LegacyAssignedTransportTests
     {
         var directory = Environment.GetEnvironmentVariable("LEGACY_ASSIGNED_ARTIFACTS");
         Skip.If(string.IsNullOrEmpty(directory), "Focused native legacy artifacts were not supplied.");
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         var files = new Dictionary<string, LeanFileReport>();
         var sources = new Dictionary<string, RawRepositoryEntry>();
         RawRepositoryEntry Source(string path) => new(path,

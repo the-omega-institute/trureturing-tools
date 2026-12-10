@@ -18,7 +18,7 @@ internal static class NamedCombinatoricsNativeFixture
         var owner = "D5.S3.Combinatorics." + name;
         var sourcePath = owner.Replace('.', '/') + ".lean";
         var registration = RepoPath.CreateKnown("Reg/" + sourcePath);
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         var files = new Dictionary<string, LeanFileReport>();
         var sources = new Dictionary<string, RawRepositoryEntry>();
         RawRepositoryEntry Source(string path) => new(path,

@@ -15,7 +15,7 @@ public sealed class PhaseFisherSourceEvidenceTests
     {
         var directory = Environment.GetEnvironmentVariable("PHASE_FISHER_SOURCE_ARTIFACTS");
         Skip.If(string.IsNullOrEmpty(directory), "Focused phase_fisher :report artifacts were not supplied.");
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         var files = new Dictionary<string, LeanFileReport>();
         var sources = new Dictionary<string, RawRepositoryEntry>();
         RawRepositoryEntry Source(string path) => new(path,

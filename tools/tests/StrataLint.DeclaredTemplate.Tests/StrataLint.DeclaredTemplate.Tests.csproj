@@ -7,6 +7,13 @@
     <AssemblyName>StrataLint.DeclaredTemplate.Tests</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="FourierBridgeSourceInputs.json" LogicalName="FourierBridgeSourceInputs.json" />
+    <EmbeddedResource Include="../../lean-inspector/LeanInformationAuditRegTests/CompiledSourceWire.lean" LogicalName="CompiledSourceWire.lean" />
+    <EmbeddedResource Include="../../lean-inspector/LeanInformationAuditRegTests/CompiledCyclicWire.lean" LogicalName="CompiledCyclicWire.lean" />
+    <EmbeddedResource Include="../../lean-inspector/LeanInformationAuditRegTests/CompiledQuantumWire.lean" LogicalName="CompiledQuantumWire.lean" />
+    <EmbeddedResource Include="../../lean-inspector/LeanInformationAuditRegTests/CompiledTorusWire.lean" LogicalName="CompiledTorusWire.lean" />
+    <EmbeddedResource Include="../../lean-inspector/LeanInformationAuditRegTests/CompiledNamedClaimWire.lean" LogicalName="CompiledNamedClaimWire.lean" />
+    <EmbeddedResource Include="../../lean-inspector/LeanInformationAuditRegTests/CyclicSourceInventory.lean" LogicalName="CyclicSourceInventory.lean" />
     <ProjectReference Include="../../StrataLint.Engineering/StrataLint.Engineering.csproj" />
     <ProjectReference Include="../../StrataLint.Runtime/StrataLint.Runtime.csproj" />
     <ProjectReference Include="../../StrataLint.Engine/StrataLint.Engine.csproj" />
