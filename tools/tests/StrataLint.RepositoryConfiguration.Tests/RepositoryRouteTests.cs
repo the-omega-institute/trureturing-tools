@@ -23,7 +23,7 @@ public sealed class RepositoryRouteTests
     {
         var manifest = new ManifestSyntax("D5", plane, domain, module, "G", selector, artifact, tag, null);
         var currentPolicy = PolicyLoadAssert.Accepted(
-            RepositoryPolicyLoader.LoadRepository(TestRepositoryLayout.FindRoot())).Policy;
+            RepositoryPolicyLoader.LoadRepository(TestRepositoryLayout.FindFileMapRoot())).Policy;
         var currentRouted = Assert.IsType<RouteOutcome.Routed>(
             RouteEngine.Route(currentPolicy, manifest)).Result;
         string[] skeleton = artifact switch
