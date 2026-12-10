@@ -12,10 +12,7 @@ import unittest
 import zipfile
 from unittest import mock
 
-REPO = Path(__file__).resolve().parents[4]
-
-
-sys.path.insert(0, str(REPO / 'tools/lean-inspector/tests'))
+REPO = Path.cwd()
 
 
 class BuildWorkContracts(unittest.TestCase):
