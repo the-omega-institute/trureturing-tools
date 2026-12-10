@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / 'tools/lean-inspector/tests'))
 sys.path.insert(0, str(ROOT / 'tools/lean-inspector'))
 import materials
 import publication
+import cached_roots
 from test_reuse import ReuseTests, EXECUTION
 from test_native_support import NativeDependencyTestSupport
 from test_input_discovery_batch import InputDiscoveryBatchContract
@@ -256,6 +257,14 @@ class NativeScopedContracts(InputDiscoveryBatchContract, NativeDependencyTestSup
     def prepare(self, *modules):
         return self.prepare_report_modules(*modules, workspace='tools/lean-inspector-reg')
 
+    def select_protected_report(self):
+        # A cold restore has no saved facts. Make selects the protected producer,
+        # whose default direct worker owns the cache and publication assertions.
+        selection = 'restored-report-facts.json'
+        self.write(selection, json.dumps(dict(schema=cached_roots.SELECTION, keys={}, rows={})))
+        self.env['STRATALINT_REPORT_FACT_SELECTION'] = str(self.root / selection)
+        self.env.pop('STRATALINT_SCOPED_REPORT_DRIVER', None)
+
     def scoped(self, targets, success=True, **environment):
         result = self.guarded_command(['make', 'lean-report-scoped', 'LEAN_TARGETS=' + targets],
             cwd=self.root, env=dict(self.env, LEAN_REPORT=str(self.output),
@@ -473,6 +482,14 @@ os.execv(os.environ["FIXTURE_LAKE"], [os.environ["FIXTURE_LAKE"], *sys.argv[1:]]
         self.assertEqual(work['extracted_modules'], 0, '[FAIL] traced_module_facets_reuse_warm_artifacts')
         self.assertIsInstance(work['compiled_modules'], int)
 
+    def test_native_default_make_publishes_requested_report(self):
+        self.env.pop('STRATALINT_REPORT_FACT_SELECTION', None)
+        self.env.pop('STRATALINT_SCOPED_REPORT_DRIVER', None)
+        self.prepare('Fixture', 'External')
+        self.scoped('Fixture')
+        self.assertIn('Fixture', self.rows())
+        self.verify('Fixture')
+
     def test_native_default_make_reuses_and_repairs_only_missing_or_corrupt_reports(self):
         self.write('D5/Typed.lean', 'module\npublic section\n'
                    'namespace LeanInformationAudit.Contract\nstructure Registration where\n'
@@ -483,7 +500,7 @@ os.execv(os.environ["FIXTURE_LAKE"], [os.environ["FIXTURE_LAKE"], *sys.argv[1:]]
         self.write('bin/lake', '#!/bin/sh\ntouch lake-called\nexit 94\n')
         trap.chmod(0o755)
         self.env['LAKE_BIN'] = str(trap)
-        self.env.pop('STRATALINT_SCOPED_REPORT_DRIVER', None)
+        self.select_protected_report()
         self.env['STRATALINT_NATIVE_REPORT_WORKERS'] = 'auto'
         wanted = ['D5.A', 'D5.B', 'D5.Typed', 'Fixture']
         targets = 'Fixture D5.Typed'
@@ -527,7 +544,7 @@ os.execv(os.environ["FIXTURE_LAKE"], [os.environ["FIXTURE_LAKE"], *sys.argv[1:]]
 
     def test_native_scoped_retry_after_contention_and_interrupted_publication(self):
         self.prepare('Fixture', 'External')
-        self.env.pop('STRATALINT_SCOPED_REPORT_DRIVER', None)
+        self.select_protected_report()
         child = self.root / 'tools/lean-inspector/direct_report.py'
         setup = """
 import os, signal, time
@@ -536,7 +553,7 @@ if fault:
     replace = os.replace
     def replace_at_barrier(source, target):
         replace(source, target)
-        if str(target) != fault:
+        if Path(target).resolve() != Path(fault).resolve():
             return
         Path('at-replace').touch()
         if os.environ['FIXTURE_REPLACE_ACTION'] == 'kill':
