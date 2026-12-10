@@ -29,15 +29,16 @@ public sealed class LeanCachePublishTests
     private static (int Exit, string Text) RunContract(string argument, TimeSpan hangGuard)
     {
         var command = Environment.GetEnvironmentVariable("TRURETURING_CACHE_TEST_CONTRACTS");
+        var checkout = Environment.GetEnvironmentVariable("TRURETURING_CACHE_TEST_INPUTS");
         if (command is null)
         {
-            var root = TestRepositoryLayout.FindRoot();
+            var root = checkout ?? TestRepositoryLayout.FindRoot();
             var fixture = Path.Combine(root, "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_contract.py");
             return EngineeringProcess.Process(root, "python3", ["-B", fixture, argument],
                 hangGuard: hangGuard, maximumOutputBytes: 1024 * 1024);
         }
 
-        var inputs = Environment.GetEnvironmentVariable("TRURETURING_CACHE_TEST_INPUTS")
+        var inputs = checkout
             ?? throw new DirectoryNotFoundException("Missing cache release test inputs");
         return EngineeringProcess.Process(inputs, command, ["release", "--repository", inputs, argument],
             hangGuard: hangGuard, maximumOutputBytes: 1024 * 1024);
