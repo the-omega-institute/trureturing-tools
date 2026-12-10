@@ -111,7 +111,7 @@ public sealed partial class MakeWorkflowTests
     [Fact]
     public void ReportEntrypointsDelegateToTheSingleHostSupervisor()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var supervisorName = Path.GetFileName(ReportSupervisorScriptPath);
         var consumer = File.ReadAllText(Path.Combine(root, ReportConsumerScriptPath));
 
@@ -126,7 +126,7 @@ public sealed partial class MakeWorkflowTests
     [Fact]
     public void ScribeWrapperBuildsAndConsumesOnlyItsSelectedLeanInputs()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var script = File.ReadAllText(Path.Combine(root, ScribeScriptPath));
 
         Assert.DoesNotContain("lean-inspector/inspect.sh", script, StringComparison.Ordinal);
@@ -142,7 +142,7 @@ public sealed partial class MakeWorkflowTests
     [Fact]
     public void WorktreeAdapterPreservesTheCallerToolPathAndResolvesTheRepositoryRoot()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var script = File.ReadAllText(Path.Combine(root, WorktreeInitScriptPath));
         var dirnameIndex = script.IndexOf("dirname", StringComparison.Ordinal);
         var dotnetIndex = script.IndexOf("exec dotnet run", StringComparison.Ordinal);
@@ -156,7 +156,7 @@ public sealed partial class MakeWorkflowTests
     public void CleanLanesAdapterForwardsTheScopeFlagToTheCli()
     {
         var script = File.ReadAllText(
-            Path.Combine(TestRepositoryLayout.FindRoot(), "tools/scripts/clean-lanes.sh"));
+            Path.Combine(TestRepositoryLayout.FindWorkflowScriptRoot(), "tools/scripts/clean-lanes.sh"));
 
         // 开关必须一路透到 CLI:断链的开关比没有开关更糟——它看起来限定了作用面,
         // 实际什么也没限定,而这里限定的是「会不会删掉正在跑的判官树」。

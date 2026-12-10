@@ -25,7 +25,7 @@ public sealed class HostCleanupScriptTests
     public void MaintenanceLoggingPreservesCommandBehavior(string probe)
     {
         if (OperatingSystem.IsWindows()) return;
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var result = TestProcessRunner.Run("python3",
             ["-B", Path.Combine(root,
                 "tools/tests/StrataLint.WorkflowScript.Tests/Fixtures/maintenance_log_tests.py"),
@@ -43,7 +43,7 @@ public sealed class HostCleanupScriptTests
             yield return ["unsupported-platform", "unsupported-platform"];
             yield break;
         }
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         foreach (var fixture in new[]
                  { "host_reclaim_tests.py", "host_remnant_tests.py", "host_remnant_isolation_tests.py",
                      "host_remnant_recovery_tests.py" })
@@ -66,7 +66,7 @@ public sealed class HostCleanupScriptTests
     public void HostReclamationProtectsDependenciesAndCoordinatesCacheWriters(string fixture, string probe)
     {
         if (OperatingSystem.IsWindows()) return;
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var result = TestProcessRunner.Run("python3",
             ["-B", Path.Combine(root, "tools/tests/StrataLint.WorkflowScript.Tests/Fixtures", fixture),
                 root, probe],
@@ -80,7 +80,7 @@ public sealed class HostCleanupScriptTests
     public void RemnantBlueprintHistoryBeyondTipAndCommitSamplesIsRecoverable()
     {
         if (OperatingSystem.IsWindows()) return;
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var result = TestProcessRunner.Run("python3",
             ["-B", Path.Combine(root,
                 "tools/tests/StrataLint.WorkflowScript.Tests/Fixtures/host_remnant_recovery_tests.py"),
@@ -95,7 +95,7 @@ public sealed class HostCleanupScriptTests
     public void MissingChildDuringReclamationFailsAndContinues()
     {
         if (OperatingSystem.IsWindows()) return;
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var result = TestProcessRunner.Run("python3",
             ["-B", Path.Combine(root, "tools/tests/StrataLint.WorkflowScript.Tests/Fixtures/host_reclaim_tests.py"),
                 root, "HostReclaimTests.test_partial_removal_fails_summary_and_continues"],
@@ -108,7 +108,7 @@ public sealed class HostCleanupScriptTests
     public void CleanupAndWorktreePreflightMeetTheirBehaviorContract()
     {
         if (OperatingSystem.IsWindows()) return;
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var result = TestProcessRunner.Run(
             "python3",
             ["-B", Path.Combine(root, "tools/tests/StrataLint.WorkflowScript.Tests/Fixtures/host_cleanup_tests.py"),

@@ -28,7 +28,7 @@ public sealed partial class MakeWorkflowTests
         root = Encoding.UTF8.GetString(physicalRoot.StandardOutput).TrimEnd('\r', '\n');
         var tools = Path.Combine(root, "tools");
         Directory.CreateDirectory(tools);
-        File.Copy(Path.Combine(TestRepositoryLayout.FindRoot(), ToolsMakefilePath), Path.Combine(tools, "Makefile"));
+        File.Copy(Path.Combine(TestRepositoryLayout.FindWorkflowScriptRoot(), ToolsMakefilePath), Path.Combine(tools, "Makefile"));
         var scriptName = target switch
         {
             "selftest" => "stratalint-selftest.sh",
