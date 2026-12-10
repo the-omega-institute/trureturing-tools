@@ -10,7 +10,7 @@ public sealed class TestProjectTopologyPolicyTests
     public void CurrentRepositoryTopologyContainsKnownDebtAndOwnedPairs()
     {
         var root = RepositoryLayout.FindRoot();
-        var candidate = TestProjectTopologyPolicy.ReadTrackedProjects(root);
+        var candidate = TestProjectTopologyPolicy.ReadTrackedProjects(root, RepositoryLayout.RegisteredSources);
         var debt = TestProjectTopologyPolicy.CalculateDebt(candidate);
         Assert.All(
             debt,
@@ -31,10 +31,7 @@ public sealed class TestProjectTopologyPolicyTests
     [Fact]
     public void CanonicalSolutionIncludesTruthOwnedTestProjectExactlyOnce()
     {
-        var solutionLines = File.ReadAllLines(Path.Combine(
-            RepositoryLayout.FindRoot(),
-            "tools",
-            "StrataLint.sln"));
+        var solutionLines = File.ReadAllLines(RepositoryLayout.FilePath("tools/StrataLint.sln"));
         var matchingProjects = solutionLines.Where(static line => line.StartsWith(
                 "Project(",
                 StringComparison.Ordinal)

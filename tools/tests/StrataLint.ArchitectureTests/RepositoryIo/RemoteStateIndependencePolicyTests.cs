@@ -9,12 +9,11 @@ namespace StrataLint.ArchitectureTests;
 /// </summary>
 public sealed class RemoteStateEarlyFeedbackPolicyTests
 {
-    private static readonly string RepositoryRoot = RepositoryLayout.FindRoot();
     private static readonly IReadOnlyDictionary<string, string> InertLiteralSources =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["tools/tests/StrataLint.Tests/Commands/WorktreeCommandTests.cs"] = File.ReadAllText(
-                Path.Combine(RepositoryRoot, "tools/tests/StrataLint.Tests/Commands/WorktreeCommandTests.cs")),
+                RepositoryLayout.FilePath("tools/tests/StrataLint.Tests/Commands/WorktreeCommandTests.cs")),
         };
 
     [Fact]

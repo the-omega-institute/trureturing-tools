@@ -68,10 +68,17 @@ internal static partial class RepositoryRules
     internal const string OwnedTestToOwnedTestReference =
         "owned-test-to-owned-test-reference";
 
-    internal static TestProjectTopologySnapshot ReadTrackedProjects(string repositoryRoot)
+    internal static TestProjectTopologySnapshot ReadTrackedProjects(string repositoryRoot) =>
+        ReadTrackedProjects(repositoryRoot, null);
+
+    internal static TestProjectTopologySnapshot ReadTrackedProjects(
+        string repositoryRoot, IReadOnlyDictionary<string, string>? registeredSources)
     {
-        var files = GitIndexRepositoryFiles.Enumerate(repositoryRoot)
-            .Where(file => file.RelativePath == EngineeringProjectSchema.ManifestPath
+        IEnumerable<(string RelativePath, string FullPath)> paths = GitIndexRepositoryFiles.Enumerate(repositoryRoot);
+        if (registeredSources is not null)
+            paths = paths.Concat(registeredSources.Select(file => (file.Key, file.Value)));
+
+        var files = paths.Where(file => file.RelativePath == EngineeringProjectSchema.ManifestPath
                 || file.RelativePath.EndsWith(".csproj", StringComparison.Ordinal)
                 || file.RelativePath.EndsWith(".cs", StringComparison.Ordinal))
             .Select(file => new EngineeringSource(file.RelativePath, File.ReadAllText(file.FullPath))).ToArray();

@@ -8,12 +8,7 @@ public sealed class RepositoryIoAccessPolicyTests
     [Fact]
     public void TemporaryFileSystemEveryPathBearingApiRoutesThroughEnsureTemporaryPath()
     {
-        var source = File.ReadAllText(Path.Combine(
-            RepositoryLayout.FindRoot(),
-            "tools",
-            "TestSupport",
-            "StrataLint.TestSupport",
-            "TemporaryFileSystem.cs"));
+        var source = File.ReadAllText(RepositoryLayout.FilePath("tools/TestSupport/StrataLint.TestSupport/TemporaryFileSystem.cs"));
         var syntax = CSharpSyntaxTree.ParseText(source).GetRoot();
         var temporaryFileSystem = syntax.DescendantNodes()
             .OfType<ClassDeclarationSyntax>()
