@@ -1,6 +1,8 @@
 using StrataLint.Engineering;
 using StrataLint.Runtime;
 using System.Text;
+using System.Security.Cryptography;
+using System.Text.Json;
 using StrataLint.Engine;
 using StrataLint.EngineeringScope;
 
@@ -11,7 +13,7 @@ public sealed class EngineeringProjectRegistrationTests
     [Xunit.Fact]
     public void CurrentRepositoryCompileInputsExpandOnlyExplicitExistingMaterials()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TopologyCheckout.Root;
         var tracked = StrataLint.Engine.GitIndexRepositoryFiles.EnumerateTracked(root)
             .ToDictionary(entry => entry.RelativePath, entry => entry.Mode, StringComparer.Ordinal);
         var untracked = BoundedProcessRunner.Run("git", ["ls-files", "--others", "--exclude-standard", "-z"],
@@ -33,6 +35,22 @@ public sealed class EngineeringProjectRegistrationTests
                 Assert.False((info.Attributes & FileAttributes.ReparsePoint) != 0, $"non-regular repository entry: {path}");
                 return true;
             }).ToArray();
+        if (TopologyCheckout.Admission is { } admission && !TopologyCheckout.UsesArchive)
+        {
+            // The selected selftest inventory identifies the producer-owned projects and compile inputs.
+            // Entries tracked by the host still use its actual local presence, including deletions.
+            using var selection = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "Meta/admission-selftest/source.json")));
+            var revision = selection.RootElement.GetProperty("source").GetString()!;
+            Assert.Matches("^[0-9a-f]{40}$", revision);
+            var inventory = File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(admission)!, "selftest-sources", revision, "inventory.json"));
+            Assert.Equal(selection.RootElement.GetProperty("inventory_sha256").GetString(), Convert.ToHexStringLower(SHA256.HashData(inventory)));
+            using var parsed = JsonDocument.Parse(inventory);
+            Assert.Equal(revision, parsed.RootElement.GetProperty("source").GetString());
+            var issued = parsed.RootElement.GetProperty("projects").EnumerateArray().Select(p => p.GetString()!)
+                .Concat(parsed.RootElement.GetProperty("sources").EnumerateObject().Select(s => s.Name));
+            paths = paths.Union(issued.Where(path => !tracked.ContainsKey(path)), StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal).ToArray();
+        }
         // Read consumes only the manifest body and the complete existing path set.
         // Empty Content is deliberately unused; snapshot decoding and declared-link
         // validation remain the responsibility of the snapshot reader's own tests.

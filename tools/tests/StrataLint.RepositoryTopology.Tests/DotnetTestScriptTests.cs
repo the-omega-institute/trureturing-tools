@@ -7,6 +7,64 @@ namespace StrataLint.RepositoryTopology.Tests;
 
 public sealed class DotnetTestScriptTests
 {
+    private static string? EvidenceAssembly => TopologyCheckout.Admission is { } admission && !TopologyCheckout.UsesArchive
+        ? Path.Combine(Path.GetDirectoryName(admission)!, "managed/StrataLint.TestEvidence.dll") : null;
+
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    private static string[] DotnetEnvironment(string root, string realDotnet, string fixture)
+    {
+        if (EvidenceAssembly is null)
+            return [$"REAL_DOTNET={realDotnet}"];
+
+        var adapter = Path.Combine(fixture, "prepared-dotnet");
+        WriteExecutable(adapter, """
+            #!/bin/bash
+            set -euo pipefail
+            if [[ "${1:-}" == run ]]; then
+              [[ "$2" == --project && "$3" == "$TOPOLOGY_EVIDENCE_PROJECT" &&
+                 "$4" == --configuration && "$5" == Release && "$6" == --no-build &&
+                 "$7" == --no-launch-profile && "$8" == -- ]] || exit 2
+              shift 8
+              exec "$TOPOLOGY_DOTNET" "$TOPOLOGY_EVIDENCE_DLL" "$@"
+            fi
+            exec "$TOPOLOGY_DOTNET" "$@"
+            """);
+        return [
+            "CI_DOTNET_EVIDENCE_PREPARED=1",
+            $"TOPOLOGY_EVIDENCE_DLL={EvidenceAssembly}",
+            $"TOPOLOGY_DOTNET={realDotnet}",
+            $"TOPOLOGY_EVIDENCE_PROJECT={Path.Combine(root, "tools/StrataLint.TestEvidence/StrataLint.TestEvidence.csproj")}",
+            $"REAL_DOTNET={adapter}",
+        ];
+    }
+
+    private static string ScriptRoot(TemporaryDirectory scratch)
+    {
+        if (EvidenceAssembly is null)
+            return TopologyCheckout.Root;
+
+        // The script derives its root with pwd -P. Compare scopes in the same namespace
+        // when a platform's temporary directory contains symlinks.
+        var physical = TestProcessRunner.CaptureText("/bin/pwd", ["-P"], scratch.Path,
+            TestBudgets.ScriptProcessHangGuard, 4096);
+        Assert.True(physical.ExitCode == 0, physical.Error);
+        var root = physical.Output.TrimEnd('\r', '\n');
+        foreach (var path in new[] { "tools/Makefile", "tools/scripts/dotnet-test.sh" })
+        {
+            var destination = Path.Combine(root, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            using var source = typeof(DotnetTestScriptTests).Assembly.GetManifestResourceStream(path)
+                ?? throw new FileNotFoundException("Missing script under test", path);
+            using var output = File.Create(destination);
+            source.CopyTo(output);
+        }
+        Directory.CreateDirectory(Path.Combine(root, "Meta"));
+        const string registration = "Meta/engineering-projects.json";
+        File.Copy(Path.Combine(TopologyCheckout.Root, registration), Path.Combine(root, registration));
+        File.Copy(Path.Combine(TopologyCheckout.Root, "global.json"), Path.Combine(root, "global.json"));
+        return root;
+    }
+
     [Theory]
     [InlineData("project", "selected", false, 0)]
     [InlineData("relative-project", "selected", false, 0)]
@@ -26,7 +84,8 @@ public sealed class DotnetTestScriptTests
     public void DotnetTestBindsEvidenceToTheCurrentInvocationAndRegisteredTarget(string scope, string evidence, bool filtered, int expectedExit)
     {
         if (OperatingSystem.IsWindows()) return;
-        var root = TestRepositoryLayout.FindRoot();
+        using var scriptCheckout = new TemporaryDirectory();
+        var root = ScriptRoot(scriptCheckout);
         const string selectedProject = "tools/tests/StrataLint.RepositoryTopology.Tests/StrataLint.RepositoryTopology.Tests.csproj";
         using var registration = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "Meta/engineering-projects.json")));
         var projects = registration.RootElement.GetProperty("projects").EnumerateArray().ToArray();
@@ -102,9 +161,11 @@ public sealed class DotnetTestScriptTests
             "production" => Path.Combine(root, "tools/StrataLint.Engine/StrataLint.Engine.csproj"),
             _ => throw new ArgumentException("unknown fixture scope", nameof(scope)),
         };
+        var realDotnet = Encoding.UTF8.GetString(dotnetPath.StandardOutput).Trim();
         var result = TestProcessRunner.Run("env",
             ["-u", "MAKEFLAGS", "-u", "MAKEOVERRIDES", "-u", "TEST_PROJECT", "-u", "TEST_FILTER",
-                $"PATH={binDirectory}:/usr/bin:/bin", $"REAL_DOTNET={Encoding.UTF8.GetString(dotnetPath.StandardOutput).Trim()}",
+                .. DotnetEnvironment(root, realDotnet, fixture.Path),
+                $"PATH={binDirectory}:/usr/bin:/bin",
                 $"DOTNET_TEST_LOG={log}", $"DOTNET_TEST_FIXTURE_TRX={trx}",
                 $"TEST_RESULTS_DIRECTORY={results}",
                 "make", "--no-print-directory", "-C", "tools", "test", $"TEST_PROJECT={target}",
@@ -118,10 +179,15 @@ public sealed class DotnetTestScriptTests
         Assert.True(result.ExitCode == expectedExit, $"expected exit {expectedExit}, actual {result.ExitCode}\n{output}\n{error}");
         Assert.Equal(priorFailure, File.ReadAllText(priorResult));
         Assert.Single(File.ReadAllLines(log), line => line.StartsWith("test ", StringComparison.Ordinal));
-        Assert.All(File.ReadAllLines(log).Where(line => line.StartsWith("run ", StringComparison.Ordinal)),
-            line => Assert.StartsWith("run --project " + Path.Combine(root, "tools/StrataLint.TestEvidence/StrataLint.TestEvidence.csproj") + " ", line));
-        Assert.StartsWith("build " + Path.Combine(root, "tools/StrataLint.TestEvidence/StrataLint.TestEvidence.csproj") + " ",
-            Assert.Single(File.ReadAllLines(log), line => line.StartsWith("build ", StringComparison.Ordinal)), StringComparison.Ordinal);
+        var invocations = File.ReadAllLines(log);
+        var evidenceProject = Path.Combine(root, "tools/StrataLint.TestEvidence/StrataLint.TestEvidence.csproj");
+        Assert.All(invocations.Where(line => line.StartsWith("run ", StringComparison.Ordinal)),
+            line => Assert.StartsWith("run --project " + evidenceProject + " ", line));
+        if (EvidenceAssembly is null)
+            Assert.StartsWith("build " + evidenceProject + " ",
+                Assert.Single(invocations, line => line.StartsWith("build ", StringComparison.Ordinal)), StringComparison.Ordinal);
+        else
+            Assert.DoesNotContain(invocations, line => line.StartsWith("build ", StringComparison.Ordinal));
         if (expectedExit == 0 && (!filtered || scope != "solution"))
         {
             var required = scope == "solution" ? owners : [selectedAssembly];
@@ -148,7 +214,8 @@ public sealed class DotnetTestScriptTests
     {
         if (OperatingSystem.IsWindows()) return;
 
-        var root = TestRepositoryLayout.FindRoot();
+        using var scriptCheckout = new TemporaryDirectory();
+        var root = ScriptRoot(scriptCheckout);
         using var fixture = new TemporaryDirectory();
         var binDirectory = Path.Combine(fixture.Path, "bin");
         var fakeDotnet = Path.Combine(binDirectory, "dotnet");
@@ -184,8 +251,8 @@ public sealed class DotnetTestScriptTests
         var result = TestProcessRunner.Run(
             "env",
             [
+                .. DotnetEnvironment(root, realDotnet, fixture.Path),
                 $"PATH={binDirectory}:/usr/bin:/bin",
-                $"REAL_DOTNET={realDotnet}",
                 $"TRX_EXECUTED=0",
                 $"DOTNET_TEST_LOG={log}",
                 $"TEST_RESULTS_DIRECTORY={Path.Combine(fixture.Path, "results")}",
@@ -212,7 +279,8 @@ public sealed class DotnetTestScriptTests
     {
         if (OperatingSystem.IsWindows()) return;
 
-        var root = TestRepositoryLayout.FindRoot();
+        using var scriptCheckout = new TemporaryDirectory();
+        var root = ScriptRoot(scriptCheckout);
         using var fixture = new TemporaryDirectory();
         var binDirectory = Path.Combine(fixture.Path, "bin");
         var fakeDotnet = Path.Combine(binDirectory, "dotnet");
@@ -248,8 +316,8 @@ public sealed class DotnetTestScriptTests
         var result = TestProcessRunner.Run(
             "env",
             [
+                .. DotnetEnvironment(root, realDotnet, fixture.Path),
                 $"PATH={binDirectory}:/usr/bin:/bin",
-                $"REAL_DOTNET={realDotnet}",
                 $"DOTNET_TEST_LOG={log}",
                 $"TEST_RESULTS_DIRECTORY={Path.Combine(fixture.Path, "results")}",
                 "/bin/bash",
