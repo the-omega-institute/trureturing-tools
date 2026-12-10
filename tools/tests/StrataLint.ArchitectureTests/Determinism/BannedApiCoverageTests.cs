@@ -43,8 +43,8 @@ public sealed class BannedApiCoverageTests
     [Fact]
     public void CompileProofComparesEveryMarkedLineWithAnRs0030Diagnostic()
     {
-        var source = TestRepositoryLayout.ReadAllText(RepositoryRelativePath.Create(
-            "tools/tests/BannedApiCompileFailProof/BannedApiViolations.cs"));
+        var source = File.ReadAllText(Path.Combine(
+            RepositoryLayout.FindRoot(), "tools", "tests", "BannedApiCompileFailProof", "BannedApiViolations.cs"));
         var diagnostics = source.Split('\n').Select((line, index) => (line, index))
             .Where(item => item.line.Contains("// banned-api-proof", StringComparison.Ordinal))
             .Select(item => $"BannedApiViolations.cs({item.index + 1},1): error RS0030: forbidden symbol").ToArray();

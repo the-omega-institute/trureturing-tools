@@ -29,7 +29,7 @@ public sealed class DependencyDirectionTests
     [Fact]
     public void RegisteredProgramCompileInputsExcludeBlueprintDefinitions()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = RepositoryLayout.FindRoot();
         var paths = GitIndexRepositoryFiles.Enumerate(root).Select(static file => file.RelativePath).ToArray();
         var registry = EngineeringProjectRegistry.Read(paths.Select(path => new EngineeringSource(path,
             path == EngineeringProjectSchema.ManifestPath ? File.ReadAllText(Path.Combine(root, path)) : string.Empty)).ToArray());
