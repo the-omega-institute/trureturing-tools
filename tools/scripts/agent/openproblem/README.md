@@ -26,7 +26,7 @@ CLAUDE.md §3.6 的操作面。长任务使用宿主作业句柄，检查结果�
 | `mise -C Meta/staged-preparation exec http:trureturing-scribe-staged-preparation -- /usr/bin/env -C "$PWD" trureturing-scribe prepare-stage-briefs LANE NYXID_SEAT` | 在检出根目录从 `OP_SCRATCH` 的 lane 与目标生成实施、Stage A、Stage B 和 mirror 四份简报。旧 `gen_stage_briefs.py --lane-spec LANE NYXID_SEAT` 会选用宿主固定的完整生成器。 |
 | `gen_stage_briefs.py SCRATCH LANE WORKTREE BRANCH MODULE [NYXID_SEAT]` | 保留从既有实施 brief 切分两阶段与镜像的接口。 |
 | `mise -C Meta/lane-brief exec http:trureturing-scribe-lane-brief -- /usr/bin/env -C "$PWD" trureturing-scribe lane-brief SCRATCH SPEC.json` | 在 trureturing 检出根目录运行，从 lane JSON 和 SCRATCH/briefs/goal-artifact.yaml 生成实施基底。旧检出可用 `briefgen/lane_brief.py SCRATCH SPEC.json` 重放。字段为 `lane,title,worktree,branch,module,gid,target_md,commit_subject,pr_title_hint`；module 为不带扩展名的单个路径。 |
-| `fill_mirror_fixes.py SCRATCH LANE RESULT.json` | 将 blocking/advisory findings 填入 Stage B 的唯一 `<<MIRROR_FIXES>>`。 |
+| `mise -C Meta/mirror-findings exec http:trureturing-scribe-mirror-findings -- /usr/bin/env -C "$PWD" trureturing-scribe fill-mirror-fixes SCRATCH LANE RESULT.json` | 将 blocking/advisory findings 填入 Stage B 的唯一 `<<MIRROR_FIXES>>`。 |
 | `fill_mirror_fixes.py --prepare LANE NYXID_SEAT MIRROR_FLIGHT` | 完整 Stage B 准备，默认重新生成阶段；`REGEN=0` 使用现有 Stage B。`ORCH_NOTE` 指定覆盖说明文件，`JF_FLIGHT` 指定判形结果；结果取 `SSHX_HOME` 中数字最大的 attempt。 |
 | `briefgen/implb_head.py LANE` | 从单模块 lane JSON 生成 Stage B head；拒绝缺失 dossier、issue 或 settlement。 |
 | `briefgen/mirrorfix_cont.py LANE SUFFIX ENV WORKTREE PREV PREV_MIRROR OUT OUT_MIRROR ROUND TARGETS...` | Read a rejected mirror with nonempty `blocking_findings` (`file_line,claim,fix`, optional `owner`), render the Stage A continuation and the next mirror. TARGETS are dotted Lean modules. The mirror requires `approve` or `reject` and forbids `comment`. A `rework-` previous brief keeps the current committed head. |
@@ -120,7 +120,7 @@ Each entry's `--selftest` uses synthetic Git/GitHub/make responses in temporary 
 ## 脚本
 - `op-resume-seat.sh FLIGHT ATTEMPT BRIEF WORKTREE STAGE [STAGGER] [MAX_CODEX]`:fail-closed 负载门(idle ≥ 20% ∧ lean ≤ 4 ∧ codex 进程 ≤ MAX,300 轮 × 60 s,超时不启动)+ sshx runner。
 - `mise -C Meta/stage-brief-split exec http:trureturing-scribe-stage-split -- /usr/bin/env -C "$PWD" trureturing-scribe split-stage-brief SCRATCH LANE WORKTREE BRANCH MODULE [NYXID_SEAT]`：从检出根目录运行，把实施 brief 拆成 Stage A、Stage B 和 mirror。可选席位为 architecture 或 quality。历史检出可用 `gen_stage_briefs.py SCRATCH LANE WORKTREE BRANCH MODULE [NYXID_SEAT]` 重放。
-- `fill_mirror_fixes.py SCRATCH LANE RESULT_JSON`:把镜像核对的 blocking/advisory 填进 Stage B brief。
+- `mise -C Meta/mirror-findings exec http:trureturing-scribe-mirror-findings -- /usr/bin/env -C "$PWD" trureturing-scribe fill-mirror-fixes SCRATCH LANE RESULT.json`:把镜像核对的 blocking/advisory 填进 Stage B brief。
 - 为旧 Stage A brief 补段时，从 trureturing 检出根目录运行上表的 Scribe 命令，设置本次会话的 `OP_SCRATCH`。文件和可选的 `--base SOURCE` 相对该根目录解析。仍使用历史 Tools pin 的检出可用 `add_base_blocks.py [--base SOURCE] FILE…` 重放。
 - `gen_review.py LANE PR BRANCH WORKTREE IMPL_ENVELOPE TARGET_FILE NYXID_SEAT`:生成三席评审 brief(在 SCRATCH 目录运行,写到该目录的 `briefs/`)。模板取本目录 tracked 的 `templates/review-template.md`,GoalArtifact 取 `templates/impl-base-brief.md` 的 yaml 段——两者都不依赖 scratchpad,scratchpad 被清空不影响它。缺输入、席位名不是 architecture/quality、参数个数不对,一律 exit 1。
 - `op-sync-dev.sh WORKTREE BRANCH PR`:merge-only 合 dev、推送、等待三门(重算 merge ref;`gh run rerun` 不重算)。
