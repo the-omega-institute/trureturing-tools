@@ -634,14 +634,17 @@ public sealed class ResourceObservationLibraryTests
         string script,
         params string[] environment)
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var library = Environment.GetEnvironmentVariable("TRURETURING_RESOURCE_OBSERVATION_LIBRARY")
+            ?? Path.Combine(TestRepositoryLayout.FindRoot(), LibraryPath);
+        if (!Path.IsPathFullyQualified(library) || !File.Exists(library))
+            throw new FileNotFoundException("Expected the selected resource observation library.", library);
         var arguments = new List<string>(environment)
         {
             "bash",
             "-c",
             script,
             "resource-observation-test",
-            Path.Combine(root, LibraryPath),
+            library,
         };
         return TestProcessRunner.Run(
             "env",
