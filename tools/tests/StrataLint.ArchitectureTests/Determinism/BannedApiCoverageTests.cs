@@ -7,10 +7,7 @@ public sealed class BannedApiCoverageTests
     [Fact]
     public void CompileFailProofMarksEveryExpectedDiagnosticLine()
     {
-        var path = Path.Combine(
-            RepositoryLayout.FindRoot(),
-            "tools", "tests", "BannedApiCompileFailProof",
-            "BannedApiViolations.cs");
+        var path = RepositoryLayout.FilePath("tools/tests/BannedApiCompileFailProof/BannedApiViolations.cs");
 
         Assert.Equal(27, File.ReadLines(path).Count(static line =>
             line.Contains("// banned-api-proof", StringComparison.Ordinal)));
@@ -19,9 +16,7 @@ public sealed class BannedApiCoverageTests
     [Fact]
     public void DeterminismBanNamesEveryWallClockAndDelaySymbol()
     {
-        var path = Path.Combine(
-            RepositoryLayout.FindRoot(),
-            "tools", "Architecture", "BannedSymbols.Determinism.txt");
+        var path = RepositoryLayout.FilePath("tools/Architecture/BannedSymbols.Determinism.txt");
         var entries = File.ReadAllLines(path).ToHashSet(StringComparer.Ordinal);
 
         Assert.All(new[]
@@ -43,8 +38,7 @@ public sealed class BannedApiCoverageTests
     [Fact]
     public void CompileProofComparesEveryMarkedLineWithAnRs0030Diagnostic()
     {
-        var source = TestRepositoryLayout.ReadAllText(RepositoryRelativePath.Create(
-            "tools/tests/BannedApiCompileFailProof/BannedApiViolations.cs"));
+        var source = File.ReadAllText(RepositoryLayout.FilePath("tools/tests/BannedApiCompileFailProof/BannedApiViolations.cs"));
         var diagnostics = source.Split('\n').Select((line, index) => (line, index))
             .Where(item => item.line.Contains("// banned-api-proof", StringComparison.Ordinal))
             .Select(item => $"BannedApiViolations.cs({item.index + 1},1): error RS0030: forbidden symbol").ToArray();

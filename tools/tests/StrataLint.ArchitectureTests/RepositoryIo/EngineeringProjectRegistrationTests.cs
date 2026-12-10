@@ -8,7 +8,7 @@ public sealed class EngineeringProjectRegistrationTests
     [Fact]
     public void RepositoryRegistrationKeepsScriptCiExclusionAndBothProofProjects()
     {
-        var topology = RepositoryRules.ReadTrackedProjects(RepositoryLayout.FindRoot());
+        var topology = RepositoryRules.ReadTrackedProjects(RepositoryLayout.FindRoot(), RepositoryLayout.RegisteredSources);
         const string scripts = "tools/tests/StrataLint.ScriptTests/StrataLint.ScriptTests.csproj";
         Assert.Equal("cross-cutting-test", Assert.Single(topology.Projects, project => project.Path == scripts).Registration.Role);
         Assert.Equal(new[]

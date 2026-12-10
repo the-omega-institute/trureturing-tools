@@ -29,7 +29,7 @@ public sealed class DependencyDirectionTests
     [Fact]
     public void RegisteredProgramCompileInputsExcludeBlueprintDefinitions()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = RepositoryLayout.FindRoot();
         var paths = GitIndexRepositoryFiles.Enumerate(root).Select(static file => file.RelativePath).ToArray();
         var registry = EngineeringProjectRegistry.Read(paths.Select(path => new EngineeringSource(path,
             path == EngineeringProjectSchema.ManifestPath ? File.ReadAllText(Path.Combine(root, path)) : string.Empty)).ToArray());
@@ -37,7 +37,7 @@ public sealed class DependencyDirectionTests
             input => input.StartsWith("Blueprint/", StringComparison.Ordinal)));
         foreach (var project in registry.Projects)
         {
-            var xml = XDocument.Load(Path.Combine(root, project.Path));
+            var xml = XDocument.Load(RepositoryLayout.FilePath(project.Path));
             Assert.DoesNotContain(xml.Descendants("Compile"), compile =>
                 ((string?)compile.Attribute("Include"))?.Contains("Blueprint", StringComparison.Ordinal) is true);
         }
@@ -67,7 +67,7 @@ public sealed class DependencyDirectionTests
         Assert.Equal(["StrataLint.Engineering", "StrataLint.Runtime"],
             AssemblyReferencePolicy.NonPlatformReferences(typeof(StrataLint.TestEvidence.Program).Assembly));
         Assert.Equal(["../StrataLint.Engineering/StrataLint.Engineering.csproj", "../StrataLint.Runtime/StrataLint.Runtime.csproj"], ProjectReferences(XDocument.Load(
-            Path.Combine(RepositoryLayout.FindRoot(), "tools/StrataLint.TestEvidence/StrataLint.TestEvidence.csproj"))));
+            RepositoryLayout.FilePath("tools/StrataLint.TestEvidence/StrataLint.TestEvidence.csproj"))));
     }
 
     [Fact]
@@ -110,12 +110,7 @@ public sealed class DependencyDirectionTests
                 "../../TestSupport/StrataLint.RuleTestSupport/StrataLint.RuleTestSupport.csproj",
                 "../../TestSupport/StrataLint.TestSupport/StrataLint.TestSupport.csproj",
             ],
-            ProjectReferences(XDocument.Load(Path.Combine(
-                RepositoryLayout.FindRoot(),
-                "tools",
-                "tests",
-                "StrataLint.Tests",
-                "StrataLint.Tests.csproj"))));
+            ProjectReferences(XDocument.Load(RepositoryLayout.FilePath("tools/tests/StrataLint.Tests/StrataLint.Tests.csproj"))));
     }
 
     [Fact]
@@ -130,12 +125,7 @@ public sealed class DependencyDirectionTests
                 "../../TestSupport/StrataLint.RegistrationTestSupport/StrataLint.RegistrationTestSupport.csproj",
                 "../../TestSupport/StrataLint.TestSupport/StrataLint.TestSupport.csproj",
             ],
-            ProjectReferences(XDocument.Load(Path.Combine(
-                RepositoryLayout.FindRoot(),
-                "tools",
-                "tests",
-                "StrataLint.Scribe.Tests",
-                "StrataLint.Scribe.Tests.csproj"))));
+            ProjectReferences(XDocument.Load(RepositoryLayout.FilePath("tools/tests/StrataLint.Scribe.Tests/StrataLint.Scribe.Tests.csproj"))));
     }
 
     [Fact]
@@ -155,12 +145,7 @@ public sealed class DependencyDirectionTests
                 "../../TestSupport/StrataLint.RegistrationTestSupport/StrataLint.RegistrationTestSupport.csproj",
                 "../../TestSupport/StrataLint.TestSupport/StrataLint.TestSupport.csproj",
             ],
-            ProjectReferences(XDocument.Load(Path.Combine(
-                RepositoryLayout.FindRoot(),
-                "tools",
-                "tests",
-                "StrataLint.ArchitectureTests",
-                "StrataLint.ArchitectureTests.csproj"))));
+            ProjectReferences(XDocument.Load(RepositoryLayout.FilePath("tools/tests/StrataLint.ArchitectureTests/StrataLint.ArchitectureTests.csproj"))));
     }
 
     private static string[] ProjectReferences(XDocument project) => project

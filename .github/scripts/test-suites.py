@@ -148,7 +148,9 @@ def contract(shard):
               "tools/lean-inspector-reg", "build", *(f"+{module}:report" for module in roots))
         test_project(TEMPLATE_PROJECT)
     elif shard == "architecture":
-        test_project(ARCHITECTURE_PROJECT)
+        os.environ["TRURETURING_ARCHITECTURE_TEST_CHECKOUT"] = str(Path.cwd())
+        with TemporaryDirectory() as assemblies:
+            test_project(ARCHITECTURE_PROJECT, f"-p:OutDir={assemblies}/")
     elif shard == "frozen":
         install_lean()
         check("lake", "exe", "cache", "get", "Mathlib.Data.Nat.Prime.Basic")

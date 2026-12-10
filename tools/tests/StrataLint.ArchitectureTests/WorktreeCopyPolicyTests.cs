@@ -8,7 +8,7 @@ public sealed class WorktreeCopyPolicyTests
     [Fact]
     public void ExecutableSourcesUseTheCanonicalCopyImplementation()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = RepositoryLayout.FindRoot();
         var scan = Scan(root);
         Assert.True(scan.ExitCode == 1, System.Text.Encoding.UTF8.GetString(scan.StandardOutput));
     }
