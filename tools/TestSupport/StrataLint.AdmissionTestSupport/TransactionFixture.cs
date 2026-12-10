@@ -35,6 +35,7 @@ internal sealed partial class TransactionFixture : IDisposable
     internal const string BackfillPath = "Meta/BACKFILL.yaml";
     private const string ScriptPath = "tools/scripts/workflow/playbook-workflows.sh";
     private readonly TemporaryDirectory temporary = new();
+    private readonly string? depositCommand = Environment.GetEnvironmentVariable("TRURETURING_PLAYBOOK_TEST_DEPOSIT");
     private readonly string binPath;
     private readonly string callsPath;
     private readonly string freezeProbePath;
@@ -46,16 +47,16 @@ internal sealed partial class TransactionFixture : IDisposable
         callsPath = Path.Combine(Root, "calls");
         freezeProbePath = Path.Combine(Root, "freeze-probes");
         Directory.CreateDirectory(binPath);
-        CopyScript();
-        var consumer = TestRepositoryLayout.FindRoot();
-        File.Copy(Path.Combine(consumer, "Makefile"), Path.Combine(Root, "Makefile"));
-        var profile = Path.Combine("Meta", "lean-deposit", "mise.toml");
-        if (File.Exists(Path.Combine(consumer, profile)))
-        {
-            var destination = Path.Combine(Root, profile);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(Path.Combine(consumer, profile), destination);
-        }
+        var consumer = Environment.GetEnvironmentVariable("TRURETURING_PLAYBOOK_TEST_CHECKOUT")
+            ?? TestRepositoryLayout.FindRoot();
+        if (depositCommand is null)
+            CopyConsumerFile(consumer, ScriptPath);
+        CopyConsumerFile(consumer, "Makefile");
+        var depositProfile = "Meta/lean-deposit/mise.toml";
+        if (File.Exists(Path.Combine(consumer, depositProfile)))
+            CopyConsumerFile(consumer, depositProfile);
+        if (depositCommand is not null)
+            CopyConsumerFile(consumer, ".config/mise/conf.d/reg-interface.toml");
         WriteFile(
             ".gitignore",
             ".lake/\n.report-source\nbin/\ncalls\nfreeze-probes\nfail-ledger-once\n.ledger-frozen-status\n");
@@ -216,12 +217,11 @@ internal sealed partial class TransactionFixture
         ? File.ReadAllLines(freezeProbePath).Length
         : 0;
 
-    private void CopyScript()
+    private void CopyConsumerFile(string consumer, string path)
     {
-        var root = TestRepositoryLayout.FindRoot();
-        var target = Path.Combine(Root, ScriptPath);
+        var target = Path.Combine(Root, path);
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        File.Copy(Path.Combine(root, ScriptPath), target);
+        File.Copy(Path.Combine(consumer, path), target);
     }
 
     private void WriteGitGuardStub() => WriteExecutable("git", """
@@ -446,7 +446,9 @@ internal sealed partial class TransactionFixture
                 .. (throughMake
                     ? new[] { $"MISE_TRUSTED_CONFIG_PATHS={Root}", "/usr/bin/make", "-o", "install-tools", command, $"BASE={baseRevision ?? "HEAD"}", $"GID={gid}" }
                         .Concat(atomId is null ? [] : new[] { $"ATOM_ID={atomId}" })
-                    : new[] { "/bin/bash", Path.Combine(Root, ScriptPath), command }
+                    : (depositCommand is null
+                        ? new[] { "/bin/bash", Path.Combine(Root, ScriptPath), command }
+                        : new[] { depositCommand, command })
                         .Concat(command == "cover"
                             ? []
                             : new[]
