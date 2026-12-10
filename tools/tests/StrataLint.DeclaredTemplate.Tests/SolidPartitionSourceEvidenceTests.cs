@@ -16,7 +16,7 @@ public sealed class SolidPartitionSourceEvidenceTests
         NamedCombinatoricsNativeFixture.Check("SolidPartitionFirstColumn",
             "56fe53e1809ecdc679c78f85d2dcea658dd6a5aa67afa9b5161deeb4b8237683", [0], true);
         var directory = Environment.GetEnvironmentVariable("NAMED_COMBINATORICS_NATIVE")!;
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         const string owner = "D5.S3.Combinatorics.SolidPartitionFirstColumn";
         RawRepositoryEntry Source(string path) => new(path,
             ImmutableArray.CreateRange(File.ReadAllBytes(Path.Combine(root, path))));

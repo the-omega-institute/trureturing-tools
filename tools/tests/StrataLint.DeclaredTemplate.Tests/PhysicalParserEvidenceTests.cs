@@ -27,7 +27,7 @@ public sealed class PhysicalParserEvidenceTests
     {
         var directory = Environment.GetEnvironmentVariable("PHYSICAL_PARSER_ARTIFACTS");
         Skip.If(string.IsNullOrEmpty(directory), "Focused physical parser artifacts were not supplied.");
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         var files = new Dictionary<string, LeanFileReport>();
         var sources = new Dictionary<string, string>();
         void Source(string path) => sources.TryAdd(path, File.ReadAllText(Path.Combine(root, path)));

@@ -15,7 +15,7 @@ public sealed class SuperCatalanSourceReferenceTests
         var directory = Environment.GetEnvironmentVariable("NAMED_SOURCE_REFERENCE_NATIVE");
         Skip.If(string.IsNullOrEmpty(directory), "Supply the original current source and registration report bundles.");
         const string owner = "D5.S3.Combinatorics.Graph.SuperCatalanActionGraphRecurrence";
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         var sources = new Dictionary<string, RawRepositoryEntry>();
         var files = new Dictionary<string, LeanFileReport>();
         using var scratch = new TemporaryDirectory();

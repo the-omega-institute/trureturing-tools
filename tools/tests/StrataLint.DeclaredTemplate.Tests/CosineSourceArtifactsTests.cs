@@ -13,7 +13,7 @@ public sealed class CosineSourceArtifactsTests
     {
         var directory = Environment.GetEnvironmentVariable("COSINE_SOURCE_ARTIFACTS");
         Skip.If(string.IsNullOrEmpty(directory), "Focused native cosine reports were not supplied.");
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         var files = new Dictionary<string, LeanFileReport>();
         var sources = new Dictionary<string, RawRepositoryEntry>();
         RawRepositoryEntry Source(string path) => new(path,

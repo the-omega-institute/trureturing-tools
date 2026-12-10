@@ -15,7 +15,7 @@ public sealed class GaussianSourceEvidenceTests
     {
         var directory = Environment.GetEnvironmentVariable("GAUSSIAN_SOURCE_ARTIFACTS");
         Skip.If(string.IsNullOrEmpty(directory), "Focused Gaussian native module artifacts were not supplied.");
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         const string sourcePath = "D5/S3/Fourier/Asymptotics/CountableGaussianQuadraticLimit.lean";
         var registration = RepoPath.CreateKnown("Reg/" + sourcePath);
         Assert.Equal("82443192d04cd30c222f5f914436c735e92f59c190461f508ceeec999d545e70",

@@ -12,8 +12,7 @@ public sealed class SourceFamilyEvidenceTests
 {
     private static JsonArray CompiledWire(string fixture = "CompiledSourceWire.lean")
     {
-        var literal = File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(),
-            "tools/lean-inspector/LeanInformationAuditRegTests/" + fixture));
+        var literal = DeclaredTemplateInputs.ReadWire(fixture);
         var first = literal.IndexOf("r##\"", StringComparison.Ordinal) + 4;
         var last = literal.LastIndexOf("\"##", StringComparison.Ordinal);
         Assert.True(first >= 4 && last > first);
@@ -22,8 +21,7 @@ public sealed class SourceFamilyEvidenceTests
 
     private static JsonObject OriginalCyclicInventory()
     {
-        var literal = File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(),
-            "tools/lean-inspector/LeanInformationAuditRegTests/CyclicSourceInventory.lean"));
+        var literal = DeclaredTemplateInputs.ReadWire("CyclicSourceInventory.lean");
         var first = literal.IndexOf("r##\"", StringComparison.Ordinal) + 4;
         var last = literal.LastIndexOf("\"##", StringComparison.Ordinal);
         Assert.True(first >= 4 && last > first);
@@ -43,7 +41,7 @@ public sealed class SourceFamilyEvidenceTests
         foreach (var source in inventory["sources"]!.AsArray())
         {
             var path = source!["path"]!.GetValue<string>();
-            var bytes = File.ReadAllBytes(Path.Combine(TestRepositoryLayout.FindRoot(), path));
+            var bytes = File.ReadAllBytes(Path.Combine(DeclaredTemplateInputs.Repository, path));
             Assert.Equal(source["sha256"]!.GetValue<string>(),
                 Convert.ToHexStringLower(SHA256.HashData(bytes)));
             Assert.Equal(source["bytes"]!.GetValue<int>(), bytes.Length);
@@ -93,7 +91,7 @@ public sealed class SourceFamilyEvidenceTests
     private static (RepositorySnapshot Snapshot, LeanAxiomReport Report, RepoPath[] Selected)
         Inputs(JsonArray wires)
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         var files = new Dictionary<string, LeanFileReport>();
         var selected = new List<RepoPath>();
         foreach (var wire in wires)
@@ -173,7 +171,7 @@ public sealed class SourceFamilyEvidenceTests
     {
         var directory = Environment.GetEnvironmentVariable("SOURCE_FAMILY_ARTIFACTS");
         Skip.If(string.IsNullOrEmpty(directory), "Focused native module artifacts were not supplied.");
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         var files = new Dictionary<string, LeanFileReport>();
         var sources = new Dictionary<string, RawRepositoryEntry>();
         RawRepositoryEntry Source(string path) =>
@@ -265,7 +263,7 @@ public sealed class SourceFamilyEvidenceTests
         Assert.Equal(3, source["telescope_size"]!.GetValue<int>());
         Assert.Equal(1, source["level_count"]!.GetValue<int>());
         Assert.Equal(new[] { 0, 2 }, source["coordinates"]!.AsArray().Select(n => n!.GetValue<int>()));
-        var bytes = File.ReadAllBytes(Path.Combine(TestRepositoryLayout.FindRoot(),
+        var bytes = File.ReadAllBytes(Path.Combine(DeclaredTemplateInputs.Repository,
             "D5/S3/Fourier/Asymptotics/TorusOrbitEquidistribution.lean"));
         Assert.Equal("c3f04b199c1259b849fe76e72cc7bb3c29c0dafbbc452f1f66a1023a924d3bbe",
             Convert.ToHexStringLower(SHA256.HashData(bytes)));
@@ -299,7 +297,7 @@ public sealed class SourceFamilyEvidenceTests
     {
         var directory = Environment.GetEnvironmentVariable("TORUS_SOURCE_ARTIFACTS");
         Skip.If(string.IsNullOrEmpty(directory), "Focused Torus native module artifacts were not supplied.");
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         var files = new Dictionary<string, LeanFileReport>();
         var sources = new Dictionary<string, RawRepositoryEntry>();
         RawRepositoryEntry Source(string path) => new(path,
@@ -497,7 +495,7 @@ public sealed class SourceFamilyEvidenceTests
     {
         var directory = Environment.GetEnvironmentVariable("NAMED_CLAIM_SOURCE_ARTIFACTS");
         Skip.If(string.IsNullOrEmpty(directory), "Focused named-claim module artifacts were not supplied.");
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         var files = new Dictionary<string, LeanFileReport>();
         var sources = new Dictionary<string, RawRepositoryEntry>();
         RawRepositoryEntry Source(string path) => new(path,

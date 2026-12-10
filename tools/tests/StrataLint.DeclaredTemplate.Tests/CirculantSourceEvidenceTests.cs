@@ -18,7 +18,7 @@ public sealed class CirculantSourceEvidenceTests
         const string owner = "D5.S3.Quantum.Dynamics.OrientedCirculantZeroTransfer";
         var sourcePath = owner.Replace('.', '/') + ".lean";
         var registration = RepoPath.CreateKnown("Reg/" + sourcePath);
-        var root = TestRepositoryLayout.FindRoot();
+        var root = DeclaredTemplateInputs.Repository;
         var files = new Dictionary<string, LeanFileReport>();
         var sources = new Dictionary<string, RawRepositoryEntry>();
         RawRepositoryEntry Source(string path) => new(path,
