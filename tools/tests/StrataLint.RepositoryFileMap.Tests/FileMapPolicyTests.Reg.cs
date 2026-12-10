@@ -11,7 +11,7 @@ public sealed partial class FileMapPolicyTests
     [Fact]
     public void EmptyRegPackagePassesRepositoryFileMapConformance()
     {
-        Assert.Empty(FileMapPolicy.InspectRepository(TestRepositoryLayout.FindFileMapRoot()));
+        Assert.Empty(CanonicalFileMapFixture.Inspect());
     }
 
     [Theory]
