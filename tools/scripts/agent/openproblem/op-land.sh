@@ -72,9 +72,14 @@ echo "EMIT2_EXIT=$E2"
 tail -2 /tmp/op-land-emit2-$$.log | cut -c1-200
 [ "$E2" -eq 0 ] || { echo "LAND_ABORT_EMIT2"; exit 5; }
 
-dotnet test tools/tests/StrataLint.Scribe.Tests/StrataLint.Scribe.Tests.csproj \
-  --configuration Release --filter FullyQualifiedName~FormulaCorpusInventoryTests \
-  > /tmp/op-land-scribe-$$.log 2>&1
+if [ -f Meta/research-renderer-corpus/mise.toml ]; then
+  corpus_version=$(mise --quiet config get --file Meta/research-renderer-corpus/mise.toml 'tools."http:trureturing-scribe".version') &&
+    MISE_ACTIVATE_AGGRESSIVE=1 mise --quiet -C Meta/research-renderer-corpus exec "http:trureturing-scribe@$corpus_version" -- \
+      trureturing-scribe renderer-corpus
+else
+  dotnet test tools/tests/StrataLint.Scribe.Tests/StrataLint.Scribe.Tests.csproj \
+    --configuration Release --filter FullyQualifiedName~FormulaCorpusInventoryTests
+fi > /tmp/op-land-scribe-$$.log 2>&1
 echo "SCRIBE_TEST_EXIT=$?"
 grep -E "Passed!|Failed!" /tmp/op-land-scribe-$$.log | tail -1
 
