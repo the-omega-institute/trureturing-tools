@@ -14,7 +14,8 @@ public sealed class NativeCacheReuseTests
         if (OperatingSystem.IsWindows()) return;
         using var temporary = new TemporaryDirectory();
         var root = temporary.Path;
-        var toolchain = File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(), "lean-toolchain")).Trim();
+        var checkout = Environment.GetEnvironmentVariable("TRURETURING_NATIVE_CACHE_TEST_CHECKOUT") ?? TestRepositoryLayout.FindRoot();
+        var toolchain = File.ReadAllText(Path.Combine(checkout, "lean-toolchain")).Trim();
         File.WriteAllText(Path.Combine(root, "lean-toolchain"), toolchain + "\n");
         File.WriteAllText(Path.Combine(root, "lakefile.toml"), """
             name = "cacheFixture"
