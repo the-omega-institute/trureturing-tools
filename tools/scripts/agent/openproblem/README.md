@@ -39,7 +39,7 @@ CLAUDE.md §3.6 的操作面。长任务使用宿主作业句柄，检查结果�
 | `briefgen/standing_append.py PR SPEC.json` | 复用 `standing-check.py` 的 standing parser，追加 `rows`、`tally`、`next`；拒绝过程叙述、叙事裁决和 stale pending 状态。 |
 | `briefgen/postb3.sh LANE PR` | 在 PR head 上等待 required check，读取实施 flight，再生成三 codex round-1 brief；输出 `READY`，不派席。 |
 | `briefgen/ci_body_final.py PR HEAD` | 核对 completed CI 的 required/current job，读取 current 原始日志，替换正文 CI 行；读取失败或 CI 未绿不编辑正文。 |
-| `briefgen/exclusions_compact.py [--preregistrations] [YYMM-YYMM]` | 压缩 `briefs/search-exclusions.md` 中的 arXiv、OEIS 和具名排除项；可并入 open 预登记 issue，按窗口补入 dev 的已有文献标识。 |
+| `mise -C Meta/search-exclusions exec http:trureturing-scribe-search-exclusions -- /usr/bin/env -C "$PWD" trureturing-scribe compact-search-exclusions [--preregistrations] [YYMM-YYMM]` | 压缩 `briefs/search-exclusions.md` 中的 arXiv、OEIS 和具名排除项；可并入 open 预登记 issue，按窗口补入 dev 的已有文献标识。 |
 | `render-search-brief.sh --codex LETTER ROUND [deep|quick] [WINDOW]` | 通过原 renderer 生成 codex 只读搜题 brief；实现为 `briefgen/codex_search.py`，与原深浅轨共用模板、dev SHA 和 open 预登记查询。 |
 | `mise -C Meta/stage-a-brief exec http:trureturing-scribe-stage-a -- /usr/bin/env -C "$PWD" trureturing-scribe add-base-blocks [--base SOURCE] FILE…` | 从发行包补入 public-surface/import/provenance 三块；显式 SOURCE 支持已有基底。 |
 
