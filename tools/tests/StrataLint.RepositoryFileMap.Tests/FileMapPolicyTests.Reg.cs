@@ -51,12 +51,30 @@ public sealed partial class FileMapPolicyTests
 
     [Theory]
     [InlineData("lean-build", "tools/scripts/worktree/lean-cache-run.sh")]
-    [InlineData("lean-inspector", "tools/scripts/report/lean-report-scoped.sh")]
+    [InlineData("lean-inspector", ScopedReportScript)]
     public void RegLeanVerifiersRequireTheirRegisteredImplementation(string verifier, string implementation)
     {
-        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindFileMapRoot());
-        Assert.Contains(verifier, FileMapPolicy.AvailableDataVerifiers(manifest,
-            new HashSet<string>(StringComparer.Ordinal) { implementation }));
+        var root = TestRepositoryLayout.FindFileMapRoot();
+        var manifest = FileMapLoader.LoadRepository(root);
+        if (implementation == ScopedReportScript && UsesReleasedScopedReport(root, manifest))
+        {
+            foreach (var pattern in new[] { "Reg/Catalogs/**/*.lean", "Reg/D5/**/*.lean", "Reg/Support/**/*.lean" })
+            {
+                var entry = Assert.Single(manifest.Entries, item => item.Pattern == pattern);
+                Assert.Equal(FileMapKind.Data, entry.Kind);
+                Assert.Equal(FileMapAdmissionPlane.Content, entry.AdmissionPlane);
+                Assert.Equal("committed-source", entry.RuntimeDisposition);
+                Assert.Contains("Lean", entry.ConsumedBy);
+                Assert.Contains(verifier, entry.VerifiedBy);
+                Assert.DoesNotContain(fixture.Findings, finding => finding.Path == pattern
+                    && finding.Code is "FILEMAP-DATA-VERIFIER" or "FILEMAP-DATA-VERIFIER-DANGLING");
+            }
+        }
+        else
+        {
+            Assert.Contains(verifier, FileMapPolicy.AvailableDataVerifiers(manifest,
+                new HashSet<string>(StringComparer.Ordinal) { implementation }));
+        }
         Assert.DoesNotContain(verifier, FileMapPolicy.AvailableDataVerifiers(manifest,
             new HashSet<string>(StringComparer.Ordinal)));
         var dataOnly = FileMapLoader.Parse(System.Text.Encoding.UTF8.GetBytes($$"""
