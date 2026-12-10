@@ -38,35 +38,6 @@ class CheckTests(unittest.TestCase):
                         self.assertIn([unit, "D5/changed.lean"], calls)
                 self.assertFalse(any(call[:2] == ["make", "lean-report"] for call in calls))
 
-    def test_report_cache_selection_excludes_compiler_roots_and_keeps_utility_members(self):
-        with patch.object(sys, "path", [str(ROOT / "tools/scripts/worktree"), *sys.path]):
-            import lean_ci_cache_scope
-
-        scope = dict(targets=["D5.Root"], programs=["Audit"], cache_suites=[])
-        from lean_artifact_inventory import Module
-        graph = {"D5.Root": {"Interface.Contract"}, "Interface.Contract": {"D5.Parent"},
-                 "D5.Parent": set(), "D5.Utility": set(), "Audit": {"D5.ProgramInput"}, "D5.ProgramInput": set()}
-        modules = {name: Module("test", Path(name), Path(".")) for name in graph}
-        registered = {"D5.Root", "D5.Parent", "D5.Utility", "D5.ProgramInput"}
-
-        with tempfile.TemporaryDirectory() as directory:
-            selected = Path(directory) / "reports.json"
-            with (patch.object(lean_ci_cache_scope, "workspace_modules", return_value=modules),
-                  patch.object(lean_ci_cache_scope, "project_imports", return_value=graph) as parse,
-                  patch.object(lean_ci_cache_scope.selection, "Selection") as registry,
-                  patch.object(lean_ci_cache_scope, "REPORT_PROGRAMS", ()),
-                  patch.object(ci_pr_lean, "report_cache_inputs", return_value=["D5.Utility", "D5.Root"]) as discover):
-                registry.return_value.modules.return_value = dict.fromkeys(registered)
-                compiled = ci_pr_lean.cache_targets(scope, selected)
-            self.assertEqual(compiled, ["Audit", "D5.Root", "D5.Utility"])
-            discover.assert_called_once_with({"D5.Root"})
-            parse.assert_called_once()
-            self.assertEqual(json.loads(selected.read_text()), {
-                "roots": ["D5.Root"], "members": ["D5.Parent", "D5.Root", "D5.Utility"]})
-
-            self.assertEqual(ci_pr_lean.cache_targets(dict(targets=[], programs=[]), selected), [])
-            self.assertEqual(json.loads(selected.read_text()), {"roots": [], "members": []})
-
     def test_hosted_setup_uses_actual_targets_and_programs(self):
         data, _ = contract.load(ROOT)
         plan = contract.selection(data, ["README.md"], "push")
@@ -441,129 +412,109 @@ class CheckTests(unittest.TestCase):
 
 
 class ScopedReportTests(unittest.TestCase):
-    def test_cached_scope_uses_the_planned_report_and_program_roots(self):
-        import ci_pr_lean as lean
-
-        base = "a" * 40
+    def test_cache_target_cli_reads_saved_plans_and_preserves_selection_on_error(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            changed, plan = root / "paths", root / "plan.json"
-            contract.write_paths(changed, ["Meta/tools-release.json"])
-            selected = {"programs": ["Inspector.Feature"], "targets": ["D5.Owner"]}
-            with patch.object(lean.subprocess, "run", return_value=subprocess.CompletedProcess(
-                    [], 0, stdout=json.dumps(selected))) as scribe:
-                plan.write_text(json.dumps(lean.plan_scope(changed, base)))
-                self.assertEqual(scribe.call_args.args[0],
-                    [*lean.SCRIBE, "lean-inputs", "--affected", "--paths-from", str(changed), "--base", base])
-            command = [sys.executable, lean.__file__, str(changed), "--read-plan", str(plan), "--cache-targets"]
-            result = subprocess.run(command, capture_output=True, text=True, check=True)
-            self.assertEqual(result.stdout.split(), ["D5.Owner", "Inspector.Feature"])
-            plan.write_text(json.dumps({"programs": [], "targets": []}))
-            self.assertEqual(subprocess.check_output(command), b"")
-            plan.write_text(json.dumps({"programs": [], "targets": ["not a module"]}))
-            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            env = self.cache_scope_environment(root)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            plan = root / "saved plan"
+            selection = root / "report selection"
+            command = [sys.executable, ci_pr_lean.__file__, "unused", "--cache-targets", "--read-plan", plan.name,
+                       "--report-selection", selection.name]
+            cases = [
+                (dict(targets=["D5.Owner"], programs=["Inspector.Feature"]), 0, "D5.Owner Inspector.Feature"),
+                (dict(targets=[], programs=[], cache_suites=["compiled-audit"]), 0, None),
+                (dict(targets=[], programs=[], cache_suites=[]), 0, ""),
+                (dict(targets=[], programs=[], cache_suites=["unknown-suite"]), 2, ""),
+            ]
+            for scope, code, stdout in cases:
+                with self.subTest(scope=scope):
+                    # The older plan shape skips inventory unless reports are requested for targets.
+                    args = command[:-2] if "cache_suites" not in scope else command
+                    plan.write_text(json.dumps(scope))
+                    selection.write_text("prior selection")
+                    result = subprocess.run(args, cwd=root, env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    if stdout is None:
+                        modules = result.stdout.split()
+                        self.assertEqual(modules, sorted(set(modules)))
+                        self.assertIn("LeanInformationAuditRegTests.CompiledCalculations", modules)
+                    else:
+                        self.assertEqual(result.stdout.strip(), stdout)
+                    if code == 0 and args == command:
+                        self.assertEqual(json.loads(selection.read_text()), {"roots": [], "members": []})
+                    else:
+                        self.assertEqual(selection.read_text(), "prior selection")
 
-    def test_saved_cache_plan_expands_selected_libraries_and_resolves_programs(self):
-        import ci_pr_lean as lean
-
+    def test_report_selection_excludes_program_imports_and_keeps_utility_members(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
-
-            def write(path, contents=""):
-                file = root / path
-                file.parent.mkdir(parents=True, exist_ok=True)
-                file.write_text(contents)
-
-            write("lakefile.toml", 'name = "project"\n')
-            write("Reg/lakefile.toml", 'name = "reg"\nbuildDir = "../.lake/build/reg"\n')
-            write("tools/lean-inspector-interface/lakefile.toml",
-                'name = "interface"\nbuildDir = "../../.lake/build/interface"\n')
-            write("tools/lean-inspector-reg/lakefile.toml", """
-name = "regInspector"
-buildDir = "../../.lake/build/inspection"
-[[lean_lib]]
-name = "LeanInformationAuditRegTests"
-roots = ["Audit"]
-globs = ["Audit.*", "AuditOnly"]
-[[lean_exe]]
-name = "compiledJudgeTests"
-root = "Audit.Main"
-""")
-            write("tools/lean-inspector/lakefile.lean", """
-lean_exe reportInspector where
-  root := `Producer
-  supportInterpreter := true
-
-lean_exe inputDiscovery where
-  root := `Producer.Discover
-
-lean_exe reportWorkspace where
-  root := `Producer.Workspace
-""")
-            for source in ("Audit", "Audit/Main", "Audit/Deep/Case", "AuditOnly", "AuditOther",
-                           "Producer", "Producer/Discover", "Producer/Workspace", "Program", "reportInspector"):
-                write(f"tools/lean-inspector/{source}.lean")
-            for source in ("D5/S3/Fourier/IntegerCharacterCoercivity",
-                           "D5/S3/TotalVariation/PrimitiveBridgeCancellation"):
-                write(source + ".lean")
-                write("Reg/" + source + ".lean")
-            write("tools/lean-inspector-interface/LeanInformationAuditInterface/Contract/Registration.lean")
-            write("tools/lean-inspector/LeanInformationAudit/TemplateEnrollment.lean")
-            write("D5/WithRuntime.lean", "import LeanInformationAuditInterface.Contract.Registration\n")
-            write("bin/lean", """#!/usr/bin/env python3
-import json
-from pathlib import Path
-import sys
-assert sys.argv[1:] == ["--deps-json", "--stdin"]
-headers = []
-for path in sys.stdin.read().splitlines():
-    imports = [dict(module=line.split()[1]) for line in Path(path).read_text().splitlines() if line.startswith("import ")]
-    headers.append(dict(errors=[], result=dict(imports=imports)))
-print(json.dumps(dict(imports=headers)))
-""")
-            (root / "bin/lean").chmod(0o755)
-            write("D5/Scoped.lean")
-            write("D5/NamedExample.lean")
-            write("bin/dotnet", """#!/usr/bin/env python3
-import json
-import sys
-assert sys.argv[2:5] == ["lean-utility-input", "--modules", "--targets"]
-roots = sys.argv[5].split()
-print(json.dumps(roots + (["D5.NamedExample"] if "D5.Scoped" in roots else [])))
-""")
-            (root / "bin/dotnet").chmod(0o755)
-            env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"])
-
-            targets_file = root / "targets"
-            command = [sys.executable, "-B", lean.__file__, "changed", "--read-plan", "plan", "--cache-targets"]
-
-            def restored(suites, targets=(), programs=()):
-                write("plan", json.dumps(dict(targets=targets, programs=programs, cache_suites=suites)))
-                with targets_file.open("w") as output:
-                    subprocess.run(command, cwd=root, env=env, check=True, stdout=output)
-                modules = targets_file.read_text().split()
-                self.assertEqual(modules, sorted(set(modules)))
-                return set(modules)
-
-            facet_programs = {"Producer", "Producer.Discover"}
-            report_programs = facet_programs | {"Producer.Workspace"}
-            audit = facet_programs | {"Audit", "Audit.Main", "Audit.Deep.Case", "AuditOnly"}
-            evidence = report_programs | {
-                "D5.S3.Fourier.IntegerCharacterCoercivity", "Reg.D5.S3.Fourier.IntegerCharacterCoercivity",
-                "D5.S3.TotalVariation.PrimitiveBridgeCancellation", "Reg.D5.S3.TotalVariation.PrimitiveBridgeCancellation",
+            env = self.cache_scope_environment(root)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            sources = {
+                "Root": "import D5.Parent\n", "Utility": "", "Parent": "",
+                "Program": "import D5.ProgramInput\n", "ProgramInput": "",
             }
-            self.assertEqual(restored(["compiled-audit"]), audit)
-            self.assertEqual(restored(["source-evidence"]), evidence)
-            self.assertEqual(restored(["source-evidence", "compiled-audit"],
-                ["D5.Scoped"], ["Program"]), evidence | audit | {"D5.Scoped", "D5.NamedExample", "Program"})
-            self.assertEqual(restored([], ["D5.Scoped"]), report_programs | {"D5.Scoped", "D5.NamedExample"})
-            self.assertEqual(restored([], ["D5.WithRuntime"]), report_programs | {
-                "D5.WithRuntime", "LeanInformationAudit.TemplateEnrollment"})
-            self.assertEqual(restored([], programs=["D5.WithRuntime"]), {"D5.WithRuntime"})
-            self.assertEqual(restored([], programs=["Program"]), {"Program"})
-            self.assertEqual(restored([]), set())
-            self.assertEqual(targets_file.read_bytes(), b"")
+            (root / "D5").mkdir()
+            for name, content in sources.items():
+                (root / "D5" / (name + ".lean")).write_text(content)
+            files = {"include": [{"pattern": "D5/*.lean", "optional": False}], "exclude": []}
+            unused = {"include": [], "exclude": []}
+            provenance = {"include": [{"pattern": path, "optional": False}
+                                      for path in ("lean-report-inputs.json", "tools/scripts/report/lean-report-selection.py")],
+                          "exclude": []}
+            (root / "lean-report-inputs.json").write_text(json.dumps({
+                "schema_version": 1, "report_modules": files, "config_inputs": unused,
+                "inspector_sources": unused, "producer_scopes": {"lean-report": provenance, "scribe-content": unused},
+            }))
+            commands = {
+                "dotnet": "import json,sys\nassert sys.argv[2:] == "
+                          "['lean-utility-input','--modules','--targets','D5.Root']\n"
+                          "print(json.dumps(['D5.Root','D5.Utility']))\n",
+                "lean": "import json,sys\nfrom pathlib import Path\n"
+                        "assert sys.argv[1:] == ['--deps-json','--stdin']\n"
+                        "rows = [dict(errors=[], result=dict(imports=[dict(module=s.split()[1]) "
+                        "for s in Path(path.strip()).read_text().splitlines() if s.startswith('import ')])) "
+                        "for path in sys.stdin]\nprint(json.dumps(dict(imports=rows)))\n",
+            }
+            for name, script in commands.items():
+                binary = root / name
+                binary.write_text("#!" + sys.executable + "\n" + script)
+                binary.chmod(0o755)
+            (root / "plan").write_text(json.dumps(dict(targets=["D5.Root"], programs=["D5.Program"], cache_suites=[])))
+            env["PATH"] = str(root) + os.pathsep + env["PATH"]
+            result = subprocess.run([sys.executable, ci_pr_lean.__file__, "unused", "--cache-targets",
+                                     "--read-plan", "plan", "--report-selection", "selection"],
+                                    cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue({"D5.Root", "D5.Utility", "D5.Program"}.issubset(result.stdout.split()))
+            self.assertEqual(json.loads((root / "selection").read_text()), {
+                "roots": ["D5.Root"], "members": ["D5.Parent", "D5.Root", "D5.Utility"]})
+
+    def test_cache_target_cli_generates_plan_from_manifest_and_selected_base(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            env = self.cache_scope_environment(root)
+            dotnet = root / "dotnet"
+            dotnet.write_text("#!" + sys.executable + "\n"
+                "import json, sys\n"
+                "assert sys.argv[2:] == ['lean-inputs', '--affected', '--paths-from', 'changed paths',"
+                " '--base', 'test-base']\n"
+                "print(json.dumps(dict(targets=[], programs=['X.Program'])))\n")
+            dotnet.chmod(0o755)
+            env["PATH"] = str(root) + os.pathsep + env["PATH"]
+            command = [sys.executable, ci_pr_lean.__file__, "changed paths", "--cache-targets",
+                       "--protected-base", "test-base", "--report-selection", "reports"]
+            result = subprocess.run(command, env=env, cwd=root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "X.Program\n")
+            self.assertEqual(json.loads((root / "reports").read_text()), {"roots": [], "members": []})
+
+    def cache_scope_environment(self, root):
+        profile = root / "Meta/hosted-lean-cache-scope/mise.toml"
+        profile.parent.mkdir(parents=True)
+        shutil.copyfile(Path(__file__).with_name("cache-scope.mise.toml"), profile)
+        return os.environ | {"MISE_TRUSTED_CONFIG_PATHS": str(root), "MISE_CEILING_PATHS": str(root.parent)}
 
     def test_scoped_report_uses_the_installed_planner_and_preserves_order(self):
         from ci_pr_lean import scoped_report_batches

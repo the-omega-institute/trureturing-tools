@@ -12,7 +12,7 @@ import sys
 import tempfile
 import zipfile
 
-from lean_artifact_inventory import Artifact, PROJECT_BUILD, cache_runtime_host
+from lean_artifact_inventory import Artifact, PROJECT_BUILD
 from lean_cache import binary_platform
 from lean_cache_generation import restore, stage_frames
 from lean_cache_release import report_selection
@@ -49,16 +49,11 @@ def facet_paths(name):
 
 
 def utility_inputs(root, requested=None, *, scope_inputs=None):
-    if cache_runtime_host(root):
-        dll = os.environ.get('STRATALINT_LEAN_PRODUCER_DLL', '')
-        if not Path(dll).is_absolute() or not Path(dll).is_file():
-            raise FileNotFoundError('missing cache runtime Lean producer DLL: ' + dll)
-    else:
-        project = 'tools/StrataLint.Lean/StrataLint.Lean.csproj'
-        # Run the snapshot's own utility parser to bind claims outside Lean imports.
-        subprocess.run(['dotnet', 'build', project, '-c', 'Release', '--nologo',
-                        '--verbosity', 'quiet'], cwd=root, check=True, stdout=subprocess.DEVNULL)
-        dll = 'tools/StrataLint.Lean/bin/Release/net10.0/StrataLint.Lean.dll'
+    project = 'tools/StrataLint.Lean/StrataLint.Lean.csproj'
+    # Run the snapshot's own utility parser to bind claims outside Lean imports.
+    subprocess.run(['dotnet', 'build', project, '-c', 'Release', '--nologo',
+                    '--verbosity', 'quiet'], cwd=root, check=True, stdout=subprocess.DEVNULL)
+    dll = 'tools/StrataLint.Lean/bin/Release/net10.0/StrataLint.Lean.dll'
     command = ['dotnet', dll, 'lean-utility-input']
     args = [] if requested is None else ['--targets', ' '.join(sorted(requested))]
     if scope_inputs is not None:

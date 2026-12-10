@@ -114,27 +114,6 @@ def inspector_release_sources(root: Path, pin: Path, *, bundled_interface=True):
                 yield member.name
 
 
-def cache_runtime_host(root: Path) -> bool:
-    return os.environ.get("TRURETURING_CACHE_RUNTIME_HOST") == str(root.resolve())
-
-
-def runtime_inspector_sources(root: Path, *, bundled_interface: bool):
-    # The native launcher supplies its embedded manifest after staging these
-    # exact files and holds the shared installation lock through the fetch.
-    root = root.resolve()
-    for name in os.environ["TRURETURING_CACHE_RUNTIME_FILES"].splitlines():
-        source = Path(name)
-        if source.suffix != ".lean" or source.name == "lakefile.lean":
-            continue
-        if not (source.is_relative_to(INSPECTOR) or (bundled_interface and source.is_relative_to(INTERFACE))):
-            continue
-        installed = root / source
-        if (".." in source.parts or installed.resolve() != installed
-                or not installed.is_file()):
-            raise ValueError(f"invalid runtime Inspector source: {source}")
-        yield name
-
-
 def library_roots(library):
     return library["roots"] if "roots" in library else [library["name"]]
 
@@ -174,8 +153,7 @@ def workspace_modules(root: Path) -> dict[str, Module]:
     pin = root / "Meta/tools-release.json"
     roots = ["D5", "Reg", "src", "Trureturing.lean"]
     packaged = pin.is_file()
-    runtime = not packaged and cache_runtime_host(root)
-    if not packaged and not runtime:
+    if not packaged:
         roots.append(INSPECTOR)
         if not binding:
             roots.append(INTERFACE)
@@ -186,8 +164,6 @@ def workspace_modules(root: Path) -> dict[str, Module]:
     names = set(os.fsdecode(sources).split("\0"))
     if packaged:
         names.update(inspector_release_sources(root, pin, bundled_interface=not binding))
-    elif runtime:
-        names.update(runtime_inspector_sources(root, bundled_interface=not binding))
     if binding:
         names.update(binding["sources"])
     result = {}

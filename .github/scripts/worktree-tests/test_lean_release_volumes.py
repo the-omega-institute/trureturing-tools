@@ -4,6 +4,7 @@ import json
 import os
 import random
 import resource
+import runpy
 import shutil
 import signal
 from pathlib import Path
@@ -683,12 +684,15 @@ class VolumeReleases(unittest.TestCase):
         fixture = Path("tools/tests/StrataLint.ScriptTests/Fixtures").resolve()
         sys.path.insert(0, str(fixture))
         self.addCleanup(sys.path.remove, str(fixture))
-        from lean_seed_transport_fake import FAKE_GH
+        profile = Path("Meta/cache-publish-contracts").resolve()
+        program = run(profile, "mise", "-C", str(profile), "exec", "http:trureturing-cache-publish-contracts",
+                      "--", "which", "trureturing-cache-publish-contracts").strip()
+        fake = Path(program).resolve().parents[1] / "lib" / "lean_seed_transport_fake.py"
 
         binary = self.area / "bin"
         binary.mkdir()
         gh = binary / "gh"
-        gh.write_text(FAKE_GH)
+        gh.write_text(runpy.run_path(str(fake))["FAKE_GH"])
         gh.chmod(0o755)
         self.pool.mkdir()
         key = {"report_format": "fixture", "execution_sha256": "e" * 64}
