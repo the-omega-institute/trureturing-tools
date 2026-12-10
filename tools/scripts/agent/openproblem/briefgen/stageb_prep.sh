@@ -36,7 +36,12 @@ cd "$OP_MAIN" || exit 3
 if [ "${REGEN:-1}" = 1 ]; then bash "$OP_BRIEF_DIR/stages.sh" "$L" "$NYX" || exit 3; fi
 R=$(op_latest_result "$MF")
 [ "$R" != NO_RESULT ] || op_fail 11 INPUT_MISSING "mirror result $MF"
-python3 "$OP_OPENPROBLEM_DIR/fill_mirror_fixes.py" "$S" "$L" "$R" || exit 3
+if [ -f "$OP_REPO/Meta/mirror-findings/mise.toml" ]; then
+  mise -C "$OP_REPO/Meta/mirror-findings" exec http:trureturing-scribe-mirror-findings -- \
+    /usr/bin/env -C "$PWD" trureturing-scribe fill-mirror-fixes "$S" "$L" "$R" || exit 3
+else
+  python3 "$OP_OPENPROBLEM_DIR/fill_mirror_fixes.py" "$S" "$L" "$R" || exit 3
+fi
 f="$S/briefs/impl-op-w1-$L.stageB.filled.md"
 grep -q 'One lean-report producer per machine' "$f" || { printf '\n' >> "$f"; cat "$(op_block lean-report-block.md)" >> "$f"; }
 grep -q 'Report kinds at the freeze doors' "$f" || { printf '\n' >> "$f"; cat "$(op_block scoped-doors-block.md)" >> "$f"; }
