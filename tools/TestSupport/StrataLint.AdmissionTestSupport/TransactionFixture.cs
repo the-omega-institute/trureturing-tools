@@ -49,12 +49,13 @@ internal sealed partial class TransactionFixture : IDisposable
         CopyScript();
         var consumer = TestRepositoryLayout.FindRoot();
         File.Copy(Path.Combine(consumer, "Makefile"), Path.Combine(Root, "Makefile"));
-        var profile = Path.Combine("Meta", "lean-deposit", "mise.toml");
-        if (File.Exists(Path.Combine(consumer, profile)))
+        foreach (var profile in new[] { "Meta/lean-deposit/mise.toml", ".config/mise/conf.d/reg-interface.toml" })
         {
+            var source = Path.Combine(consumer, profile);
+            if (!File.Exists(source)) continue;
             var destination = Path.Combine(Root, profile);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(Path.Combine(consumer, profile), destination);
+            File.Copy(source, destination);
         }
         WriteFile(
             ".gitignore",
