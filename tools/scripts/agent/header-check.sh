@@ -282,7 +282,7 @@ __selftest() {
   for i in $(seq 1 5); do : > "$t/Blueprint/X/m$i.scribe.cs"; : > "$t/Blueprint/X/m$i.md"; done
   # 真阳性夹具按引擎上限生成,不写死 48:上限已经从 24 到 48 到 96,写死的数在每次抬阈后都变成假绿。
   local _lim; _lim=$(grep -oE 'DirectoryFileLimit[[:space:]]*=[[:space:]]*[0-9]+' \
-    "$(git -C "$(dirname "$_SELF")" rev-parse --show-toplevel)/tools/StrataLint.Engine/Rules/RepositoryRules.Structure.cs" \
+    "$(cd "$(dirname "$_SELF")/../../.." && pwd)/tools/StrataLint.Engine/Rules/RepositoryRules.Structure.cs" \
     | grep -oE '[0-9]+$')
   for i in $(seq 1 "$_lim"); do : > "$t/Library/Y/n$i.md"; done
   for i in 1 2 3; do : > "$t/D5/S3/Z/a$i.lean"; done

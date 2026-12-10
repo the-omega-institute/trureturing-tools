@@ -8,6 +8,9 @@ namespace StrataLint.HeaderScript.Tests;
 
 public sealed class HeaderCheckScriptTests
 {
+    private static string SourceRoot =>
+        Environment.GetEnvironmentVariable("TRURETURING_HEADER_CHECK_ROOT") ?? TestRepositoryLayout.FindRoot();
+
     [Fact]
     public void HeaderCheckScriptRejectsUtilityWithoutSpaceAfterColon()
     {
@@ -33,7 +36,7 @@ public sealed class HeaderCheckScriptTests
             """ + "\n",
             new UTF8Encoding(false));
         var script = Path.Combine(
-            TestRepositoryLayout.FindRoot(),
+            SourceRoot,
             "tools", "scripts", "agent", "header-check.sh");
 
         var result = EngineeringProcess.Capture(repository.Path, "/bin/bash", [script, modulePath],
@@ -138,7 +141,7 @@ public sealed class HeaderCheckScriptTests
 
         internal HeaderCheckScriptFixture()
         {
-            var sourceRoot = TestRepositoryLayout.FindRoot();
+            var sourceRoot = SourceRoot;
             ScriptPath = Path.Combine(repository.Path, "tools", "scripts", "agent", "header-check.sh");
             OwnerPath = Path.Combine(
                 repository.Path,
