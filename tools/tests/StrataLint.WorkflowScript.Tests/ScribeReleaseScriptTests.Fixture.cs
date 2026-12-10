@@ -28,7 +28,7 @@ public sealed partial class ScribeReleaseScriptTests
             Directory.CreateDirectory(Path.Combine(repository, "tools/StrataLint.Scribe"));
             File.WriteAllText(Path.Combine(repository, "global.json"), "{}");
             File.WriteAllText(Path.Combine(repository, "tools/StrataLint.Scribe/StrataLint.Scribe.csproj"), "<Project />");
-            File.Copy(Path.Combine(TestRepositoryLayout.FindRoot(), "tools/scripts/scribe-release.sh"),
+            File.Copy(Path.Combine(TestRepositoryLayout.FindWorkflowScriptRoot(), "tools/scripts/scribe-release.sh"),
                 Path.Combine(repository, "tools/scripts/scribe-release.sh"));
             File.WriteAllText(events, "");
             File.WriteAllText(Path.Combine(cloud, "state"), "missing");

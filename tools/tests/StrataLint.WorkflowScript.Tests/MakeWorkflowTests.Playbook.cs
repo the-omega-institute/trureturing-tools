@@ -8,7 +8,7 @@ public sealed partial class MakeWorkflowTests
     [Fact]
     public void BundledDepositAddsOnlyTheSelectedModule()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var script = File.ReadAllText(Path.Combine(root, PlaybookWorkflowScriptPath));
 
         Assert.Contains(

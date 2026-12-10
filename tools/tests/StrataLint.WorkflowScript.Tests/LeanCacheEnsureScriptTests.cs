@@ -17,7 +17,7 @@ public sealed class LeanCacheEnsureScriptTests
         if (OperatingSystem.IsWindows()) return;
         using var fixture = new TemporaryDirectory();
         var installed = InstallScript(fixture.Path);
-        File.Copy(Path.Combine(TestRepositoryLayout.FindRoot(), "Makefile"),
+        File.Copy(Path.Combine(TestRepositoryLayout.FindWorkflowScriptRoot(), "Makefile"),
             Path.Combine(installed.Repository, "Makefile"));
         Directory.CreateDirectory(installed.Bin);
         var dotnet = Path.Combine(installed.Bin, "dotnet");
@@ -155,7 +155,7 @@ public sealed class LeanCacheEnsureScriptTests
         Directory.CreateDirectory(Path.GetDirectoryName(script)!);
         Directory.CreateDirectory(caller);
         File.Copy(
-            Path.Combine(TestRepositoryLayout.FindRoot(), LeanCacheEnsureScriptPath),
+            Path.Combine(TestRepositoryLayout.FindWorkflowScriptRoot(), LeanCacheEnsureScriptPath),
             script);
         return new InstalledScript(fixtureRoot, repository, caller, script);
     }

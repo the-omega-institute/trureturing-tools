@@ -20,7 +20,7 @@ public sealed partial class MakeWorkflowTests
         Directory.CreateDirectory(root);
         var script = Path.Combine(root, ScribeScriptPath);
         Directory.CreateDirectory(Path.GetDirectoryName(script)!);
-        File.Copy(Path.Combine(TestRepositoryLayout.FindRoot(), ScribeScriptPath), script);
+        File.Copy(Path.Combine(TestRepositoryLayout.FindWorkflowScriptRoot(), ScribeScriptPath), script);
         WriteExecutable(Path.Combine(root, "tools/scripts/report/report-consumer.sh"),
             "#!/bin/bash\nwhile [[ \"$1\" != -- ]]; do shift; done\nshift\nexec \"$@\"\n");
         var bin = Path.Combine(root, "bin");
@@ -78,7 +78,7 @@ public sealed partial class MakeWorkflowTests
         var root = temporary.Path;
         var script = Path.Combine(root, ScribeContentChecksScriptPath);
         Directory.CreateDirectory(Path.GetDirectoryName(script)!);
-        File.Copy(Path.Combine(TestRepositoryLayout.FindRoot(), ScribeContentChecksScriptPath), script);
+        File.Copy(Path.Combine(TestRepositoryLayout.FindWorkflowScriptRoot(), ScribeContentChecksScriptPath), script);
         if (changedPath.Length > 0)
         {
             var changed = Path.Combine(root, changedPath);
@@ -141,7 +141,7 @@ public sealed partial class MakeWorkflowTests
             "#!/bin/bash\nprintf 'check output\\n'\nprintf 'check error\\n' >&2\nexit \"$CHILD_EXIT\"\n");
         var result = TestProcessRunner.Run("/usr/bin/env",
             [$"PATH={bin}:/usr/bin:/bin", $"CHILD_EXIT={childExit}", "/bin/bash",
-             Path.Combine(TestRepositoryLayout.FindRoot(), ScribeContentChecksScriptPath), report, dll, paths, targets],
+             Path.Combine(TestRepositoryLayout.FindWorkflowScriptRoot(), ScribeContentChecksScriptPath), report, dll, paths, targets],
             root.Path, BoundedProcessRunner.HangDetectionBudget, 64 * 1024);
         Assert.Equal(childExit, result.ExitCode);
         Assert.Equal("check output\n", Encoding.UTF8.GetString(result.StandardOutput));

@@ -8,7 +8,7 @@ public sealed class CacheMaterialScriptTests
     public void ParallelValidationPreservesCompleteMaterialAndRollback()
     {
         if (OperatingSystem.IsWindows()) return;
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var result = TestProcessRunner.Run("python3",
             ["-B", Path.Combine(root, "tools/tests/StrataLint.WorkflowScript.Tests/Fixtures/cache_material_contract.py")],
             root, TestBudgets.ScriptProcessHangGuard, 1024 * 1024);

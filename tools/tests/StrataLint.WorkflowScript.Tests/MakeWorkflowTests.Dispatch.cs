@@ -24,7 +24,7 @@ public sealed partial class MakeWorkflowTests
     [Fact]
     public void ThinDispatchCountsAnIndependentCommandAfterTheCurrentHelpContinuation()
     {
-        var makefile = File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(), "Makefile"));
+        var makefile = File.ReadAllText(Path.Combine(TestRepositoryLayout.FindWorkflowScriptRoot(), "Makefile"));
         Assert.Equal(1, RecipeCount(makefile, "help"));
         Assert.Contains("\\\n\t\t", makefile, StringComparison.Ordinal);
 
@@ -34,7 +34,7 @@ public sealed partial class MakeWorkflowTests
     [Fact(DisplayName = "Makefile remains a thin complete dispatch table")]
     public void MakefileIsAThinCompleteDispatchTable()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var makefile = File.ReadAllText(Path.Combine(root, "Makefile"));
 
         Assert.Contains(".DEFAULT_GOAL := help", makefile, StringComparison.Ordinal);
@@ -166,7 +166,7 @@ public sealed partial class MakeWorkflowTests
     [Fact]
     public void RootMakefileExposesOnlyThinPrOpenAndPrWatchDispatch()
     {
-        var makefile = File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(), "Makefile"));
+        var makefile = File.ReadAllText(Path.Combine(TestRepositoryLayout.FindWorkflowScriptRoot(), "Makefile"));
         var openRecipe = Recipe(makefile, "pr-open");
         var watchRecipe = Recipe(makefile, "pr-watch");
 
@@ -194,7 +194,7 @@ public sealed partial class MakeWorkflowTests
     public void CheckFastFilterIsNonEmptyAndPinsRequiredRepositoryChecks()
     {
         var makefile = File.ReadAllText(
-            Path.Combine(TestRepositoryLayout.FindRoot(), "tools", "Makefile"));
+            Path.Combine(TestRepositoryLayout.FindWorkflowScriptRoot(), "tools", "Makefile"));
         var filterLine = Assert.Single(
             makefile.Split('\n'),
             static line => line.StartsWith(CheckFastFilterVariable, StringComparison.Ordinal));
@@ -214,7 +214,7 @@ public sealed partial class MakeWorkflowTests
     [Fact]
     public void ToolsMakefileIsAThinCompleteDispatchTable()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var makefile = File.ReadAllText(Path.Combine(root, ToolsMakefilePath));
 
         Assert.Contains(".DEFAULT_GOAL := help", makefile, StringComparison.Ordinal);
@@ -314,7 +314,7 @@ public sealed partial class MakeWorkflowTests
     {
         if (OperatingSystem.IsWindows()) return;
 
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         using var fixture = new TemporaryDirectory();
         var binDirectory = Path.Combine(fixture.Path, "bin");
         var fakeDirname = Path.Combine(binDirectory, "dirname");
@@ -371,7 +371,7 @@ public sealed partial class MakeWorkflowTests
     {
         if (OperatingSystem.IsWindows()) return;
 
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         using var fixture = new TemporaryDirectory();
         var binDirectory = Path.Combine(fixture.Path, "bin");
         var fakeDotnet = Path.Combine(binDirectory, "dotnet");
@@ -415,7 +415,7 @@ public sealed partial class MakeWorkflowTests
     [Fact]
     public void HelpRunsAndNamesEveryTarget()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var rootResult = TestProcessRunner.Run(
             "make",
             ["help"],

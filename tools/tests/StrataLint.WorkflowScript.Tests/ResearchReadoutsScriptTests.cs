@@ -7,7 +7,7 @@ public sealed class ResearchReadoutsScriptTests
     [Fact]
     public void CompiledDependencyProtocolRunsThroughCanonicalMakeEntry()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var result = TestProcessRunner.Run("make",
             ["--no-print-directory", "-C", "tools", "compiled-dependencies-test"],
             root, TestBudgets.ScriptProcessHangGuard, 1024 * 1024);
@@ -18,7 +18,7 @@ public sealed class ResearchReadoutsScriptTests
     [Fact]
     public void ResearchReadoutsContractRunsThroughCanonicalMakeEntry()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindWorkflowScriptRoot();
         var result = TestProcessRunner.Run("make",
             ["--no-print-directory", "-C", "tools", "research-readouts-test"],
             root, TestBudgets.ScriptProcessHangGuard, 1024 * 1024);

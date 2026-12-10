@@ -179,7 +179,12 @@ def contract(shard):
         if shard == "0" or {"StrataLint.Cache.Native.Tests", "StrataLint.ScriptTests", "StrataLint.Tests"}.intersection(selected):
             install_lean()
         for name in selected:
-            test_project(name)
+            if name == "StrataLint.WorkflowScript.Tests":
+                os.environ["TRURETURING_WORKFLOW_SCRIPT_TEST_CHECKOUT"] = str(Path.cwd())
+                with TemporaryDirectory() as assemblies:
+                    test_project(name, f"-p:OutDir={assemblies}/")
+            else:
+                test_project(name)
         if "StrataLint.FileMap.Tests" in selected:
             installed_filemap_policy("StrataLint.FileMap.Tests", "FileMapPolicyTests.AcceptedPathIsRejectedByCanonicalFileMapCoverage")
         if "StrataLint.RepositoryConfiguration.Tests" in selected:
