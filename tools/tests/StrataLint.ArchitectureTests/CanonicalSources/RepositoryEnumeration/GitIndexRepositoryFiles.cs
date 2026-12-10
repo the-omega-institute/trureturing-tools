@@ -14,7 +14,7 @@ internal static class GitIndexRepositoryFiles
 
         if (repositoryRoot == Environment.GetEnvironmentVariable("TRURETURING_ARCHITECTURE_TEST_CHECKOUT"))
             files = files.Concat(RepositoryLayout.RegisteredSources.Select(file =>
-                (RelativePath: file.Key, FullPath: file.Value)));
+                (RelativePath: file.Key, FullPath: file.Value))).DistinctBy(file => file.RelativePath, StringComparer.Ordinal);
 
         return files.ToArray();
     }
