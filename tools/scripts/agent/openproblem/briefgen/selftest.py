@@ -57,6 +57,7 @@ def assert_scoped_builds(text, *, binding=False, all_commands=False):
         r'- the exact command `make gate BASE=<40-hex>`;',
         r'`make gate` reports `(?:describe red code=incomplete-library-locator|blueprint-namespace)`',
         r'Do not paste the `make gate` JSON',
+        r'(?m)(?:^|(?<=\. ))`make gate` uses the same scoped selection\.',
         r'one `lake env lean`, `lake build` or `make lean …` invocation, never several in parallel',
     ):
         text = re.sub(reference, '', text)
@@ -95,6 +96,7 @@ def build_scope_regressions():
                  *(BUILD_SCOPE + '\n' + command for command in (
                      '`make lean`', '`make lean-report`', '`make test`',
                      '`make gate BASE=abc`', '`make lean LEAN_TARGETS=""`',
+                     'Run `make gate`. `make gate` uses the same scoped selection.',
                      '`make lean-report-scoped`', '`make lean-report-prepare`',
                      '`make lean-report LEAN_TARGETS="D5.Sample"`'))):
         try:
@@ -111,6 +113,7 @@ def build_scope_regressions():
         '`make gate` reports `describe red code=incomplete-library-locator`.',
         '`make gate` reports `blueprint-namespace` if it is missing or different.',
         'Do not paste the `make gate` JSON or its inventories into the body.',
+        '`make gate` uses the same scoped selection.',
         'one `lake env lean`, `lake build` or `make lean …` invocation, never several in parallel',
     )
     for reference in references:
@@ -366,11 +369,10 @@ def case(tool, variant=None):
             text = (root / 'scratch/briefs' / filename).read_text()
             block = (TOOLS / 'templates/blocks/ci-gate-block.md').read_text()
             assert text.count(block) == 1, 'missing or repeated CI gate guidance'
-            assert '**PR cache recovery ' in block, 'missing diagnosis-first cache policy'
-            recovery = block.split('**PR cache recovery ', 1)[1]
-            assert 'CLAUDE.md §8.3' in recovery, 'cache recovery must reference its policy owner'
-            assert 'gh pr edit' not in recovery, 'generic failures must not prescribe labelling'
-            assert '30-minute' not in recovery, 'cache recovery must not duplicate CI budgets'
+            assert 'PR and push CI restore caches read-only under CLAUDE.md §8.3.' in block
+            assert 'A separate job on protected pushes builds the complete report and publishes the validated project cache.' in block
+            assert 'gh pr edit' not in block, 'generic failures must not prescribe labelling'
+            assert '30-minute' not in block, 'cache guidance must not duplicate CI budgets'
             assert 'That is a missing PR seed' not in text, 'generic failure classified as missing seed'
         if variant == 'defaults':
             print('BRIEF_DEFAULTS tool='+tool.name+' exit='+str(result.returncode))

@@ -1,0 +1,88 @@
+name: Host artifact cleanup
+on:
+  pull_request:
+    paths:
+      - tool-host-cleanup/**
+      - .github/workflows/tool-host-cleanup.yml
+  push:
+    branches: [dev]
+    paths:
+      - tool-host-cleanup/**
+      - .github/workflows/tool-host-cleanup.yml
+permissions:
+  contents: read
+jobs:
+  command:
+    name: Host artifact cleanup on ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            verus: x86-linux
+            verus_sha256: c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+          - platform: macos-aarch64
+            runner: macos-15
+            verus: arm64-macos
+            verus_sha256: 8efd216b6d104bfa4fe946373fe7d260ad0db613c2c71d074744f1c91eda1e4d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build and test the native artifact owner
+        working-directory: tool-host-cleanup
+        run: |
+          cargo fmt --check
+          cargo test --locked
+          cargo build --release --locked
+      - name: Build the source-pinned registered-worktree component
+        run: |
+          commit=6a1f733e001393f9f708cc2f6feb99a9ba5f9143
+          git init -q "$RUNNER_TEMP/worktree-source"
+          git -C "$RUNNER_TEMP/worktree-source" fetch --depth=1 --no-tags https://github.com/chrono-harness/chrono-harness-worktree.git "$commit"
+          git -C "$RUNNER_TEMP/worktree-source" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/worktree-source" rev-parse HEAD)" = "$commit"
+          cd "$RUNNER_TEMP/worktree-source"
+          cargo build --locked --release --manifest-path crates/worktree/Cargo.toml --bin chrono-worktree
+      - name: Exercise disposable native checkouts and explicit artifact roots
+        run: |
+          args=(python3 tool-host-cleanup/tests/hosted.py tool-host-cleanup/target/release/trureturing-host-cleanup "$RUNNER_TEMP/worktree-source/crates/worktree/target/release/chrono-worktree" tool-host-cleanup/tests/worktree.json "$RUNNER_TEMP/cleanup-evidence")
+          if test "$RUNNER_OS" = Linux; then
+            sudo --preserve-env=RUNNER_TEMP,GITHUB_ACTIONS,RUNNER_ENVIRONMENT,PATH unshare --mount --pid --fork --mount-proc -- "${args[@]}"
+          else
+            "${args[@]}"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: host-cleanup-observations-${{ matrix.platform }}
+          path: ${{ runner.temp }}/cleanup-evidence/
+          if-no-files-found: warn
+      - name: Verify the executable cleanup policy
+        if: matrix.verus != ''
+        env:
+          VERUS_PLATFORM: ${{ matrix.verus }}
+          VERUS_SHA256: ${{ matrix.verus_sha256 }}
+        run: |
+          version=0.2026.11.22.1ce6a59
+          rustup toolchain install 1.100.0 --profile minimal
+          release="https://github.com/verus-lang/verus/releases/download/release/$version"
+          archive="$RUNNER_TEMP/verus.zip"
+          curl -fsSL "$release/verus-$version-$VERUS_PLATFORM.zip" -o "$archive"
+          printf '%s  %s\n' "$VERUS_SHA256" "$archive" | shasum -a 256 -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/verus-$VERUS_PLATFORM/verus" --crate-type=lib --no-cheating --no-external-by-default tool-host-cleanup/src/policy.rs -o "$RUNNER_TEMP/cleanup-policy.rlib"
+      - name: Package the tested binary
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: tar -czf "$RUNNER_TEMP/trureturing-host-cleanup-$PLATFORM.tar.gz" -C tool-host-cleanup/target/release trureturing-host-cleanup
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: trureturing-host-cleanup-${{ matrix.platform }}
+          path: ${{ runner.temp }}/trureturing-host-cleanup-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error

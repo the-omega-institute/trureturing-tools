@@ -8,7 +8,7 @@ CLAUDE.md §3.6 的操作面。长任务使用宿主作业句柄，检查结果�
 2. **靶清查**(`TARGET-GATES.md`;已判条目见 `SCREENED-OUT.md`,别重筛):派席前四关,按成本升序——① curl OEIS 原文查是否已被证(语料的 `research open` 标注只说明没人改过那个文件,不能代替现行文献核对);② 对象级去重,**先查钉版 mathlib** 再查本仓(上游一般定理会静默实例化、不留标识符痕迹);③ 档位(悬赏题、名题的精确等价物、只剩有限残余的已发表结果,全部出局);④ 从**定义**而非猜想模式算数值。四关各自独立,过三关不算过。
 3. **探针**(codex-cli,只读 worktree,scratch `/tmp/op-pNN/`):先用 Python 独立核算真假(可证伪预测写在跑之前),再 Lean 整证;`propose` 只认「主陈述以标准三公理编译且无 sorry」;`refuted` 也是结果。已知结果不派席(只 cover 或作前置桥)。
 4. **预登记**(GitHub issue,探针之前):写逐字出处、量词写全的陈述、档位、文献核对读数、逃逸见证与范围墙。形式化直接写 D5 Lean 与 Blueprint Scribe,不以理论卷或 ingest 为前置(CLAUDE.md §1.2);模块统一用 `make deposit GID=…` 冻结。理论卷、摄入和覆盖登记在 trureturing-source-theories 中按需维护。
-5. **Stage A**(`op-resume-seat.sh … implementation`):模块 + Scribe 镜像 + `make lean`/`lean-report`/`emit`,**在任何门之前停下**(envelope `mirror-ready`)。brief 由 `gen_stage_briefs.py` 从实施 brief 切出;基底模板 `templates/impl-base-brief.md` 带产地类型化、import 最小化、公开面自觉、header 工具校验、emit 前刷新报告等块(`add_base_blocks.py` 可补进旧 brief)。
+5. **Stage A**(`op-resume-seat.sh … implementation`):模块 + Scribe 镜像 + `make lean`/`lean-report`/`emit`,**在任何门之前停下**(envelope `mirror-ready`)。brief 由 `gen_stage_briefs.py` 从实施 brief 切出;基底模板 `templates/impl-base-brief.md` 带产地类型化、import 最小化、公开面自觉、header 工具校验、emit 前刷新报告等块。旧 brief 的三个纪律块按下表的 Scribe 命令补齐。
 6. **判形核对**(只读 codex 席,`templates/judgement-form-check-template.md`):逐声明判 §3.2 的 `content` / `bind-only`,并要求为每条 content 点名逃逸见证。与镜像核对同属**冻结之前**的只读阶段,理由相同:冻结后改 `.lean` 撞 SL-008,只能整条重做。两种最会藏的形状是「沿显然同构传输上游定理」与「把两元素 `decide` 当成内容」。同席顺带核对交付陈述与源句是否同强度(猜想说 `rank = 2`,只证 `∃ 两个生成元` 不算)。
 7. **镜像核对**(只读 codex 席,`templates/mirror-check-template.md` 十二项):括号/合取/绑定变量/强制转换/整除/关系节点/完备性(公开 def 也要镜像或 private)/取值核对/header/定义保真/产地(FromLiterature 须有带 DOI 或 arXiv 的 L 平面注)/import 最小化。
 8. **Stage B**(`fill_mirror_fixes.py` 把核对结果填进 Stage B brief):**发射次序先于一切**——带 `OpenProblemResolutionClaim` 的 lane,Stage A 只发射不含该节点、也没有 `Problems/` 卷宗的 Phase A 形态(`Library/` 注相反,`FromLiterature` 要求它在树上);冻结前那次 emit 带上结算元数据必 exit 2 `invalid-problem-resolution-source`,且没有任何冻结前状态能满足该校验。deposit 之后才还原两样、二次发射、折进一个 builder commit。然后先修镜像,改过镜像必做渲染检查(发射 md 无 `&&`/`||`/`==`;`make gate BASE=<40-hex-commit-sha>` 中点名本模块的 `markdown red` 行即停),再冻结:`make deposit GID=…`、一个 builder commit、晚期去重、push、`make pr-open AUTO_MERGE=0`(等待评审后再开启自动合并)。
@@ -23,11 +23,11 @@ CLAUDE.md §3.6 的操作面。长任务使用宿主作业句柄，检查结果�
 
 | 入口 | 输入与用途 |
 | --- | --- |
-| `gen_stage_briefs.py --lane-spec LANE NYXID_SEAT` | 读取 `lanes/LANE.json`，生成实施基底、Stage A、Stage B 和 mirror brief；`NYXID_SEAT` 为兼容位置参数 `architecture` 或 `quality`，评审布局为三 codex。 |
+| `mise -C Meta/staged-preparation exec http:trureturing-scribe-staged-preparation -- /usr/bin/env -C "$PWD" trureturing-scribe prepare-stage-briefs LANE NYXID_SEAT` | 在检出根目录从 `OP_SCRATCH` 的 lane 与目标生成实施、Stage A、Stage B 和 mirror 四份简报。旧 `gen_stage_briefs.py --lane-spec LANE NYXID_SEAT` 会选用宿主固定的完整生成器。 |
 | `gen_stage_briefs.py SCRATCH LANE WORKTREE BRANCH MODULE [NYXID_SEAT]` | 保留从既有实施 brief 切分两阶段与镜像的接口。 |
-| `briefgen/lane_brief.py SCRATCH SPEC.json` | 独立从 lane JSON 生成实施基底。字段为 `lane,title,worktree,branch,module,gid,target_md,commit_subject,pr_title_hint`；module 为不带扩展名的单个路径。 |
-| `fill_mirror_fixes.py SCRATCH LANE RESULT.json` | 将 blocking/advisory findings 填入 Stage B 的唯一 `<<MIRROR_FIXES>>`。 |
-| `fill_mirror_fixes.py --prepare LANE NYXID_SEAT MIRROR_FLIGHT` | 完整 Stage B 准备，默认重新生成阶段；`REGEN=0` 使用现有 Stage B。`ORCH_NOTE` 指定覆盖说明文件，`JF_FLIGHT` 指定判形结果；结果取 `SSHX_HOME` 中数字最大的 attempt。 |
+| `mise -C Meta/lane-brief exec http:trureturing-scribe-lane-brief -- /usr/bin/env -C "$PWD" trureturing-scribe lane-brief SCRATCH SPEC.json` | 在 trureturing 检出根目录运行，从 lane JSON 和 SCRATCH/briefs/goal-artifact.yaml 生成实施基底。旧检出可用 `briefgen/lane_brief.py SCRATCH SPEC.json` 重放。字段为 `lane,title,worktree,branch,module,gid,target_md,commit_subject,pr_title_hint`；module 为不带扩展名的单个路径。 |
+| `mise -C Meta/mirror-findings exec http:trureturing-scribe-mirror-findings -- /usr/bin/env -C "$PWD" trureturing-scribe fill-mirror-fixes SCRATCH LANE RESULT.json` | 将 blocking/advisory findings 填入 Stage B 的唯一 `<<MIRROR_FIXES>>`。 |
+| `mise -C Meta/stage-b-preparation exec http:trureturing-scribe-stage-b-preparation -- /usr/bin/env -C "$PWD" trureturing-scribe prepare-stage-b LANE NYXID_SEAT MIRROR_FLIGHT` | 完整 Stage B 准备，默认重新生成阶段；`REGEN=0` 使用现有 Stage B。`ORCH_NOTE` 指定覆盖说明文件，`JF_FLIGHT` 指定判形结果；结果取 `SSHX_HOME` 中数字最大的 attempt。 |
 | `briefgen/implb_head.py LANE` | 从单模块 lane JSON 生成 Stage B head；拒绝缺失 dossier、issue 或 settlement。 |
 | `briefgen/mirrorfix_cont.py LANE SUFFIX ENV WORKTREE PREV PREV_MIRROR OUT OUT_MIRROR ROUND TARGETS...` | Read a rejected mirror with nonempty `blocking_findings` (`file_line,claim,fix`, optional `owner`), render the Stage A continuation and the next mirror. TARGETS are dotted Lean modules. The mirror requires `approve` or `reject` and forbids `comment`. A `rework-` previous brief keeps the current committed head. |
 | `briefgen/lockretry_head.py LANE SUFFIX ENVELOPE WORKTREE PREV_BRIEF OUT` | Read the first `LEAN_TARGETS=` command from decoded envelope conclusion strings, validate its dotted modules, then render a continuation for the targeted build and post-build checks. Readings remain evidence from the envelope; no process-stop claim is inferred. |
@@ -35,17 +35,17 @@ CLAUDE.md §3.6 的操作面。长任务使用宿主作业句柄，检查结果�
 | `briefgen/rework_brief.py SPEC.json` | 生成 `rework-LANE.md`。spec 含 `lane,pr,head,worktree,branch,gid,module,fixes,standing_rows,tally_line,next_layout_line,next_round,commit_source,commit_builder`。已有两个 `lanes/rework-LANE*.json` 时拒绝第三次非数学重做；数学缺陷须显式填 `mathematical_defect`。 |
 | `briefgen/rehead.py HEAD REST OUT OLD_SHA NEW_SHA NOTE` | 核对两个完整 SHA 和唯一镜像 anchor，更新 head 并拼接 rest；缺输入时不修改 head。 |
 | `gen_review.py --codex3 LANE PR BRANCH WORKTREE ENVELOPE TARGET ROUND` | 复用原 review 模板和生成器，输出 `review-LANE-{architecture,quality,tests}-rROUND.md`；三个席均为 codex-cli，只读。 |
-| `gen_review.py --pipeline LANE PR BRANCH WORKTREE ENVELOPE TARGET NYXID_SEAT` | 保留旧布局的单轮拼装接口；原七位置参数接口也保留。PR head 必须与远端 head 对齐；只有干净且超前于 PR head 的 worktree 才可 `reset --keep`。 |
+| `mise -C Meta/review-preparation exec http:trureturing-scribe-review-preparation -- /usr/bin/env -C "$PWD" trureturing-scribe prepare-review-round LANE PR BRANCH WORKTREE ENVELOPE TARGET NYXID_SEAT` | Check the PR and worktree, prepare the three roles with the current session blocks, and apply the revision contract. The original pipeline and all-codex entries select this preparation when installed. |
 | `briefgen/standing_append.py PR SPEC.json` | 复用 `standing-check.py` 的 standing parser，追加 `rows`、`tally`、`next`；拒绝过程叙述、叙事裁决和 stale pending 状态。 |
 | `briefgen/postb3.sh LANE PR` | 在 PR head 上等待 required check，读取实施 flight，再生成三 codex round-1 brief；输出 `READY`，不派席。 |
 | `briefgen/ci_body_final.py PR HEAD` | 核对 completed CI 的 required/current job，读取 current 原始日志，替换正文 CI 行；读取失败或 CI 未绿不编辑正文。 |
 | `briefgen/exclusions_compact.py [--preregistrations] [YYMM-YYMM]` | 压缩 `briefs/search-exclusions.md` 中的 arXiv、OEIS 和具名排除项；可并入 open 预登记 issue，按窗口补入 dev 的已有文献标识。 |
 | `render-search-brief.sh --codex LETTER ROUND [deep|quick] [WINDOW]` | 通过原 renderer 生成 codex 只读搜题 brief；实现为 `briefgen/codex_search.py`，与原深浅轨共用模板、dev SHA 和 open 预登记查询。 |
-| `add_base_blocks.py [--base SOURCE] FILE…` | 从唯一 tracked 基底模板补入 public-surface/import/provenance 三块；显式 SOURCE 支持已有基底。 |
+| `mise -C Meta/stage-a-brief exec http:trureturing-scribe-stage-a -- /usr/bin/env -C "$PWD" trureturing-scribe add-base-blocks [--base SOURCE] FILE…` | 从发行包补入 public-surface/import/provenance 三块；显式 SOURCE 支持已有基底。 |
 
 `OP_PROVENANCE_MD` 是实施基底或 Stage B head 的调用者产地文本；工具不内置会话身份。搜题另须显式给 `OP_SEARCH_WORKTREE`、`OP_SEARCH_OUTPUT_DIR`；深度轨还需 `OP_CODEX_EXCLUSIONS` 指向排除项文字文件。`OP_NAME_PREFIX` 进入 codex 搜题 seat 名称。
 
-`templates/blocks/` 是通用块的 tracked 居所；`Context.block()` 优先读取调用者显式提供的 `OP_SCRATCH/briefs/同名文件`，其余读取 tracked 块。所有 stage/rework 必需块均有通用 tracked 默认值；调用者可显式覆盖特定输入。`briefgen/stages.sh`、`stageb_prep.sh`、`review.sh` 只组织 canonical 生成器和共享块，面向调用者使用表中的主入口。
+`templates/blocks/` 是通用块的 tracked 居所；`Context.block()` 优先读取调用者显式提供的 `OP_SCRATCH/briefs/同名文件`，其余读取 tracked 块。所有 stage/rework 必需块均有通用 tracked 默认值；调用者可显式覆盖特定输入。`briefgen/stages.sh`、`stageb_prep.sh`、`review.sh` 只组织 canonical 生成器和共享块，面向调用者使用表中的主入口。 生成 Stage A/B 和 mirror 或填入 mirror 结果时，宿主可用 `Meta/brief-door-base/mise.toml` 固定 Scribe。两条准备命令会用它更新各文件的门禁基线和首轮评审措辞。
 
 运行 `python3 briefgen/selftest.py --selftest` 可检查全部生成器；`python3 standing-check.py --selftest` 检查 standing parser。也可逐文件执行 `--selftest`。测试覆盖带空格的路径和不同工作目录；真实联网行为仍由对应 GitHub/make 命令返回值裁决。
 
@@ -119,10 +119,11 @@ Each entry's `--selftest` uses synthetic Git/GitHub/make responses in temporary 
 
 ## 脚本
 - `op-resume-seat.sh FLIGHT ATTEMPT BRIEF WORKTREE STAGE [STAGGER] [MAX_CODEX]`:fail-closed 负载门(idle ≥ 20% ∧ lean ≤ 4 ∧ codex 进程 ≤ MAX,300 轮 × 60 s,超时不启动)+ sshx runner。
-- `gen_stage_briefs.py SCRATCH LANE WORKTREE BRANCH MODULE`:从既有实施 brief 切 Stage A、Stage B 和 mirror；模板取 tracked `templates/`，错误码遵守上表。
-- `fill_mirror_fixes.py SCRATCH LANE RESULT_JSON`:把镜像核对的 blocking/advisory 填进 Stage B brief。
-- `add_base_blocks.py FILE…`:把基底模板的三个纪律块补进缺失的 brief。
-- `gen_review.py LANE PR BRANCH WORKTREE IMPL_ENVELOPE TARGET_FILE NYXID_SEAT`:生成三席评审 brief(在 SCRATCH 目录运行,写到该目录的 `briefs/`)。模板取本目录 tracked 的 `templates/review-template.md`,GoalArtifact 取 `templates/impl-base-brief.md` 的 yaml 段——两者都不依赖 scratchpad,scratchpad 被清空不影响它。缺输入、席位名不是 architecture/quality、参数个数不对,一律 exit 1。
+- `mise -C Meta/stage-brief-split exec http:trureturing-scribe-stage-split -- /usr/bin/env -C "$PWD" trureturing-scribe split-stage-brief SCRATCH LANE WORKTREE BRANCH MODULE [NYXID_SEAT]`：从检出根目录运行，把实施 brief 拆成 Stage A、Stage B 和 mirror。可选席位为 architecture 或 quality。历史检出可用 `gen_stage_briefs.py SCRATCH LANE WORKTREE BRANCH MODULE [NYXID_SEAT]` 重放。
+- `mise -C Meta/mirror-findings exec http:trureturing-scribe-mirror-findings -- /usr/bin/env -C "$PWD" trureturing-scribe fill-mirror-fixes SCRATCH LANE RESULT.json`:把镜像核对的 blocking/advisory 填进 Stage B brief。
+- 为旧 Stage A brief 补段时，从 trureturing 检出根目录运行上表的 Scribe 命令，设置本次会话的 `OP_SCRATCH`。文件和可选的 `--base SOURCE` 相对该根目录解析。仍使用历史 Tools pin 的检出可用 `add_base_blocks.py [--base SOURCE] FILE…` 重放。
+- `mise -C Meta/review-briefs exec http:trureturing-scribe-review-briefs -- /usr/bin/env -C "$PWD" trureturing-scribe review-briefs LANE PR BRANCH WORKTREE IMPL_ENVELOPE TARGET_FILE NYXID_SEAT` uses the current host checkout for the PR repository and writes architecture, quality and tests briefs under `$OP_SCRATCH/briefs`. The original seven-position, `--pipeline` and `--codex3` entries select the same renderer when this profile is installed.
+- `mise -C Meta/review-revisions exec http:trureturing-scribe-review-revisions -- /usr/bin/env -C "$PWD" trureturing-scribe apply-review-revisions BRIEF [BRIEF ...]` applies the session GoalArtifact revisions and carrier contract to each review brief in order. The public review workflow applies it to the three role briefs after its session blocks.
 - `op-sync-dev.sh WORKTREE BRANCH PR`:merge-only 合 dev、推送、等待三门(重算 merge ref;`gh run rerun` 不重算)。
 - `op-governance-pr.sh WORKTREE BRANCH COMMIT_MSG PR_MSG [AUTO]`:governance 改动的提交/推送/开 PR。
 - `standing-check.py PR [--round N | --closed]`:派下一轮评审前、或合并前,机器核对 PR 正文的评审 standing——每一轮是否都有三席行与 tally、有没有占位判词、下一轮布局是否点名正确的轮次、`tests` 有没有被派给 nyxid、nyxid 席在相邻两轮之间有没有换位。`--round N` 传「即将派的那一轮」:正文自身无法区分「跑过但没记」与「本来就到此为止」,这一项只有调用方知道。`--closed` 是合并前那一次:要求末轮无 reject 且不再有未闭合的轮次。`--selftest` 包含 fixture golden 和拒绝用例。
