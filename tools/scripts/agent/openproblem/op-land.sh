@@ -48,8 +48,12 @@ if [[ "$report_status" != 0 ]]; then
 fi
 ls -la "$REPORT" | cut -c1-120
 
-dotnet run --project "$PROJECT" --configuration Release -- \
-  ledger-align --add "$MOD.lean" --candidate-lean-report "$REPORT" > /tmp/op-land-align-$$.log 2>&1
+if [ -f Meta/research-deposit-ledger/mise.toml ]; then
+  make --no-print-directory research-ledger-add "RESEARCH_MODULE=$MOD.lean" "RESEARCH_REPORT=$REPORT"
+else
+  dotnet run --project "$PROJECT" --configuration Release -- \
+    ledger-align --add "$MOD.lean" --candidate-lean-report "$REPORT"
+fi > /tmp/op-land-align-$$.log 2>&1
 echo "LEDGER_ALIGN_EXIT=$?"
 grep -E "selectors_considered|added=|conflicts=|LEDGER" /tmp/op-land-align-$$.log | tail -3 | cut -c1-300
 
