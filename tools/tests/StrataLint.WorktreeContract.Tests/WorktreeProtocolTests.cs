@@ -12,7 +12,13 @@ public sealed class WorktreeProtocolTests(ITestOutputHelper output)
 
     private static string BuildCli()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = WorktreeFixtureInputs.Root;
+        if (Environment.GetEnvironmentVariable("TRURETURING_WORKTREE_TEST_CLI") is { } installedCli)
+        {
+            if (!Path.IsPathFullyQualified(installedCli) || !File.Exists(installedCli))
+                throw new FileNotFoundException("Expected an installed worktree CLI assembly", installedCli);
+            return root;
+        }
         var build = TestProcessRunner.Run("env", ["MSBUILDDISABLENODEREUSE=1",
             "DOTNET_CLI_USE_MSBUILD_SERVER=0", "UseSharedCompilation=false",
             "UseRazorBuildServer=false", "_RazorForceBuildServer=false", "make", "-C", "tools", "dotnet",
@@ -30,7 +36,7 @@ public sealed class WorktreeProtocolTests(ITestOutputHelper output)
             yield return ["unsupported-platform"];
             yield break;
         }
-        var root = TestRepositoryLayout.FindRoot();
+        var root = WorktreeFixtureInputs.Root;
         var script = Path.Combine(root,
             "tools/tests/StrataLint.WorktreeContract.Tests/Fixtures/stale_lifecycle_cases.py");
         var result = TestProcessRunner.Run("python3", ["-B", script, root, "--list-tests"], root,

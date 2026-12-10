@@ -9,7 +9,7 @@ public sealed class WorktreeCacheStrategyTests
     [Fact]
     public void WorktreeToolingKeepsItsPathContractAndNeverWalksTheCacheTreePerFile()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = WorktreeFixtureInputs.Root;
         var makefile = File.ReadAllText(Path.Combine(root, "Makefile"));
         var init = File.ReadAllText(Path.Combine(root, "tools", "scripts", "worktree-init.sh"));
         var clean = File.ReadAllText(Path.Combine(root, "tools", "scripts", "clean-lanes.sh"));

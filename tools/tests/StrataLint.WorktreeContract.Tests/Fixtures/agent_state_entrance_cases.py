@@ -76,8 +76,7 @@ class AgentEntranceTests(unittest.TestCase):
             entrances = {
                 "direct": [sys.executable, "-B", str(cases.ROOT / "tools/scripts/worktree/worktree_protocol.py"),
                            "--source", str(self.main)],
-                "embedded": [shutil.which("dotnet"), str(cases.ROOT /
-                             "tools/StrataLint.Cli/bin/Release/net10.0/StrataLint.dll"), "worktree"],
+                "embedded": [shutil.which("dotnet"), str(cases.lifecycle.CLI), "worktree"],
             }
             for entrance, command in entrances.items():
                 with self.subTest(entrance=entrance), socket.socket(socket.AF_UNIX) as listener:

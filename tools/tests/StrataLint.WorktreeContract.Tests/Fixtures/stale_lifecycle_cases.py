@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(sys.argv.pop(1)).resolve()
+CLI = Path(os.environ.get("TRURETURING_WORKTREE_TEST_CLI", ROOT / "tools/StrataLint.Cli/bin/Release/net10.0/StrataLint.dll"))
 sys.path.insert(0, str(ROOT / "tools/scripts/worktree"))
 import worktree_protocol as protocol
 import worktree_pool as pool
@@ -64,8 +65,7 @@ class LifecycleTests(unittest.TestCase):
         return run(path, "rev-parse", "HEAD").stdout.strip()
 
     def cli(self, *args, cwd=None, check=True, env=None):
-        result = subprocess.run([shutil.which("dotnet"), str(ROOT /
-            "tools/StrataLint.Cli/bin/Release/net10.0/StrataLint.dll"), *map(str, args)],
+        result = subprocess.run([shutil.which("dotnet"), str(CLI), *map(str, args)],
             cwd=cwd or self.source, text=True, capture_output=True,
             env=protocol.git_environment(env), timeout=60)
         if check:
@@ -112,7 +112,7 @@ class LifecycleTests(unittest.TestCase):
         self.env = protocol.git_environment({
             "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
             "FRONTDOOR_DOTNET": shutil.which("dotnet"),
-            "FRONTDOOR_CLI": str(ROOT / "tools/StrataLint.Cli/bin/Release/net10.0/StrataLint.dll"),
+            "FRONTDOOR_CLI": str(CLI),
             "TMPDIR": str(self.root / "tmp"),
             "CODEX_HOME": str(self.root / "codex"), "SSHX_HOME": str(self.root / "sshx")})
         (self.root / "tmp").mkdir()
@@ -1159,8 +1159,7 @@ assert pool.claim(options)['status'] == 'claimed'
         launcher.chmod(0o755)
         caller = self.main / "caller"
         caller.mkdir()
-        child = subprocess.Popen([shutil.which("dotnet"), str(ROOT /
-            "tools/StrataLint.Cli/bin/Release/net10.0/StrataLint.dll"), "worktree", "--kind", "governance",
+        child = subprocess.Popen([shutil.which("dotnet"), str(CLI), "worktree", "--kind", "governance",
             "--name", "initializing", "--path", os.path.relpath(destination, caller),
             "--source", "..", "--base", self.base, "--skip-restore"],
             cwd=caller, env=protocol.git_environment({"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}),
