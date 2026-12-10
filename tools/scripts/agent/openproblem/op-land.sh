@@ -79,8 +79,9 @@ echo "SCRIBE_TEST_EXIT=$?"
 grep -E "Passed!|Failed!" /tmp/op-land-scribe-$$.log | tail -1
 
 if [ -f Meta/research-header-check/mise.toml ]; then
-  mise -C Meta/research-header-check exec http:trureturing-admission -- \
-    env -C "$PWD" trureturing-admission header-check "$MOD.lean"
+  header_version=$(mise --quiet config get --file Meta/research-header-check/mise.toml 'tools."http:trureturing-admission".version') &&
+    MISE_ACTIVATE_AGGRESSIVE=1 mise --quiet -C Meta/research-header-check exec "http:trureturing-admission@$header_version" -- \
+      /usr/bin/env -C "$PWD" trureturing-admission header-check "$MOD.lean"
 else
   bash tools/scripts/agent/header-check.sh "$MOD.lean"
 fi
