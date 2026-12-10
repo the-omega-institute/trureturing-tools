@@ -5,11 +5,15 @@ url = "https://github.com/chrono-harness/chrono-harness-pr/archive/1b454bf224f50
 checksum = "sha256:c060e462a13e35b47975c4cad41004c38dee6b280c040ec19cda9b174d3a90fe"
 strip_components = 1
 
+[settings.task]
+run_auto_install = false
+
 [tasks.verify]
 description = "Run the offline contribution queue contract against the installed chrono-pr"
 env = { CHRONO_PR_PROFILE = "{{config_root}}/../contribution-queue" }
 run = '''
 set -eu
+mise install http:chrono-pr-queue-contract
 fixture=$(mise where http:chrono-pr-queue-contract)
 case "$(uname -s)/$(uname -m)" in
   Darwin/arm64|Linux/x86_64) profile="$CHRONO_PR_PROFILE"; tool=http:chrono-pr ;;
