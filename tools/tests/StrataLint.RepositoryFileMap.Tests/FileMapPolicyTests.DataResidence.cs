@@ -7,7 +7,7 @@ public sealed partial class FileMapPolicyTests
     [Fact]
     public void CommittedDataFixturesRespectTheProgramResidenceBoundary()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindFileMapRoot();
         var manifest = FileMapLoader.LoadRepository(root);
         var release = ToolsRelease.Current(root);
         var findings = FileMapPolicy.InspectDirectoryKinds(manifest, FileMapPolicy.TrackedPaths(root),

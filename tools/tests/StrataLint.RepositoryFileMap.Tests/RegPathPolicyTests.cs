@@ -52,7 +52,7 @@ public sealed class RegPathPolicyTests
 
     private static ValidatedPolicy Policy()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindFileMapRoot();
         return PolicyLoadAssert.Accepted(RepositoryPolicyLoader.LoadRepository(root)).Policy;
     }
 }

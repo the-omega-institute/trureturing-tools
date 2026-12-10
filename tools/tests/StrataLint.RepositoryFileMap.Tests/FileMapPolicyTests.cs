@@ -13,7 +13,7 @@ public sealed partial class FileMapPolicyTests(CanonicalFileMapFixture fixture)
     [InlineData("tools/tests/StrataLint.Lean.Tests/Native/lean_report_scoped_fixture.py")]
     public void ScopedReportProgramsHaveCanonicalFileMapEntries(string path)
     {
-        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindRoot());
+        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindFileMapRoot());
         var entry = Assert.Single(manifest.Match(path));
         Assert.Equal(FileMapKind.Program, entry.Kind);
         Assert.Equal(FileMapAdmissionPlane.Judge, entry.AdmissionPlane);
@@ -26,7 +26,7 @@ public sealed partial class FileMapPolicyTests(CanonicalFileMapFixture fixture)
     [InlineData("Meta/ci-units.json", "CiUnitContract")]
     public void RuntimeManifestIsAdmittedWithItsRuntimeVerifier(string path, string verifier)
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindFileMapRoot();
         var policy = Assert.IsType<PolicyLoadOutcome.Accepted>(
             RepositoryPolicyLoader.LoadRepository(root));
         Assert.Null(RepositoryPathPolicy.Validate(RepoPath.CreateKnown(path), policy.Policy));
@@ -43,7 +43,7 @@ public sealed partial class FileMapPolicyTests(CanonicalFileMapFixture fixture)
     [Fact]
     public void CanonicalFileMapPolicyReloadsWithArtifactKindsAndExactRootCoverage()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindFileMapRoot();
         var policy = Assert.IsType<PolicyLoadOutcome.Accepted>(RepositoryPolicyLoader.LoadRepository(root)).Policy;
         var reloaded = Assert.IsType<PolicyLoadOutcome.Accepted>(RepositoryPolicyLoader.Load(
             policy.CanonicalFileMapBytes.AsSpan(),
@@ -65,7 +65,7 @@ public sealed partial class FileMapPolicyTests(CanonicalFileMapFixture fixture)
     [InlineData("Meta/unregistered.json")]
     public void UnregisteredMetaArtifactsRemainRejected(string path)
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindFileMapRoot();
         var policy = Assert.IsType<PolicyLoadOutcome.Accepted>(
             RepositoryPolicyLoader.LoadRepository(root));
 
@@ -79,7 +79,7 @@ public sealed partial class FileMapPolicyTests(CanonicalFileMapFixture fixture)
     [Fact]
     public void ComputationalProjectionsHaveCanonicalFileMapEntries()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindFileMapRoot();
         var manifest = FileMapLoader.LoadRepository(root);
         var inventory = GeneratedArtifactInventory.Create(
             ["Blueprint/D5/S0/Carrier/Ring.md"]);
@@ -111,7 +111,7 @@ public sealed partial class FileMapPolicyTests(CanonicalFileMapFixture fixture)
     [Fact]
     public void LibrarySplitBucketsAreClassifiedAsData()
     {
-        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindRoot());
+        var manifest = FileMapLoader.LoadRepository(TestRepositoryLayout.FindFileMapRoot());
 
         Assert.Equal(
             FileMapKind.Data,

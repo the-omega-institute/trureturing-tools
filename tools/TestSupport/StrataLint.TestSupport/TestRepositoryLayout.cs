@@ -26,6 +26,9 @@ public static class TestRepositoryLayout
     public static string ReadAllText(RepositoryRelativePath path) => File.ReadAllText(
         Path.Combine(FindRoot(), path.Value.Replace('/', Path.DirectorySeparatorChar)));
 
+    public static string FindFileMapRoot() =>
+        Environment.GetEnvironmentVariable("TRURETURING_FILEMAP_TEST_CHECKOUT") ?? FindRoot();
+
     public static string FindRoot()
     {
         for (var current = new DirectoryInfo(AppContext.BaseDirectory);

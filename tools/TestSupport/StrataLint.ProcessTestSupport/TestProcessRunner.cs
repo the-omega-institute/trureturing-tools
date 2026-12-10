@@ -29,6 +29,14 @@ internal static class TestProcessRunner
                 interruptBeforeKill: interruptBeforeKill),
             fileName);
 
+    internal static (int ExitCode, string Output, string Error) CaptureText(
+        string command, IEnumerable<string> arguments, string root, TimeSpan timeout, int maximumOutputBytes)
+    {
+        var result = BoundedProcessRunner.Run(command, arguments, root, timeout, maximumOutputBytes);
+        return (result.ExitCode, System.Text.Encoding.UTF8.GetString(result.StandardOutput),
+            System.Text.Encoding.UTF8.GetString(result.StandardError));
+    }
+
     internal static void InterruptPythonFixture(Process process)
     {
         // The fixture owns its new native sessions. Signal only its interpreter,
