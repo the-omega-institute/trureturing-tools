@@ -127,9 +127,12 @@ public sealed class RegisteredCachePathTests
         {
             var output = Path.Combine(Root, "outputs");
             File.Delete(output);
-            var script = Path.Combine(TestRepositoryLayout.FindRoot(), "tools/scripts/worktree/lean_actions.py");
+            string[] command = Environment.GetEnvironmentVariable("TRURETURING_CACHE_TEST_KEYS") is { } reader
+                ? [reader, "keys", "--repository", Root, "--layer", layer]
+                : ["python3", "-B", Path.Combine(TestRepositoryLayout.FindRoot(), "tools/scripts/worktree/lean_actions.py"),
+                   "keys", "--repository", Root, "--layers", layer];
             var result = EngineeringProcess.Process(Root, "env", ["GH_TOKEN=", "GITHUB_RUN_ID=17", "GITHUB_RUN_ATTEMPT=1", "GITHUB_OUTPUT=" + output,
-                "python3", "-B", script, "keys", "--repository", Root, "--layers", layer],
+                ..command],
                 hangGuard: TestBudgets.WorkflowProcessHangGuard, maximumOutputBytes: 1024 * 1024);
             return (result.Exit, result.Text,
                 File.Exists(output) ? File.ReadAllText(output) : "");
