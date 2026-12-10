@@ -72,7 +72,7 @@ Every new entry supports `--selftest`. `chains/selftest.py --selftest` covers al
 
 ## Pipeline runtime
 
-`pipeline/` 提供跨会话运行器，支持 macOS `/bin/bash` 3.2、Python 3.9+、Git、系统 POSIX 工具及仓库已有的 make 入口。GPT Pro 搜题还需 `gh`；实际派席使用 `seat/dispatch.sh` 及其 `seat/sshx-runner-lib.sh`，broker 使用 `nyx/nyx.py ask`。依赖通过系统包管理器安装并放入 `PATH`；sshx 安装根由现有 `SSHX_PLUGIN_ROOT` 配置，Nyx 使用现有 `NYX_CLI`、`NYX_POOL` 配置。所有项目路径从脚本位置定位；主 checkout 取 `git worktree list --porcelain` 第一项，并验证其为非 bare checkout。任意工作目录（包括带空格的路径）均可调用。
+`pipeline/` 提供跨会话运行器，支持 macOS `/bin/bash` 3.2、Python 3.9+、Git、系统 POSIX 工具及仓库已有的 make 入口。GPT Pro 搜题还需 `gh`；实际派席使用 `seat/dispatch.sh` 及其 `seat/sshx-runner-lib.sh`，broker 使用 `nyx/nyx.py ask`。依赖通过系统包管理器安装并放入 `PATH`；宿主在 `Meta/research-seat-runner/mise.toml` 固定 sshx runner 的发行源码和摘要；显式设置 `SSHX_PLUGIN_ROOT` 时使用该安装根，Nyx 使用现有 `NYX_CLI`、`NYX_POOL` 配置。所有项目路径从脚本位置定位；主 checkout 取 `git worktree list --porcelain` 第一项，并验证其为非 bare checkout。任意工作目录（包括带空格的路径）均可调用。
 
 公共输入为 `OP_STATE`（默认 `${XDG_STATE_HOME:-$HOME/.local/state}/trureturing-op`）、`OP_SCRATCH`（需要 scratch 的工具必填）、`SSHX_HOME`（默认 `$HOME/.sshx`）及 `OP_NAME_PREFIX`（默认空）。`OP_STATE` 保留 `spool/NAME.job`、`running/NAME.job`、`joblogs/NAME.log`、`jobs-seen.txt` 和 `spool/STOP`；生产者写 `.job.tmp` 后原子改名。`OP_SCRATCH` 保留 `briefs/`、`results/`、`logs/`、`preset/NAME`、`flights.txt`、`max-seats` 和 mkdir 锁 `gate.lock`。preset 一行为 `DONE RESULT_PATH` 或 `WAIT FLIGHT`；flight 是 24 位十六进制串，`flights.txt` 的完成记录为 `NAME `。附加的 `waiters/NAME.json` 记录等待者 PID、flight、worktree 和开始时刻，用进程表验证存活；不替代 flight 账。`gptpro.lock` 在 `OP_STATE` 中串行化 GPT Pro 请求，`gptpro-queue.lock` 在 scratch 中串行化队列消费者。
 
