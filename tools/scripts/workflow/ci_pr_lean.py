@@ -76,36 +76,14 @@ def scope_modules(scope):
     return modules
 
 
-def report_cache_inputs(roots):
-    # Use the report reader's source-derived scope, including named utility inputs.
-    if not roots:
-        return
-    producer = subprocess.check_output(
-        ["bash", str(Path(__file__).with_name("judge-lean-producer.sh")), str(Path(CLI).parent)],
-        text=True).strip() or CLI
-    for batch, _ in report_batches({"targets": sorted(roots), "paths": [], "definitions": {}}):
-        output = subprocess.check_output(
-            ["dotnet", producer, "lean-utility-input", "--modules", "--targets", " ".join(batch)], text=True)
-        yield from json.loads(output)
-
-
-def cache_targets(scope, report_selection=None):
-    """Select compiler inputs and retain the Report reader's own roots and members."""
-    modules = scope_modules(scope)
-    selected = {"roots": [], "members": []}
-
-    select_compilers = "cache_suites" in scope and (modules or scope["cache_suites"])
-    if select_compilers or report_selection is not None and scope["targets"]:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worktree"))
-        from lean_ci_cache_scope import cache_modules
-
-        compiled, selected = cache_modules(Path.cwd(), scope, modules, report_cache_inputs,
-                                           select_reports=report_selection is not None)
-        if select_compilers:
-            modules = compiled
-    if report_selection is not None:
-        report_selection.write_text(json.dumps(selected) + "\n")
-    return modules
+def run_cache_scope(plan, selection):
+    root = Path.cwd()
+    runtime = "trureturing-compiled-judge-runtime"
+    command = ["mise", "-C", "Meta/hosted-lean-cache-scope", "exec", "http:" + runtime, "--",
+               "/usr/bin/env", "-C", str(root), runtime, "cache-scope", str(root), str(plan.absolute())]
+    if selection is not None:
+        command.extend(["--report-selection", str(selection.absolute())])
+    subprocess.run(command, check=True, env=os.environ | {"MISE_ACTIVATE_AGGRESSIVE": "1"})
 
 
 def check(manifest, protected_base=None, scope_file=None, base=None):
@@ -196,11 +174,13 @@ if __name__ == "__main__":
         if args.cache_targets:
             if args.write_plan:
                 parser.error("--cache-targets cannot write a build plan")
-            scope = (json.loads(args.read_plan.read_text()) if args.read_plan
-                     else plan_scope(args.manifest, args.base or args.protected_base))
-            modules = cache_targets(scope, args.report_selection)
-            if modules:
-                print(" ".join(modules))
+            if args.read_plan:
+                run_cache_scope(args.read_plan, args.report_selection)
+            else:
+                with tempfile.TemporaryDirectory(prefix="ci-cache-scope-") as temporary:
+                    plan = Path(temporary) / "plan.json"
+                    plan.write_text(json.dumps(plan_scope(args.manifest, args.base or args.protected_base)))
+                    run_cache_scope(plan, args.report_selection)
             sys.exit(0)
         if args.write_plan:
             scope = plan_scope(args.manifest, args.base or args.protected_base)
