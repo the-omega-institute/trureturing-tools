@@ -418,6 +418,27 @@ def _append_invalid(message):
     raise ValueError(message)
 
 def append_body(body, head, spec):
+    from pathlib import Path
+    import json
+
+    profile = Path(__file__).resolve().parents[4] / 'Meta/standing-body'
+    if (profile / 'mise.toml').is_file():
+        rendered = subprocess.run(
+            ['mise', '-C', str(profile), 'exec', 'http:trureturing-scribe-standing-body', '--',
+             'trureturing-scribe', 'standing-body'],
+            input=json.dumps({'body': body, 'head': head, 'spec': spec}).encode('utf-8'), capture_output=True)
+        if rendered.returncode == 0:
+            return rendered.stdout.decode('utf-8')
+        detail = rendered.stderr.decode('utf-8').rstrip('\n')
+        if rendered.returncode == 13 and detail.startswith('BRIEF_INVALID_INPUT '):
+            kind, _, reason = detail.removeprefix('BRIEF_INVALID_INPUT ').partition(': ')
+            if kind == 'KeyError':
+                raise KeyError(reason.strip("'"))
+            if kind == 'TypeError':
+                raise TypeError(reason)
+            raise ValueError(reason)
+        sys.stderr.buffer.write(rendered.stderr)
+        raise SystemExit(rendered.returncode)
     sp = spec
     t = body
     _bad = re.compile('\\b(asked|requested|requests|flagged|pointed out|complained|wanted|suggested|said|noted that|raised|all three seats|both seats|the seats? (?:asked|wanted))\\b', re.I)
