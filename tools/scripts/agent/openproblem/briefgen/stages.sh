@@ -15,7 +15,12 @@ op_name "$L"
 op_file "$S/lanes/$L.json"
 op_file "$S/briefs/goal-artifact.yaml"
 for b in compile-cost-block.md cost-gate-block.md definition-fidelity-block.md dossier-sections-block.md escape-audit-block.md gate-disclosure-block.md importer-repin-block.md lean-report-block.md library-locator-block.md mirror-import-rule-block.md mirror-module-admission-block.md mirror-proofshape-block.md mirror-reuse-block.md no-preflight-block.md opr-shape-block.md result-node-block.md reuse-sweep-block.md scribe-vocab-block.md stagea-scribe-build-block.md stagea-stop-block.md stageb-body-rules-block.md; do op_file "$(op_block "$b")"; done
-python3 "$OP_BRIEF_DIR/lane_brief.py" "$S" "$S/lanes/$L.json"
+if [ -f "$OP_REPO/Meta/lane-brief/mise.toml" ]; then
+  mise -C "$OP_REPO/Meta/lane-brief" exec http:trureturing-scribe-lane-brief -- \
+    /usr/bin/env -C "$PWD" trureturing-scribe lane-brief "$S" "$S/lanes/$L.json"
+else
+  python3 "$OP_BRIEF_DIR/lane_brief.py" "$S" "$S/lanes/$L.json"
+fi
 WT=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["worktree"])' "$S/lanes/$L.json")
 BR=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["branch"])' "$S/lanes/$L.json")
 MOD=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["module"])' "$S/lanes/$L.json")
