@@ -31,7 +31,17 @@ raise SystemExit(entry(main, minimum=2, maximum=2))
 PY
 )
 if [ -f "$OP_REPO/Meta/stage-b-preparation/mise.toml" ]; then
-  case "${ORCH_NOTE:-}" in ''|/*) ;; *) export ORCH_NOTE="$PWD/$ORCH_NOTE";; esac
+  if [ -n "${ORCH_NOTE:-}" ]; then
+    op_file "$ORCH_NOTE"
+    case "$ORCH_NOTE" in
+      /*) ;;
+      *) if [ -f "$OP_MAIN/$ORCH_NOTE" ]; then
+           export ORCH_NOTE="$OP_MAIN/$ORCH_NOTE"
+         else
+           unset ORCH_NOTE
+         fi ;;
+    esac
+  fi
   mise -C "$OP_REPO/Meta/stage-b-preparation" exec http:trureturing-scribe-stage-b-preparation -- \
     /usr/bin/env -C "$OP_REPO" trureturing-scribe prepare-stage-b "$L" "$NYX" "$MF"
   if [ "$dispatch" = 1 ]; then
