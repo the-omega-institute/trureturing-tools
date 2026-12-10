@@ -11,7 +11,7 @@ public sealed class RepositoryPolicyTests
     [Fact]
     public void RealRepositoryPolicyHasCanonicalSnapshotFixedPoint()
     {
-        var root = TestRepositoryLayout.FindRoot();
+        var root = TestRepositoryLayout.FindFileMapRoot();
         var fileMap = File.ReadAllBytes(Path.Combine(root, "Meta/FILEMAP.toml"));
         var domains = File.ReadAllBytes(Path.Combine(root, "Meta/domains.yaml"));
         var policy = PolicyLoadAssert.Accepted(RepositoryPolicyLoader.LoadRepository(root)).Policy;

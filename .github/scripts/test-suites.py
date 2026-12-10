@@ -119,7 +119,7 @@ def test_project(name, *args):
 
 
 def installed_filemap_policy(name, test):
-    method = name + ".FileMapPolicyTests." + test
+    method = name + "." + test
     with TemporaryDirectory() as scratch:
         folder = Path(scratch)
         install = folder / "installed"
@@ -179,9 +179,12 @@ def contract(shard):
         for name in selected:
             test_project(name)
         if "StrataLint.FileMap.Tests" in selected:
-            installed_filemap_policy("StrataLint.FileMap.Tests", "AcceptedPathIsRejectedByCanonicalFileMapCoverage")
+            installed_filemap_policy("StrataLint.FileMap.Tests", "FileMapPolicyTests.AcceptedPathIsRejectedByCanonicalFileMapCoverage")
+        if "StrataLint.RepositoryConfiguration.Tests" in selected:
+            installed_filemap_policy("StrataLint.RepositoryConfiguration.Tests",
+                                     "RepositoryPolicyTests.RealRepositoryPolicyHasCanonicalSnapshotFixedPoint")
         if "StrataLint.RepositoryFileMap.Tests" in selected:
-            installed_filemap_policy("StrataLint.RepositoryFileMap.Tests", "CommittedDataFixturesRespectTheProgramResidenceBoundary")
+            installed_filemap_policy("StrataLint.RepositoryFileMap.Tests", "FileMapPolicyTests.CommittedDataFixturesRespectTheProgramResidenceBoundary")
         if shard == "0":
             check(sys.executable, "-B", "tools/scripts/worktree/test_lean_release_volumes.py")
             check("make", "-C", "tools", "selftest")
