@@ -70,7 +70,7 @@ open(sys.argv[2],'a').write('\n'.join(out)+'\n')
 PYJ
 fi
 printf '\n## Pre-freeze review identity\nThe mirror-check seat for this lane is codex-cli flight `%s` (verdict %s; any blocking findings are listed under "Mirror-check fixes" and must all be applied before the doors). Use this id in the PR body sentence (a).\n' "$MF" "$V" >> "$f"
-python3 "$OP_BRIEF_DIR/fix_door_base.py" "$S/briefs/impl-op-w1-$L.stageB.filled.md"
+op_fix_door_base "$S/briefs/impl-op-w1-$L.stageB.filled.md"
 if [ "$dispatch" = 1 ]; then
   bash "$OP_OPENPROBLEM_DIR/pipeline/seat-wait.sh" "${OP_NAME_PREFIX}implb-$L-r1" "$f" "$WT" implementation 0
 fi
