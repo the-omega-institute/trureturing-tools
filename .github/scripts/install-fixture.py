@@ -68,7 +68,7 @@ if required not in lines:
     lines.insert(index, required)
 compiled_pin = 'tools/consumer/compiled-dependencies/mise.toml'
 consumer_rule, = (line for line in lines if 'pattern = "tools/consumer/*.py"' in line)
-pin_rule = consumer_rule.replace('tools/consumer/*.py', compiled_pin).replace('"GitHub-Actions"', '"make"')
+pin_rule = consumer_rule.replace('tools/consumer/*.py', compiled_pin).replace('"GitHub-Actions"', '"developer"')
 if pin_rule not in lines:
     lines.insert(lines.index(consumer_rule) + 1, pin_rule)
 filemap.write_text("".join(lines))
