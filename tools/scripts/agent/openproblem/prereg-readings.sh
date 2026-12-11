@@ -30,7 +30,7 @@ done
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(git -C "$HERE" rev-parse --show-toplevel)" || die "not inside a git repository"
-SCANNER="$HERE/oeis-conjecture-scan.py"
+SCANNER_CONFIG="$REPO/tools/consumer/oeis-conjecture-scan"
 DEGRADED=0
 note_unavailable() { DEGRADED=1; printf -- '- **UNAVAILABLE** — %s\n' "$1"; }
 
@@ -60,11 +60,11 @@ fi
 
 # ---------- 2. the repository's own settlement-marker scanner ----------
 printf '### 结算标记扫描(仓内器)\n\n'
-printf '```\n$ python3 tools/scripts/agent/openproblem/oeis-conjecture-scan.py --ids %s\n' "$ANUM"
-if [ ! -f "$SCANNER" ]; then
-  printf '```\n\n'; note_unavailable "扫描器不在 $SCANNER"
+printf '```\n$ mise -C tools/consumer/oeis-conjecture-scan exec http:trureturing-candidate-mine -- trureturing-prereg-readings scan --ids %s\n' "$ANUM"
+if [ ! -f "$SCANNER_CONFIG/mise.toml" ]; then
+  printf '```\n\n'; note_unavailable "缺少扫描器配置 $SCANNER_CONFIG/mise.toml"
 else
-  SCAN="$(python3 "$SCANNER" --ids "$ANUM" 2>&1)"; SCAN_RC=$?
+  SCAN="$(mise -C "$SCANNER_CONFIG" exec http:trureturing-candidate-mine -- trureturing-prereg-readings scan --ids "$ANUM" 2>&1)"; SCAN_RC=$?
   if [ "$SCAN_RC" -ne 0 ]; then
     printf '%s\nEXIT=%d\n```\n\n' "$SCAN" "$SCAN_RC"; note_unavailable "扫描器退出码 $SCAN_RC"
   else

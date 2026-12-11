@@ -253,7 +253,7 @@ only"`、`"Conjecture:" "is prime if and only if"`、`"Conjecture" "are the only
 ## 本轮的方法学教训(比 R32 更贵的同一个病)
 
 R32 已经记过「形状过滤只看含 `Conjecture` 的行会漏掉别处的结算行」,并且仓内早有
-`tools/scripts/agent/openproblem/oeis-conjecture-scan.py` 执行这条——它的 `SETTLED` 正则涵盖
+[`tools/scripts/agent/openproblem/oeis-conjecture-scan.py`](https://github.com/the-omega-institute/trureturing-tools/blob/d445d3ab04eac48228f8ce79e1bfc625312818f7/tools/scripts/agent/openproblem/oeis-conjecture-scan.py) 执行这条——它的 `SETTLED` 正则涵盖
 `Proof\s*:`、`a proof`、`the proof`、`is true`、`proved`、`follows from`、`theorem of`、
 `counterexample found`。本轮 A000680 与 A006472 两条仍然栽进去,**原因是绕过了这个器、改用手写核对,
 而手写核对只 grep 了猜想句**。
@@ -269,7 +269,7 @@ R32 已经记过「形状过滤只看含 `Conjecture` 的行会漏掉别处的�
 
 ### 第三种藏法及其修法
 
-前两条的结算写在条目文本里,`oeis-conjecture-scan.py` 的 `SETTLED` 正则能看见;**A181666 的结算不在
+前两条的结算写在条目文本里,[`oeis-conjecture-scan.py`](https://github.com/the-omega-institute/trureturing-tools/blob/d445d3ab04eac48228f8ce79e1bfc625312818f7/tools/scripts/agent/openproblem/oeis-conjecture-scan.py) 的 `SETTLED` 正则能看见;**A181666 的结算不在
 条目文本里,而在条目 `%H` 链接的论文正文里**,任何扫描条目文本的器都看不见。
 
 本仓的 `Library/Arith/stephan2010a181666.md` 曾由 orchestrator 写下「the Hinz--Stockmeyer paper on
@@ -472,7 +472,7 @@ corresponding Quasi-Carmichael number.`,下一行:
 > and 96473 = 13*41*181. Their b values are 299, 331, and 351, while the corresponding sqrt(n)
 > values are 295, 295, and 310, respectively.`
 
-两条都被 `oeis-conjecture-scan.py` 报成 `no-marker`,A034448 差一步就被预登记。
+两条都被 [`oeis-conjecture-scan.py`](https://github.com/the-omega-institute/trureturing-tools/blob/d445d3ab04eac48228f8ce79e1bfc625312818f7/tools/scripts/agent/openproblem/oeis-conjecture-scan.py) 报成 `no-marker`,A034448 差一步就被预登记。
 
 **器的两个缺陷,已同 PR 修掉,不是逐例登记**:
 
@@ -562,7 +562,7 @@ OEIS 条目 —— 结算常常记在**另一条**由见证值索引的条目里
 
 - 一条猜想的「已结算」有三处可藏:自己条目的后续行(扫描器可读)、由见证值索引的另一条目(R37)、**被它交叉引用的条目**(R40 的
   A190302)。第三处的判据:凡候选的 `%Y`/`%F` 引到的条目,其 `%C` 要一并读。
-- OEIS `id:` 查询在一分钟内数十次即 429;筛题席批量读条目须节流,`oeis-conjecture-scan.py` 批量模式在 429 下中止且无 JSON 输出。
+- OEIS `id:` 查询在一分钟内数十次即 429;筛题席批量读条目须节流,[`oeis-conjecture-scan.py`](https://github.com/the-omega-institute/trureturing-tools/blob/d445d3ab04eac48228f8ce79e1bfc625312818f7/tools/scripts/agent/openproblem/oeis-conjecture-scan.py) 批量模式在 429 下中止且无 JSON 输出。
 
 ## R41–R45(2026-09-17/18):OEIS Open 数据集、R32 池全读、与一条已被自己仓库半结算的论文
 
