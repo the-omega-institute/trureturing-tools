@@ -183,7 +183,7 @@ class ProgramInputsTest(unittest.TestCase):
         self.assertFalse(marker.exists())
 
         self.config.write_text(self.config.read_text().replace(
-            'root := `Inspector\n', 'root := `Inspector\n  moreLinkArgs := #["-lm"]\n'))
+            'root := `Inspector\n', 'root := `Inspector\n  moreLinkArgs := #["-L."]\n'))
         self.build('script', 'list')
         self.assertTrue(marker.exists())
         with self.assertRaisesRegex(ValueError, 'stale native link trace for Inspector.*make lean-report-prepare'):
