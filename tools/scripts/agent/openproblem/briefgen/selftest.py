@@ -57,6 +57,7 @@ def assert_scoped_builds(text, *, binding=False, all_commands=False):
         r'- the exact command `make gate BASE=<40-hex>`;',
         r'`make gate` reports `(?:describe red code=incomplete-library-locator|blueprint-namespace)`',
         r'Do not paste the `make gate` JSON',
+        r'(?m)(?:^|(?<=\. ))`make gate` uses the same scoped selection\.',
         r'one `lake env lean`, `lake build` or `make lean …` invocation, never several in parallel',
     ):
         text = re.sub(reference, '', text)
@@ -95,6 +96,7 @@ def build_scope_regressions():
                  *(BUILD_SCOPE + '\n' + command for command in (
                      '`make lean`', '`make lean-report`', '`make test`',
                      '`make gate BASE=abc`', '`make lean LEAN_TARGETS=""`',
+                     'Run `make gate`. `make gate` uses the same scoped selection.',
                      '`make lean-report-scoped`', '`make lean-report-prepare`',
                      '`make lean-report LEAN_TARGETS="D5.Sample"`'))):
         try:
@@ -111,6 +113,7 @@ def build_scope_regressions():
         '`make gate` reports `describe red code=incomplete-library-locator`.',
         '`make gate` reports `blueprint-namespace` if it is missing or different.',
         'Do not paste the `make gate` JSON or its inventories into the body.',
+        '`make gate` uses the same scoped selection.',
         'one `lake env lean`, `lake build` or `make lean …` invocation, never several in parallel',
     )
     for reference in references:
