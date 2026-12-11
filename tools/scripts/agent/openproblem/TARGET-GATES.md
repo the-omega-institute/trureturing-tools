@@ -170,7 +170,7 @@ whole chain again. One lane was lost that way before the stage existed.
 
 OEIS entries record their own settlement, in a later comment on the same entry. Run
 
-    tools/scripts/agent/openproblem/oeis-conjecture-scan.py --ids A211417,A397356
+    mise -C Meta/oeis-mining exec http:trureturing-candidate-mine -- trureturing-prereg-readings scan --ids A211417,A397356
 
 and read what comes back. It reports two states and only two: a settlement marker with the line
 that carries it, or no marker found. **No marker is not openness** — it is the absence of one
