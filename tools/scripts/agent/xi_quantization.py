@@ -288,6 +288,49 @@ def compare_candidate(summary, m, bins, direct, schur, candidate):
         summary["last_example"] = sample
 
 
+def select_grid_program():
+    root = Path(__file__).resolve().parents[3]
+    profile = root / "Meta/xi-quantization-grid"
+    if not (profile / "mise.toml").is_file():
+        return None
+    tool = "http:trureturing-xi-quantization-grid"
+    command = ["mise", "-C", str(profile)]
+    subprocess.run(command + ["install", tool], check=True, stdout=sys.stderr)
+    binary = subprocess.check_output(command + ["which", "--tool", tool, "trureturing-xi-quantization-grid"], text=True).strip()
+    return Path(binary).resolve(strict=True)
+
+
+def grid_rows(program, intervals, first, last):
+    if program is None:
+        for m in range(first, last+1):
+            bins = [certified_bin(intervals[name], m) for name in COORDINATES]
+            if None in bins:
+                yield m, None, None, None
+            else:
+                kx, ky, kb = bins
+                yield m, bins, entrywise_class(m, kx, ky), schur_class(m, kx, kb)
+        return
+    with subprocess.Popen([str(program), "--first", str(first), "--last", str(last)],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+        try:
+            json.dump(intervals, process.stdin)
+            process.stdin.close()
+            for m in range(first, last+1):
+                fields = process.stdout.readline().rstrip("\n").split(",")
+                require(fields[0] == str(m), "grid reader skipped or reordered a resolution")
+                if fields[1:] == ["unresolved"]:
+                    yield m, None, None, None
+                else:
+                    require(len(fields) == 6 and fields[4] in CLASSES and fields[5] in CLASSES,
+                            "invalid exact grid row")
+                    yield m, list(map(int, fields[1:4])), fields[4], fields[5]
+            require(not process.stdout.readline(), "unexpected additional grid row")
+            require(process.wait() == 0, "exact grid reader failed")
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
 def system_evidence():
     def command(args):
         return subprocess.check_output(args, text=True).strip()
@@ -367,17 +410,19 @@ def run(args):
             report["tail"] = tail_certificate(intervals, receipt["coarse_intervals"])
             if args.mode == "mps":
                 gpu = MpsCandidates(intervals)
+            grid_program = select_grid_program()
+            if grid_program is not None:
+                report["exact_classification"] = "Released CPU integer classifier; every classified resolution checks both rational endpoints for x, y and beta."
+                report["environment"]["exact_grid_sha256"] = state_store.file_hash(grid_program)
             started = time.perf_counter()
             for first in range(args.first, args.last+1, args.chunk):
                 last = min(args.last, first+args.chunk-1)
                 candidates = gpu.chunk(first, last) if gpu else {}
-                for offset, m in enumerate(range(first, last+1)):
-                    bins = [certified_bin(intervals[name], m) for name in COORDINATES]
-                    if None in bins:
+                for offset, (m, bins, direct, schur) in enumerate(grid_rows(grid_program, intervals, first, last)):
+                    if bins is None:
                         coverage.record(m, False)
                         continue
                     kx, ky, kb = bins
-                    direct, schur = entrywise_class(m, kx, ky), schur_class(m, kx, kb)
                     y_numerator = m*kx*kx+(m*m-kx*kx)*kb
                     require((m**3-y_numerator)*(m**3+y_numerator-2*m*kx*kx)
                             == (m*m-kx*kx)**2*(m*m-kb*kb), "per-resolution Schur reconstruction")
