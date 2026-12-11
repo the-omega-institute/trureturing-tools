@@ -7,6 +7,14 @@ namespace StrataLint.Tests;
 [Collection("Lean report environment")]
 public sealed class PrecomputedLeanReportSourceTests
 {
+    [Theory]
+    [InlineData(0L, 300)]
+    [InlineData(150L * 1024 * 1024, 400)]
+    [InlineData(248571045L, 600)]
+    [InlineData(long.MaxValue, 600)]
+    public void ScopedVerificationHasABoundedBudgetForTheCapturedReport(long bytes, int seconds) =>
+        Assert.Equal(TimeSpan.FromSeconds(seconds), PrecomputedLeanReportSource.VerificationBudget(bytes));
+
     [Fact]
     public void ExplicitScopeReadsOnlyItsBundle()
     {
