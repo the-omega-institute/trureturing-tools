@@ -66,6 +66,11 @@ if required not in lines:
     index = next(i for i, line in enumerate(lines)
                  if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
     lines.insert(index, required)
+compiled_pin = 'tools/consumer/compiled-dependencies/mise.toml'
+consumer_rule, = (line for line in lines if 'pattern = "tools/consumer/*.py"' in line)
+pin_rule = consumer_rule.replace('tools/consumer/*.py', compiled_pin).replace('"GitHub-Actions"', '"make"')
+if pin_rule not in lines:
+    lines.insert(lines.index(consumer_rule) + 1, pin_rule)
 filemap.write_text("".join(lines))
 projects = fixture / "Meta/engineering-projects.json"
 registry = json.loads(projects.read_bytes())
