@@ -402,8 +402,10 @@ Erdős–Graham,`FALSIFIABLE`:记 `[1,…,m] = lcm(1..m)`,是否对所有 `k ≥
 
   `∏ { q : q^a 是 (p_k, p_{k+1}) 内的素数幂 } < p_k`。
 
+在实验仓的固定版本中，用 Python 3.12 和 SymPy 1.14.0 从仓库根目录复算。[源码与环境](https://github.com/the-omega-institute/trureturing-experiments/blob/dd100907709389601051fac95402aec343bb5e0b/experiments/finite-number-theory/README.md)
+
 ```
-$ python3 tools/scripts/agent/openproblem/erdos458-lcm-gap-check.py 20000000
+$ python3 experiments/finite-number-theory/erdos458-lcm-gap-check.py 20000000
 primes below 20000000: 1270607
 prime powers q^a (a>=2) below 20000000: 732
   control k=1 p_k=2 p_(k+1)=3 prod=1 < p_k -> True
