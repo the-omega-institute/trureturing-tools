@@ -96,7 +96,11 @@ def check_duplicate_theorems(directory):
     def measure(*names):
         modules = [target(name) for name in names]
         request.write_text(json.dumps(modules), encoding="utf-8")
-        run(MEASURE, request, response)
+        if Path("Meta/frozen-membership/mise.toml").is_file():
+            run("mise", "--quiet", "-C", "Meta/frozen-membership", "exec", "http:trureturing-frozen-refresh", "--",
+                "/usr/bin/env", "-C", Path.cwd(), "trureturing-frozen-refresh", "measure-dependencies", request, response)
+        else:
+            run(MEASURE, request, response)
         rows = json.loads(response.read_bytes())
         assert [row["module"] for row in rows] == modules
         return rows
