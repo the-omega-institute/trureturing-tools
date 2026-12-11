@@ -13,7 +13,7 @@ silicon macOS, a working PyTorch MPS build, and NumPy. Install compatible Torch
 and NumPy packages in the interpreter's normal environment before use. Tested
 locally with Python 3.9.6, Torch 2.8.0 and NumPy 2.0.2. No dependency manager is
 required. CPU checks need Torch and NumPy; history queries need neither.
-Use `-B`, not `-I`: an isolated interpreter hides user-site Torch installations.
+Read-only history queries use the separately pinned reader in a trureturing checkout with mise. Use `-B`, not `-I`: an isolated interpreter hides user-site Torch installations.
 
 From the repository root:
 
@@ -48,8 +48,8 @@ it. A stopped process releases `fcntl` locks automatically.
 "$PYTHON" -B "$TOOL/gpu_worker.py" --state-dir "$STATE" --resume --max-steps 100
 "$PYTHON" -B "$TOOL/gpu_worker.py" --state-dir "$STATE" --fresh-start --max-steps 100
 "$PYTHON" -B "$TOOL/gpu_worker.py" --state-dir "$STATE" --status
-"$PYTHON" -B "$TOOL/trial_history.py" --history-db "$HISTORY" --status completed --limit 100
-"$PYTHON" -B "$TOOL/trial_history.py" --history-db "$HISTORY" --dimension 13
+mise -C Meta/gpu5040-history exec http:trureturing-gpu5040-history -- trureturing-gpu5040-history --history-db "$HISTORY" --status completed --limit 100
+mise -C Meta/gpu5040-history exec http:trureturing-gpu5040-history -- trureturing-gpu5040-history --history-db "$HISTORY" --dimension 13
 "$PYTHON" -B "$TOOL/gpu_worker.py" --state-dir "$STATE" --verify 13
 ```
 
@@ -190,7 +190,7 @@ SNAPSHOT="$HOME/.local/share/trureturing-research/gpu5040/retained-stopped-snaps
 MIGRATED="$HOME/.local/state/gpu5040/migrated"
 "$PYTHON" -B "$TOOL/legacy_conversion.py" --snapshot "$SNAPSHOT" \
   --state-dir "$MIGRATED" --history-db "$HISTORY"
-"$PYTHON" -B "$TOOL/trial_history.py" --history-db "$HISTORY"
+mise -C Meta/gpu5040-history exec http:trureturing-gpu5040-history -- trureturing-gpu5040-history --history-db "$HISTORY"
 "$PYTHON" -B "$TOOL/gpu_worker.py" --state-dir "$MIGRATED" --resume --max-steps 1
 ```
 
