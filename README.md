@@ -58,6 +58,10 @@ direct project dependencies. Pass multiple module names to share the traversal.
 The consumer compares keys before staging portable Lake traces. Lake determines
 which outputs it can reuse and builds the remaining modules.
 
+## Research commands
+
+Run the original Python and Metal experiments from a trureturing-experiments checkout. The `tools/Makefile` there provides `xi-quantization`, `xi-quantization-test` and the eight `prime-slab-*` targets. GPU5040 training, conversion, smoke tests and checkpoint recovery use the commands in the experiment operating guide. [Makefile](https://github.com/the-omega-institute/trureturing-experiments/blob/e887712d2341bc586c13b9d74abfe0d7899cf5aa/tools/Makefile) · [Prime-slab commands](https://github.com/the-omega-institute/trureturing-experiments/blob/e887712d2341bc586c13b9d74abfe0d7899cf5aa/tools/prime-slab.mk) · [GPU5040 guide](https://github.com/the-omega-institute/trureturing-experiments/blob/e887712d2341bc586c13b9d74abfe0d7899cf5aa/tools/scripts/agent/gpu5040/README.md)
+
 ## Package and release
 
 ```sh

@@ -14,30 +14,6 @@ FORCE ?= 0
 VERBOSE ?= 0
 # .NET processes started from these targets create no diagnostic pipes or sockets.
 export DOTNET_EnableDiagnostics ?= 0
-XI_MODE ?= mps
-XI_FIRST ?= 1
-XI_LAST ?= 1399999
-XI_CHUNK ?= 65536
-XI_PRECISION ?= 256
-XI_DIGITS ?= 40
-XI_STATE ?= /tmp/qgh-xi-quantization-state
-XI_REPORT ?= /tmp/qgh-xi-quantization-state/report.md
-SLAB_FIRST ?=
-SLAB_LAST ?=
-SLAB_CHUNK ?= 64
-SLAB_MAX_CHUNKS ?= 0
-SLAB_PRECISIONS ?= 128,256,512
-SLAB_STATE ?= $(HOME)/.local/state/qgh-prime-slab-pilot-0909
-EXPERIMENTS_ROOT ?= $(HERE)/../../trureturing-experiments
-SLAB_INPUT ?= $(EXPERIMENTS_ROOT)/docs/reports/prime-slab-corner-order-0909.json
-SLAB_INPUT_SHA ?= 9d28055d5255580ed58274822359961483d1deecbb7b4e38ce497948a4808672
-SLAB_ENV = PYTHONDONTWRITEBYTECODE=1 PYTORCH_ENABLE_MPS_FALLBACK=0 uv run --python 3.12 --with torch==2.8.0 --with numpy==2.0.2 --with python-flint==0.8.0 python
-CPU_SLAB_INPUT ?=
-CPU_SLAB_SHA ?=
-CPU_SLAB_OUTPUT ?=
-CPU_SLAB_PHASE ?= pilot
-CPU_SLAB_BOXES ?= 64
-CPU_SLAB_DEADLINE ?=
 TEST_PROJECT ?= $(HERE)/StrataLint.sln
 SELECTED_TEST_PROJECT = $(if $(filter tools/%,$(TEST_PROJECT)),$(HERE)/../$(TEST_PROJECT),$(TEST_PROJECT))
 CI_NO_RESTORE = $(if $(filter 1,$(CI_DOTNET_PREPARED)),--no-restore,)
@@ -48,7 +24,7 @@ SEED_EXPORT ?= automatic
 INHERITED_DOTNET_ROOT := $(DOTNET_ROOT)
 RESOLVED_DOTNET_ROOT = $(if $(strip $(INHERITED_DOTNET_ROOT)),$(INHERITED_DOTNET_ROOT),$(shell export DOTNET_EnableDiagnostics="$(DOTNET_EnableDiagnostics)"; sdk_version="$$(cd "$(REPOSITORY)" && dotnet --version)"; dotnet --list-sdks | awk -v version="$$sdk_version" '$$1 == version { path = $$0; sub(/^[^[]*\[/, "", path); sub(/\]$$/, "", path); sub(/\/sdk$$/, "", path); print path; exit }'))
 CHECK_FAST_FILTER := FullyQualifiedName~StrataLint.Tests.CapacityAuditCommandTests|FullyQualifiedName~StrataLint.ArchitectureTests.RepositoryIoAccessPolicyTests|FullyQualifiedName~StrataLint.ArchitectureTests.BannedApiCoverageTests|FullyQualifiedName=StrataLint.WorkflowScript.Tests.MakeWorkflowTests.CheckFastFilterIsNonEmptyAndPinsRequiredRepositoryChecks
-.PHONY: research-readouts research-readouts-test compiled-dependencies compiled-dependencies-test help dotnet check-fast test selftest compiled-judge-test compile-proof filemap-conform capacity-audit update-renderer-contract clean-lanes clean-all xi-quantization xi-quantization-test prime-slab-search prime-slab-test prime-slab-device-test prime-slab-verify prime-slab-mutation-test prime-slab-cpu prime-slab-cpu-test prime-slab-cpu-mutation-test worktree-maintenance-install worktree-maintenance-uninstall worktree-maintenance-notify worktree-maintenance-run worktree-maintenance-status
+.PHONY: research-readouts research-readouts-test compiled-dependencies compiled-dependencies-test help dotnet check-fast test selftest compiled-judge-test compile-proof filemap-conform capacity-audit update-renderer-contract clean-lanes clean-all worktree-maintenance-install worktree-maintenance-uninstall worktree-maintenance-notify worktree-maintenance-run worktree-maintenance-status
 
 worktree-maintenance-install:
 	@python3 -B "$(HERE)/scripts/worktree/worktree_maintenance.py" --source "$(REPOSITORY)" $(patsubst worktree-maintenance-%,%,$@)
@@ -66,7 +42,7 @@ worktree-maintenance-status:
 	@python3 -B "$(HERE)/scripts/worktree/worktree_maintenance.py" --source "$(REPOSITORY)" $(patsubst worktree-maintenance-%,%,$@)
 
 help:
-	@printf '%s\n' 'make -C tools worktree-maintenance-install  Install one clone-local launchd/systemd user maintenance service' 'make -C tools worktree-maintenance-notify   Queue a maintenance event without waiting' 'make -C tools worktree-maintenance-run      Run one exclusive maintenance sweep' 'make -C tools worktree-maintenance-status   Read service, result and pending-event state' 'make -C tools worktree-maintenance-uninstall  Remove the clone-local user service' 'make -C tools help                         Show this target list' 'make -C tools compiled-dependencies <request.json  Build and read a finite compiled declaration domain; DEPENDENCY_NO_BUILD=1 reports unverified/missing artifacts' 'make -C tools compiled-dependencies-test   Finite dependency graph and missing-state protocol tests' 'make -C tools research-readouts AS_OF=UTC [ISSUES="N N"]  Recompute issue-backed research readings; stdin snapshots when ISSUES is absent' 'make -C tools research-readouts-test       Strict preregistration, score and five-mode tests' 'make -C tools filemap-conform [FILEMAP_SCOPE=path | FILEMAP_PRODUCER=name]  Build and run standalone FileMap' 'make -C tools dotnet [DOTNET_PROJECT=tools/path.csproj]  Restore and build the selected project or full solution with warnings as errors' 'make -C tools compiled-judge-test          Run the compiled judge regressions in a consumer checkout' 'make -C tools check-fast                   Run the required fast repository structure checks' 'make -C tools test                         Run the full .NET harness test suite' 'make -C tools compile-proof PROOF=capability-proof|banned-api-proof  Verify one expected compiler rejection' 'make -C tools selftest                     Run deterministic StrataLint selftest' 'make -C tools capacity-audit [REPOSITORY=path]  Audit the current git index against repository capacity limits' 'make -C tools update-renderer-contract     Update the fixed synthetic renderer contract' 'make -C tools clean-lanes [BASE=origin/dev] [FORCE=1]  Preview (dry-run) registered worktrees older than 6h by HEAD committer time; FORCE=1 executes. Strictly newer/equal trees are retained; dirty or unfinished bytes may be discarded by native forced removal and branch refs remain. Main and identity protection stay in force.' 'make -C tools clean-all [FORCE=1] [CLEAN_MIN_AGE_HOURS=24] [VERBOSE=1]  Preview Codex, sshx, temporary artifacts and sibling worktree remnants (24h default), plus registered worktrees (HEAD commit age strictly greater than 6h); FORCE=1 deletes; optional CLEAN_CODEX_HOME, CLEAN_SSHX_HOME, CLEAN_TMP_ROOT' 'make -C tools xi-quantization [XI_MODE=mps|cpu] [XI_REPORT=path]  Certify the fixed xi resolution prefix; default 1..1399999 on MPS' 'make -C tools xi-quantization-test         Run exact scientific behavior tests (no GPU)' 'make -C tools prime-slab-search SLAB_FIRST=id SLAB_LAST=id [SLAB_STATE=external-path] [SLAB_CHUNK=64] [SLAB_MAX_CHUNKS=0]  Bounded MPS prime slabs; 0 max-chunks means finish the explicit window' 'make -C tools prime-slab-test              Scientific and durable-state tests (CPU synthetic fixtures)' 'make -C tools prime-slab-device-test       Locked, bounded synthetic Metal correctness probes (no box search)' 'make -C tools prime-slab-verify SLAB_FIRST=id SLAB_LAST=id  Independently revalidate the saved GPU stream (no generation)' 'make -C tools prime-slab-mutation-test      Predict and verify named scientific test failures; receipts under SLAB_STATE' 'make -C tools prime-slab-cpu CPU_SLAB_INPUT=file CPU_SLAB_SHA=sha256 CPU_SLAB_OUTPUT=directory CPU_SLAB_PHASE=pilot|window CPU_SLAB_BOXES=count CPU_SLAB_DEADLINE=UTC  Foreground actual-prime CPU inquiry' 'make -C tools prime-slab-cpu-test          Exact-input, guard, resume and budget tests; no GPU' 'make -C tools prime-slab-cpu-mutation-test  Verify named CPU inquiry test failures with synthetic fixtures'
+	@printf '%s\n' 'make -C tools worktree-maintenance-install  Install one clone-local launchd/systemd user maintenance service' 'make -C tools worktree-maintenance-notify   Queue a maintenance event without waiting' 'make -C tools worktree-maintenance-run      Run one exclusive maintenance sweep' 'make -C tools worktree-maintenance-status   Read service, result and pending-event state' 'make -C tools worktree-maintenance-uninstall  Remove the clone-local user service' 'make -C tools help                         Show this target list' 'make -C tools compiled-dependencies <request.json  Build and read a finite compiled declaration domain; DEPENDENCY_NO_BUILD=1 reports unverified/missing artifacts' 'make -C tools compiled-dependencies-test   Finite dependency graph and missing-state protocol tests' 'make -C tools research-readouts AS_OF=UTC [ISSUES="N N"]  Recompute issue-backed research readings; stdin snapshots when ISSUES is absent' 'make -C tools research-readouts-test       Strict preregistration, score and five-mode tests' 'make -C tools filemap-conform [FILEMAP_SCOPE=path | FILEMAP_PRODUCER=name]  Build and run standalone FileMap' 'make -C tools dotnet [DOTNET_PROJECT=tools/path.csproj]  Restore and build the selected project or full solution with warnings as errors' 'make -C tools compiled-judge-test          Run the compiled judge regressions in a consumer checkout' 'make -C tools check-fast                   Run the required fast repository structure checks' 'make -C tools test                         Run the full .NET harness test suite' 'make -C tools compile-proof PROOF=capability-proof|banned-api-proof  Verify one expected compiler rejection' 'make -C tools selftest                     Run deterministic StrataLint selftest' 'make -C tools capacity-audit [REPOSITORY=path]  Audit the current git index against repository capacity limits' 'make -C tools update-renderer-contract     Update the fixed synthetic renderer contract' 'make -C tools clean-lanes [BASE=origin/dev] [FORCE=1]  Preview (dry-run) registered worktrees older than 6h by HEAD committer time; FORCE=1 executes. Strictly newer/equal trees are retained; dirty or unfinished bytes may be discarded by native forced removal and branch refs remain. Main and identity protection stay in force.' 'make -C tools clean-all [FORCE=1] [CLEAN_MIN_AGE_HOURS=24] [VERBOSE=1]  Preview Codex, sshx, temporary artifacts and sibling worktree remnants (24h default), plus registered worktrees (HEAD commit age strictly greater than 6h); FORCE=1 deletes; optional CLEAN_CODEX_HOME, CLEAN_SSHX_HOME, CLEAN_TMP_ROOT'
 
 dotnet:
 	@/bin/bash "$(HERE)/scripts/dotnet-build.sh" "$${DOTNET_PROJECT}"
@@ -76,42 +52,6 @@ filemap-conform:
 	@set -e; cd "$(REPOSITORY)"; dotnet build "$(HERE)/StrataLint.FileMap/StrataLint.FileMap.csproj" $(CI_NO_RESTORE) --configuration Release -p:RestoreLockedMode=true -nr:false -nologo --verbosity quiet; args=(); if test -n "$$FILEMAP_SCOPE"; then args+=(--scope "$$FILEMAP_SCOPE"); fi; if test -n "$$FILEMAP_PRODUCER"; then args+=(--producer-write-set "$$FILEMAP_PRODUCER"); fi; dotnet "$(HERE)/StrataLint.FileMap/bin/Release/net10.0/StrataLint.FileMap.dll" "$${args[@]}"
 filemap-conform: export FILEMAP_SCOPE := $(value FILEMAP_SCOPE)
 filemap-conform: export FILEMAP_PRODUCER := $(value FILEMAP_PRODUCER)
-
-xi-quantization:
-	@PYTHONDONTWRITEBYTECODE=1 PYTORCH_ENABLE_MPS_FALLBACK=0 uv run --python 3.12 --with torch==2.8.0 --with numpy==2.0.2 --with python-flint==0.8.0 python "$(HERE)/scripts/agent/xi_quantization.py" --mode "$(XI_MODE)" --first "$(XI_FIRST)" --last "$(XI_LAST)" --chunk "$(XI_CHUNK)" --precision "$(XI_PRECISION)" --digits "$(XI_DIGITS)" --state-dir "$(XI_STATE)" --report "$(XI_REPORT)"
-
-xi-quantization-test:
-	@python3 -B "$(HERE)/scripts/agent/test_xi_quantization.py"
-
-prime-slab-test:
-	@$(SLAB_ENV) "$(HERE)/scripts/agent/test_prime_slab_search.py"
-
-prime-slab-cpu:
-	@$(SLAB_ENV) "$(HERE)/scripts/agent/prime_slab_cpu.py" --input "$${CPU_SLAB_INPUT}" --input-sha256 "$${CPU_SLAB_SHA}" --output "$${CPU_SLAB_OUTPUT}" --phase "$${CPU_SLAB_PHASE}" --max-boxes "$${CPU_SLAB_BOXES}" --deadline "$${CPU_SLAB_DEADLINE}"
-prime-slab-cpu: export CPU_SLAB_INPUT := $(value CPU_SLAB_INPUT)
-prime-slab-cpu: export CPU_SLAB_SHA := $(value CPU_SLAB_SHA)
-prime-slab-cpu: export CPU_SLAB_OUTPUT := $(value CPU_SLAB_OUTPUT)
-prime-slab-cpu: export CPU_SLAB_PHASE := $(value CPU_SLAB_PHASE)
-prime-slab-cpu: export CPU_SLAB_BOXES := $(value CPU_SLAB_BOXES)
-prime-slab-cpu: export CPU_SLAB_DEADLINE := $(value CPU_SLAB_DEADLINE)
-
-prime-slab-cpu-test:
-	@$(SLAB_ENV) "$(HERE)/scripts/agent/prime_slabs/test_cpu.py"
-
-prime-slab-cpu-mutation-test:
-	@$(SLAB_ENV) "$(HERE)/scripts/agent/prime_slabs/test_cpu.py" --mutation-check
-
-prime-slab-mutation-test:
-	@$(SLAB_ENV) "$(HERE)/scripts/agent/test_prime_slab_search.py" --mutation-dir "$(SLAB_STATE)"
-
-prime-slab-search:
-	@$(SLAB_ENV) "$(HERE)/scripts/agent/prime_slab_search.py" search --first-box "$(SLAB_FIRST)" --last-box "$(SLAB_LAST)" --chunk-boxes "$(SLAB_CHUNK)" --max-chunks "$(SLAB_MAX_CHUNKS)" --precisions "$(SLAB_PRECISIONS)" --state-dir "$(SLAB_STATE)" --input "$(SLAB_INPUT)" --input-sha256 "$(SLAB_INPUT_SHA)"
-
-prime-slab-verify:
-	@$(SLAB_ENV) "$(HERE)/scripts/agent/prime_slab_search.py" verify --first-box "$(SLAB_FIRST)" --last-box "$(SLAB_LAST)" --chunk-boxes "$(SLAB_CHUNK)" --max-chunks "$(SLAB_MAX_CHUNKS)" --precisions "$(SLAB_PRECISIONS)" --state-dir "$(SLAB_STATE)" --input "$(SLAB_INPUT)" --input-sha256 "$(SLAB_INPUT_SHA)"
-
-prime-slab-device-test:
-	@$(SLAB_ENV) "$(HERE)/scripts/agent/prime_slab_search.py" device-test --state-dir "$(SLAB_STATE)" --input "$(SLAB_INPUT)" --input-sha256 "$(SLAB_INPUT_SHA)"
 
 check-fast:
 	@/bin/bash "$(HERE)/scripts/dotnet-test.sh" "$(HERE)/StrataLint.sln" --filter "$(CHECK_FAST_FILTER)"
