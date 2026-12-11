@@ -181,6 +181,14 @@ public sealed class EngineeringProjectRegistrationTests
         Assert.Contains("registered Compile input is absent", error.Message);
         Assert.Contains(source, error.Message);
 
+        var registered = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [Project] = Path.Combine(repository.Path, "unused-issued-project"),
+            [source] = Path.Combine(repository.Path, source),
+        };
+        var combined = RepositoryRules.ReadTrackedProjects(repository.Path, registered);
+        Assert.Equal(Misleading, Assert.Single(combined.Projects).Content);
+
         void Write(string path, string content)
         {
             var full = Path.Combine(repository.Path, path);
