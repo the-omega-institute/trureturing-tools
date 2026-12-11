@@ -7,6 +7,13 @@ usage: scan-template-check.py <result.json>     exit 1 if any field looks templa
        scan-template-check.py --selftest           run the pinned positive/negative cases
 """
 import json,sys,collections
+import os
+from pathlib import Path
+
+profile = Path(__file__).resolve().parents[3] / "Meta" / "scan-template"
+if (profile / "mise.toml").is_file():
+    os.execvp("mise", ["mise", "-C", str(profile), "exec", "http:trureturing-scan-template", "--",
+                       "/usr/bin/env", "-C", os.getcwd(), "trureturing-scan-template", *sys.argv[1:]])
 
 FIELDS=(("settle_rows",("justification",)),
         ("content_candidates",("witness","lean_statement","dominator_check")),
