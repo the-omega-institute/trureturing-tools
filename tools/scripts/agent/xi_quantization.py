@@ -124,7 +124,28 @@ class Coverage:
                 "unresolved_ranges": unresolved, "unresolved_count": self.last-self.first+1-self.classified}
 
 
-def generate_inputs(precision, digits):
+def generate_inputs(precision, digits, *, environment=None):
+    profile = Path(__file__).resolve().parents[3] / "Meta/xi-arb"
+    if not (profile / "mise.toml").is_file():
+        return historical_inputs(precision, digits)
+
+    import importlib.util
+
+    tool = "http:trureturing-xi-arb"
+    command = ["mise", "--quiet", "-C", str(profile)]
+    subprocess.run(command + ["install", tool], check=True, stdout=sys.stderr)
+    location = Path(subprocess.check_output(command + ["where", tool], text=True).strip())
+    library = location / "_trureturing_xi_arb.abi3.so"
+    spec = importlib.util.spec_from_file_location("_trureturing_xi_arb", library)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    inputs = module.certify(precision, digits)
+    if environment is not None:
+        environment["xi_arb_sha256"] = state_store.file_hash(library)
+    return inputs
+
+
+def historical_inputs(precision, digits):
     from flint import arb, arb_series, ctx
 
     def enclose(ball, denominator):
@@ -404,7 +425,7 @@ def run(args):
             report["environment"] = system_evidence()
             require(report["environment"]["dependencies"] == {"torch": "2.8.0", "numpy": "2.0.2", "python-flint": "0.8.0"}
                     and sys.version_info[:2] == (3, 12), "use the pinned Make command")
-            intervals, receipt = generate_inputs(args.precision, args.digits)
+            intervals, receipt = generate_inputs(args.precision, args.digits, environment=report["environment"])
             report["rational_intervals_a_b_d"] = intervals
             report["input_certification"] = receipt
             report["tail"] = tail_certificate(intervals, receipt["coarse_intervals"])
