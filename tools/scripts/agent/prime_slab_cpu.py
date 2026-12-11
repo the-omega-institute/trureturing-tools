@@ -4,6 +4,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import importlib.metadata
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -119,7 +120,22 @@ class Limits:
             signal.signal(signal.SIGALRM,prior)
 
 
-def execute(store,phase,max_boxes,limits,producer):
+def select_box_generator():
+    if os.environ.get('TRURETURING_PRIME_SLAB_BOX') != '1':
+        return cpu.make_box, None
+    executable = shutil.which('trureturing-prime-slab-box')
+    if executable is None:
+        raise InputGap('selected prime slab box package missing')
+    extension = Path(executable).resolve().with_name('_trureturing_prime_slab_box.abi3.so')
+    if not extension.is_file():
+        raise InputGap('selected prime slab box module missing')
+    spec = importlib.util.spec_from_file_location('_trureturing_prime_slab_box', extension)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return lambda pairs: json.loads(module.box_json(pairs)), extension
+
+
+def execute(store,phase,max_boxes,limits,producer,make_box=cpu.make_box):
     """Visit a bounded prefix of unfinished boxes; completed keys never reevaluate."""
     if phase=='window':
         pilot=store.summary('pilot')
@@ -139,7 +155,7 @@ def execute(store,phase,max_boxes,limits,producer):
         found=store.find_box(pairs)
         if not (found and found[1]) and counts['boxes_processed']>=max_boxes:
             return dict(reason='batch-box-limit',**counts)
-        box=cpu.make_box(pairs)
+        box=make_box(pairs)
         if found and found[0]!={k:v for k,v in box.items() if k!='nodes'}:
             raise InputGap(cpu.dumps(pairs)+': stored exact box/guard binding mismatch')
         # Verify previously bound exact records even when a box claims completion.
@@ -191,6 +207,9 @@ def main(argv=None):
         inputs=input_document,program_sha256={p:sha(ROOT/p) for p in PROGRAMS},
         runtime=environment,started_utc=started,deadline_utc=args.deadline,
         phase=args.phase,max_boxes=args.max_boxes)
+    make_box, extension = select_box_generator()
+    if extension is not None:
+        producer_document['exact_box_module_sha256'] = sha(extension)
     producer=cpu.digest(producer_document);exit_code=0
     sources=args.output/'producer-sources';sources.mkdir(exist_ok=True)
     for relative,expected in producer_document['program_sha256'].items():
@@ -201,6 +220,20 @@ def main(argv=None):
                 raise InputGap('program changed during input binding: '+relative)
             temporary=target.with_suffix('.tmp');temporary.write_bytes(content);os.replace(temporary,target)
         if sha(target)!=expected: raise InputGap('retained program digest mismatch: '+expected)
+    if extension is not None:
+        expected = producer_document['exact_box_module_sha256']
+        target = sources / (expected + '.so')
+        if not target.is_file():
+            temporary = target.with_suffix(f'.{os.getpid()}.so.tmp')
+            try:
+                shutil.copyfile(extension, temporary)
+                if sha(temporary) != expected:
+                    raise InputGap('exact box module changed during input binding')
+                os.replace(temporary, target)
+            finally:
+                temporary.unlink(missing_ok=True)
+        if sha(target) != expected:
+            raise InputGap('retained exact box module digest mismatch')
     with Store(args.output/'results.sqlite3',cpu.EXPERIMENT) as store:
         scientific_input={k:input_document[k] for k in ('question','retained_supports','corpus_bindings')}
         old=store.get_meta('scientific_input')
@@ -212,7 +245,7 @@ def main(argv=None):
         previous={s:signal.signal(s,limits.stop_signal) for s in (signal.SIGINT,signal.SIGTERM)}
         before=store.summary()
         try:
-            result=execute(store,args.phase,args.max_boxes,limits,producer)
+            result=execute(store,args.phase,args.max_boxes,limits,producer,make_box)
         except (TimeoutError,KeyboardInterrupt) as e:
             result=dict(reason='interrupted-uncompleted-tier',error=type(e).__name__+': '+str(e))
         except (InputGap,ValueError,KeyError,TypeError) as e:

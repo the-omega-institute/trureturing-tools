@@ -86,8 +86,12 @@ xi-quantization-test:
 prime-slab-test:
 	@$(SLAB_ENV) "$(HERE)/scripts/agent/test_prime_slab_search.py"
 
+ifneq ($(shell test -f "$(HERE)/../Meta/prime-slab-box/mise.toml" && echo selected),)
+prime-slab-cpu: prime_slab_box_env := mise -C "$(HERE)/../Meta/prime-slab-box" exec http:trureturing-prime-slab-box -- /usr/bin/env -C "$(CURDIR)" TRURETURING_PRIME_SLAB_BOX=1
+endif
+
 prime-slab-cpu:
-	@$(SLAB_ENV) "$(HERE)/scripts/agent/prime_slab_cpu.py" --input "$${CPU_SLAB_INPUT}" --input-sha256 "$${CPU_SLAB_SHA}" --output "$${CPU_SLAB_OUTPUT}" --phase "$${CPU_SLAB_PHASE}" --max-boxes "$${CPU_SLAB_BOXES}" --deadline "$${CPU_SLAB_DEADLINE}"
+	@$(prime_slab_box_env) $(SLAB_ENV) "$(HERE)/scripts/agent/prime_slab_cpu.py" --input "$${CPU_SLAB_INPUT}" --input-sha256 "$${CPU_SLAB_SHA}" --output "$${CPU_SLAB_OUTPUT}" --phase "$${CPU_SLAB_PHASE}" --max-boxes "$${CPU_SLAB_BOXES}" --deadline "$${CPU_SLAB_DEADLINE}"
 prime-slab-cpu: export CPU_SLAB_INPUT := $(value CPU_SLAB_INPUT)
 prime-slab-cpu: export CPU_SLAB_SHA := $(value CPU_SLAB_SHA)
 prime-slab-cpu: export CPU_SLAB_OUTPUT := $(value CPU_SLAB_OUTPUT)
