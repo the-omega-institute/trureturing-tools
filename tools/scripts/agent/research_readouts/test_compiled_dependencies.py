@@ -173,7 +173,8 @@ class DependencyEntryTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, str(dependency.ROOT / "tools/lean-inspector/tests"))
+        sys.path.insert(0, os.environ.get("STRATALINT_INSPECTOR_TEST_DIRECTORY",
+                                          str(dependency.ROOT / "tools/lean-inspector/tests")))
         from test_native_support import NativeTestSupport
 
         class Fixture(NativeTestSupport, unittest.TestCase):
