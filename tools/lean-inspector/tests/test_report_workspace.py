@@ -17,7 +17,7 @@ class PreparedWorkspaceTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix='report-layout.')
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         toolchain = Path(__file__).resolve().parents[3] / 'lean-toolchain'
         shutil.copyfile(toolchain, self.root / 'lean-toolchain')
         self.lean = shutil.which('lean')
