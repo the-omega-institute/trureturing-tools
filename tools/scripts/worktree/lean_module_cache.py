@@ -324,6 +324,10 @@ def checkout_targets(root, *, kind='compiler', requested=None, restore_only=Fals
     registry = 'LeanInformationAudit.TemplateEnrollment'
     if registry in modules:
         roots.add(registry)
+    # A declared release root is eligible without consulting the other roots.
+    # Omega overlays depend on the full graph, including reverse dependencies.
+    if kind == 'compiler' and requested and roots.issuperset(requested) and not omega_enabled(root):
+        roots = set(requested)
     external = {}
     graph = compiler.scoped_imports(root, modules, roots, external=external)
     modules, graph, omega_inputs = omega_build_plan(root, modules, graph)

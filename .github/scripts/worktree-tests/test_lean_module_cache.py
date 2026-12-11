@@ -136,6 +136,41 @@ class LakeSeedRestore(unittest.TestCase):
                                                          'LEAN_OPTS', 'ELAN_TOOLCHAIN')}))
         self.remote = Mock(spec=['download', 'publication_layout', 'published', 'latest', 'staged_index'])
 
+    def test_requested_compiler_roots_read_only_their_import_closure(self):
+        self.write_dependency_pin('d' * 40)
+        deps = {'D5.A': {'D5.Shared'}, 'D5.B': {'D5.Shared'}, 'D5.Other': set(), 'D5.Shared': set()}
+        for name in deps.keys() - self.modules.keys():
+            source = Path(name.replace('.', '/') + '.lean')
+            self.modules[name] = Module('trureturing', source, Path('.'))
+            (self.root / source).write_text('-- ' + name)
+
+        observed = set()
+        def read_headers(root, modules, *, sources, external):
+            observed.update(sources)
+            for name in sources:
+                external[name] = {'Mathlib'}
+            return {name: deps[name] for name in sources}
+
+        with patch.object(cache.compiler, 'project_imports', side_effect=read_headers):
+            _, full = cache.checkout_targets(self.root)
+            for roots, wanted in [(['D5.A'], {'D5.A', 'D5.Shared'}),
+                                  ({'D5.A', 'D5.B'}, {'D5.A', 'D5.B', 'D5.Shared'})]:
+                with self.subTest(roots=roots):
+                    observed.clear()
+                    _, scoped = cache.checkout_targets(self.root, requested=roots)
+                    self.assertEqual(observed, wanted)
+                    self.assertEqual(scoped, {name: full[name] for name in wanted})
+
+            for kind, roots, omega in [('report', {'D5.A'}, False),
+                                       ('compiler', {'D5.A', 'Missing'}, False),
+                                       ('compiler', {'D5.A'}, True)]:
+                with self.subTest(kind=kind, roots=roots, omega=omega), \
+                        patch.object(cache, 'omega_enabled', return_value=omega):
+                    observed.clear()
+                    _, result = cache.checkout_targets(self.root, kind=kind, requested=roots)
+                    self.assertEqual(observed, set(deps))
+                    self.assertEqual(result, full)
+
     def write_dependency_pin(self, revision):
         (self.root / 'lakefile.toml').write_text(
             f'name = "trureturing"\n[[lean_lib]]\nname = "D5"\n'
