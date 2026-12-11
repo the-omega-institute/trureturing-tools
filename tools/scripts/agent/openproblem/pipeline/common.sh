@@ -50,7 +50,8 @@ op_data() {
   # Preserve stdin separately: Python source occupies the heredoc descriptor.
   python3 -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); exec(sys.argv.pop(1))' "$OP_PIPELINE_DIR/../briefgen" "$(cat <<'PY'
 import datetime, json, os, pathlib, re, shlex, sys, time
-from common import main_warm_stamp
+from common import REPO, main_warm_stamp
+import subprocess
 args = sys.argv[1:]
 action = args.pop(0)
 def die(message):
@@ -93,6 +94,15 @@ def flights():
                 result[fields[0]] = fields[1] if len(fields) > 1 else ''
     return result
 def result_path(flight):
+    profile = REPO / "Meta/research-seat-attempt"
+    if (profile / "mise.toml").is_file():
+        selected = subprocess.run(
+            ["mise", "-C", str(profile), "exec", "http:trureturing-seat-attempt", "--",
+             "trureturing-seat-attempt", "--latest-result", flight],
+            stdout=subprocess.PIPE)
+        if selected.returncode:
+            sys.exit(selected.returncode)
+        return os.fsdecode(selected.stdout).removesuffix("\n")
     if not re.fullmatch('[0-9a-f]{24}', flight):
         die('invalid flight id')
     candidates = []
