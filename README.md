@@ -40,6 +40,24 @@ The consuming repository owns CI for its Lean and Scribe source, FILEMAP,
 frozen statements, cache publication and Scribe resources. Its workflows
 invoke the tools selected by its release lock.
 
+## Compiler keys for paper environments
+
+Mathesis reads a promoted compiler index for its paper's locked Trureturing revision.
+When it compares other releases, it can invoke the reader from a pinned tools package
+in the paper's source image. Use the fixed checkout's Lean header parser and the
+environment recorded by the producer. New indexes expose `compiler_environment`.
+Older compiler releases store it in `compiler-plan-v2.json` under `compiler_dag.environment`.
+
+```sh
+python3 tools/scripts/worktree/lean_module_cache.py --repository "$checkout" paper-inputs \
+  --environment "$producer_environment_json" "$module"
+```
+
+The JSON result maps ordinary Trureturing and Reg modules to compiler keys and
+direct project dependencies. Pass multiple module names to share the traversal.
+The consumer compares keys before staging portable Lake traces. Lake determines
+which outputs it can reuse and builds the remaining modules.
+
 ## Package and release
 
 ```sh

@@ -150,6 +150,20 @@ def matches_module_glob(name, glob):
     return name == glob
 
 
+PROJECT_SOURCE_ROOTS = ("D5", "Reg", "src", "Trureturing.lean")
+
+
+def package_build(root, directory):
+    config = tomllib.loads((root / directory / "lakefile.toml").read_text())
+    build = Path(os.path.normpath(directory / config.get("buildDir", ".lake/build")))
+    return config["name"], build.relative_to(PROJECT_BUILD)
+
+
+def ordinary_workspace_modules(root: Path) -> dict[str, Module]:
+    packages = {directory: package_build(root, directory) for directory in (Path("."), Path("Reg"))}
+    return source_modules(root, packages, PROJECT_SOURCE_ROOTS, (), INTERFACE, ())
+
+
 def workspace_modules(root: Path) -> dict[str, Module]:
     """Read the current project source set without building any Lean target."""
     reg_inspector_config = tomllib.loads((root / REG_INSPECTOR / "lakefile.toml").read_text())
@@ -167,29 +181,33 @@ def workspace_modules(root: Path) -> dict[str, Module]:
     else:
         directories.append(INTERFACE)
     for directory in directories:
-        config = tomllib.loads((root / directory / "lakefile.toml").read_text())
-        build = Path(os.path.normpath(directory / config.get("buildDir", ".lake/build")))
-        packages[directory] = (config["name"], build.relative_to(PROJECT_BUILD))
+        packages[directory] = package_build(root, directory)
     packages[INSPECTOR] = ("leanInspector", Path("lean-inspector/producer"))
     pin = root / "Meta/tools-release.json"
-    roots = ["D5", "Reg", "src", "Trureturing.lean"]
+    roots = list(PROJECT_SOURCE_ROOTS)
     packaged = pin.is_file()
     runtime = not packaged and cache_runtime_host(root)
     if not packaged and not runtime:
         roots.append(INSPECTOR)
         if not binding:
             roots.append(INTERFACE)
+    extra_sources = set()
+    if packaged:
+        extra_sources.update(inspector_release_sources(root, pin, bundled_interface=not binding))
+    elif runtime:
+        extra_sources.update(runtime_inspector_sources(root, bundled_interface=not binding))
+    if binding:
+        extra_sources.update(binding["sources"])
+    return source_modules(root, packages, roots, extra_sources, interface, reg_inspector_globs)
+
+
+def source_modules(root, packages, roots, extra_sources, interface, reg_inspector_globs):
     sources = subprocess.run(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
          "--", *roots], cwd=root, stdout=subprocess.PIPE, check=True,
     ).stdout
     names = set(os.fsdecode(sources).split("\0"))
-    if packaged:
-        names.update(inspector_release_sources(root, pin, bundled_interface=not binding))
-    elif runtime:
-        names.update(runtime_inspector_sources(root, bundled_interface=not binding))
-    if binding:
-        names.update(binding["sources"])
+    names.update(extra_sources)
     result = {}
     for name in sorted(names):
         source = Path(name)
