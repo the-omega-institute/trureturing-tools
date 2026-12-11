@@ -128,7 +128,7 @@ computation`,而外部意见称它们已被反驳或已被 claim。去读 claim 
 
 ## R54(2026-09-19):全库 claim 状态的完整测量,与「可有限判定 ∩ 无人认领」恰为 14 条且全已死
 
-用新器 `erdos-claim-scan.py` 逐题读 **claim 页**(不是题面),1–1221 全部取到,零条 UNKNOWN。
+用新器 [`erdos-claim-scan.py`](https://github.com/the-omega-institute/trureturing-experiments/blob/e463789c2efb9dadeb04194f03f30530ebf96ad6/experiments/erdos-page-surveys/author/erdos-claim-scan.py) 逐题读 **claim 页**(不是题面),1–1221 全部取到,零条 UNKNOWN。
 判据是三分:**有 claim** / **零 claim 但有人挂在 `Currently working on`** / **零 claim 且无人在做**。
 
 | 类别 | 条数 |
@@ -329,7 +329,7 @@ R58 的结论是「不能再按短/初等选靶」,于是本轮试一个**逐题
 之间的依赖(「本题的肯定回答由 [986] 推出」),若被引的那条后来被结算,引用方也就跟着被结算,
 而它自己的页面未必更新。证据落在**另一张页面**上,所以一次读一题的扫荡结构上看不到。
 
-器:`erdos-stale-edge-scan.py`。**两处页面事实都容易读错,故都写成跑前阶梯**:①状态徽章在
+器:[`erdos-stale-edge-scan.py`](https://github.com/the-omega-institute/trureturing-experiments/blob/e463789c2efb9dadeb04194f03f30530ebf96ad6/experiments/erdos-page-surveys/author/erdos-stale-edge-scan.py)。**两处页面事实都容易读错,故都写成跑前阶梯**:①状态徽章在
 prize div 的 tooltip 里且可能带 `(LEAN)` 后缀,用 `[A-Z ]+` 取会静默丢掉 1221 页中的 302 页;
 ②依赖散文在 content div **之后**的编者评注里,只读 content div 只能拿到题面、拿不到任何依赖。
 阶梯用 #920 钉住这两条(它徽章是 `SOLVED` 不是 `OPEN`,且它对 #986 的引用只出现在评注里)。
@@ -677,7 +677,7 @@ max-clique,复现 `t(N)`(N=3..9)= 4, 7, 12, 17, 23, 30, 39,与该文逐项相同
 注意即使 `t(13)=82` 也是**正向有限实例**,按第 3.3 条不可单独取得 Lean 准入,只有 `t(13) ≠ 82`
 (反驳该文猜想)才是。
 
-**同轮的负结果**:`erdos-badge-scan.py` 扫出 41 个第二档形状题,经逐条核对与本文件 R47/R52 的判死记录
+**同轮的负结果**:[`erdos-badge-scan.py`](https://github.com/the-omega-institute/trureturing-experiments/blob/e463789c2efb9dadeb04194f03f30530ebf96ad6/experiments/erdos-page-surveys/author/erdos-badge-scan.py) 扫出 41 个第二档形状题,经逐条核对与本文件 R47/R52 的判死记录
 对齐后无新增可取者;本地 scratchpad 的论文按同一信号词过一遍,只有 2609.07728 命中且留的是无界 ∀。
 
 ## R70(2026-09-20):可有限判定的 40 条已被占满;并勘正 R69 同轮的一处错判
