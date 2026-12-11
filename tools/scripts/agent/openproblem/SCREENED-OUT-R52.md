@@ -182,6 +182,15 @@ R54 的 903 条无人认领集里再取「陈述短、无渐近记号、无悬�
 
 ## R56(2026-09-19):#850 的 k=3 搜索推到 4.29×10⁹,零对
 
+从主仓根目录复现本节的 R56 实验。先运行五对阶梯，再运行三位置扫描。
+
+```sh
+mise -C Meta/erdos-woods exec http:trureturing-erdos-woods -- trureturing-erdos-woods --steps 2 --limit 2000
+mise -C Meta/erdos-woods exec http:trureturing-erdos-woods -- trureturing-erdos-woods --steps 3 --limit 200000
+```
+
+复现本节的最大上界时将第二条命令的上界改为 `4294967293`。
+
 `erdos850.c` 是 R55 那支 Python 探针的分段 C 版。**读数**(Mac Studio,2026-09-19):
 
 | 跑法 | 结果 |
