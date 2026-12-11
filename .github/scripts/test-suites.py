@@ -131,6 +131,10 @@ def installed_filemap_policy(name, test):
 
 
 def contract(shard):
+    if shard in (*LEAN_CLASSES, "remaining", "judge"):
+        candidate = Path(__file__).resolve().parents[2]
+        os.environ["STRATALINT_INSPECTOR_TEST_DIRECTORY"] = str(candidate / "tools/lean-inspector/tests")
+        os.environ["STRATALINT_NATIVE_SOURCE_ROOT"] = str(Path.cwd())
     if shard == "judge":
         install_lean()
         prepare_mathlib([], True)

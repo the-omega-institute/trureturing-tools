@@ -15,7 +15,7 @@ from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(ROOT / 'tools/lean-inspector/tests'))
+sys.path.insert(0, os.environ.get('STRATALINT_INSPECTOR_TEST_DIRECTORY', str(ROOT / 'tools/lean-inspector/tests')))
 sys.path.insert(0, str(ROOT / 'tools/lean-inspector'))
 import materials
 import publication

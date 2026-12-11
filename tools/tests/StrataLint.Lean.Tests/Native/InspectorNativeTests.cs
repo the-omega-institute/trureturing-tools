@@ -33,6 +33,10 @@ public sealed class InspectorNativeTests(InspectorCompilerFixture compiler) : IC
 
 internal static class InspectorNativeTestRunner
 {
+    internal static string TestDirectory(string checkout) =>
+        Environment.GetEnvironmentVariable("STRATALINT_INSPECTOR_TEST_DIRECTORY")
+        ?? Path.Combine(checkout, "tools/lean-inspector/tests");
+
     internal static void Run(InspectorCompilerFixture compiler, string suite)
     {
         if (OperatingSystem.IsWindows()) return;
@@ -48,7 +52,7 @@ internal static class InspectorNativeTestRunner
         var executed = clock.GetTimestamp();
         var result = TestProcessRunner.Run("env",
             [.. environment, "STRATALINT_NATIVE_COMMAND_OBSERVATION=1", "python3", "-B", "-m", "unittest", suite, "-v"],
-            Path.Combine(root, "tools/lean-inspector/tests"), TestBudgets.ReportSupervisorHangGuard, 1024 * 1024,
+            TestDirectory(root), TestBudgets.ReportSupervisorHangGuard, 1024 * 1024,
             standardOutput: Console.OpenStandardOutput(), standardError: Console.OpenStandardError());
         Console.WriteLine("NATIVE_CASE " + JsonSerializer.Serialize(new { phase = "child-exit", suite,
             utc = clock.GetUtcNow(), elapsed_ms = clock.GetElapsedTime(executed).TotalMilliseconds, raw_exit = result.ExitCode,
@@ -105,7 +109,7 @@ public sealed class InspectorCompilerFixture : IDisposable
         var root = TestRepositoryLayout.FindRoot();
         var result = TestProcessRunner.Run("env",
             ["STRATALINT_NATIVE_COMMAND_OBSERVATION=1", "python3", "-B", "test_native_support.py", source.Path],
-            System.IO.Path.Combine(root, "tools/lean-inspector/tests"),
+            InspectorNativeTestRunner.TestDirectory(root),
             TestBudgets.ReportSupervisorHangGuard, 1024 * 1024);
         InspectorNativeTestRunner.WriteCommandObservations(result.StandardOutput);
         InspectorNativeTestRunner.WriteCommandObservations(result.StandardError);
