@@ -32,6 +32,10 @@ EXPERIMENTS_ROOT ?= $(HERE)/../../trureturing-experiments
 SLAB_INPUT ?= $(EXPERIMENTS_ROOT)/docs/reports/prime-slab-corner-order-0909.json
 SLAB_INPUT_SHA ?= 9d28055d5255580ed58274822359961483d1deecbb7b4e38ce497948a4808672
 SLAB_ENV = PYTHONDONTWRITEBYTECODE=1 PYTORCH_ENABLE_MPS_FALLBACK=0 uv run --python 3.12 --with torch==2.8.0 --with numpy==2.0.2 --with python-flint==0.8.0 python
+SLAB_KERNEL_DRIVER = "$(HERE)/scripts/agent/prime_slab_search.py"
+ifneq ($(wildcard $(HERE)/../Meta/prime-slab-kernel/mise.toml),)
+SLAB_KERNEL_DRIVER = "$$(mise -q -C "$(HERE)/../Meta/prime-slab-kernel" exec http:trureturing-prime-slab-kernel -- sh -c 'command -v trureturing-prime-slab-kernel.py')"
+endif
 CPU_SLAB_INPUT ?=
 CPU_SLAB_SHA ?=
 CPU_SLAB_OUTPUT ?=
@@ -105,13 +109,13 @@ prime-slab-mutation-test:
 	@$(SLAB_ENV) "$(HERE)/scripts/agent/test_prime_slab_search.py" --mutation-dir "$(SLAB_STATE)"
 
 prime-slab-search:
-	@$(SLAB_ENV) "$(HERE)/scripts/agent/prime_slab_search.py" search --first-box "$(SLAB_FIRST)" --last-box "$(SLAB_LAST)" --chunk-boxes "$(SLAB_CHUNK)" --max-chunks "$(SLAB_MAX_CHUNKS)" --precisions "$(SLAB_PRECISIONS)" --state-dir "$(SLAB_STATE)" --input "$(SLAB_INPUT)" --input-sha256 "$(SLAB_INPUT_SHA)"
+	@$(SLAB_ENV) $(SLAB_KERNEL_DRIVER) search --first-box "$(SLAB_FIRST)" --last-box "$(SLAB_LAST)" --chunk-boxes "$(SLAB_CHUNK)" --max-chunks "$(SLAB_MAX_CHUNKS)" --precisions "$(SLAB_PRECISIONS)" --state-dir "$(SLAB_STATE)" --input "$(SLAB_INPUT)" --input-sha256 "$(SLAB_INPUT_SHA)"
 
 prime-slab-verify:
-	@$(SLAB_ENV) "$(HERE)/scripts/agent/prime_slab_search.py" verify --first-box "$(SLAB_FIRST)" --last-box "$(SLAB_LAST)" --chunk-boxes "$(SLAB_CHUNK)" --max-chunks "$(SLAB_MAX_CHUNKS)" --precisions "$(SLAB_PRECISIONS)" --state-dir "$(SLAB_STATE)" --input "$(SLAB_INPUT)" --input-sha256 "$(SLAB_INPUT_SHA)"
+	@$(SLAB_ENV) $(SLAB_KERNEL_DRIVER) verify --first-box "$(SLAB_FIRST)" --last-box "$(SLAB_LAST)" --chunk-boxes "$(SLAB_CHUNK)" --max-chunks "$(SLAB_MAX_CHUNKS)" --precisions "$(SLAB_PRECISIONS)" --state-dir "$(SLAB_STATE)" --input "$(SLAB_INPUT)" --input-sha256 "$(SLAB_INPUT_SHA)"
 
 prime-slab-device-test:
-	@$(SLAB_ENV) "$(HERE)/scripts/agent/prime_slab_search.py" device-test --state-dir "$(SLAB_STATE)" --input "$(SLAB_INPUT)" --input-sha256 "$(SLAB_INPUT_SHA)"
+	@$(SLAB_ENV) $(SLAB_KERNEL_DRIVER) device-test --state-dir "$(SLAB_STATE)" --input "$(SLAB_INPUT)" --input-sha256 "$(SLAB_INPUT_SHA)"
 
 check-fast:
 	@/bin/bash "$(HERE)/scripts/dotnet-test.sh" "$(HERE)/StrataLint.sln" --filter "$(CHECK_FAST_FILTER)"
