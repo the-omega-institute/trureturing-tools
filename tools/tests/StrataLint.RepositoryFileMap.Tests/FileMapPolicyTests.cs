@@ -9,13 +9,15 @@ public sealed partial class FileMapPolicyTests(CanonicalFileMapFixture fixture)
 {
     private const string ScopedReportScript = "tools/scripts/report/lean-report-scoped.sh";
 
+    private const string ScopedReportFixture = "tools/tests/StrataLint.Lean.Tests/Native/lean_report_scoped_fixture.py";
+
     private static bool UsesReleasedScopedReport(string root, FileMapManifest manifest) =>
         manifest.Match(ScopedReportScript).IsEmpty && !File.Exists(Path.Combine(root, ScopedReportScript));
 
     [Theory]
     [InlineData("tools/lean-inspector/scoped.py")]
     [InlineData(ScopedReportScript)]
-    [InlineData("tools/tests/StrataLint.Lean.Tests/Native/lean_report_scoped_fixture.py")]
+    [InlineData(ScopedReportFixture)]
     public void ScopedReportProgramsHaveCanonicalFileMapEntries(string path)
     {
         var root = TestRepositoryLayout.FindFileMapRoot();
@@ -30,6 +32,21 @@ public sealed partial class FileMapPolicyTests(CanonicalFileMapFixture fixture)
             }
             AssertJudgeProgram("tools/scripts/report/report-supervisor.sh");
             AssertJudgeProgram("tools/lean-inspector/scoped.py");
+        }
+        else if (path == ScopedReportFixture && manifest.Match(path).IsEmpty && !File.Exists(Path.Combine(root, path)))
+        {
+            const string profile = "Meta/admission-test-project/mise.toml";
+            AssertJudgeProgram(profile);
+            Assert.True(File.Exists(Path.Combine(root, profile)), profile);
+
+            var (exit, output, error) = TestProcessRunner.CaptureText("mise",
+                ["which", "trureturing-admission", "--tool", "http:trureturing-admission"],
+                Path.Combine(root, "Meta/admission-test-project"), TestBudgets.ProtocolProbeHangGuard, 64 * 1024);
+            Assert.True(exit == 0, error);
+            var admission = output.Trim();
+            Assert.True(Path.IsPathFullyQualified(admission) && File.Exists(admission), admission);
+            var fixturePath = Path.Combine(Path.GetDirectoryName(admission)!, "project-tests", "lean", path);
+            Assert.True(File.Exists(fixturePath) && new FileInfo(fixturePath).Length > 0, fixturePath);
         }
         else
         {
