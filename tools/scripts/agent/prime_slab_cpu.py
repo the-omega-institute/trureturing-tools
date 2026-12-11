@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import resource
 import shutil
+import subprocess
 import signal
 import sys
 import time
@@ -135,6 +136,31 @@ def select_box_generator():
     return lambda pairs: json.loads(module.box_json(pairs)), extension
 
 
+def select_flight_limits():
+    profile = ROOT / 'Meta/prime-slab-flight/mise.toml'
+    if not profile.is_file():
+        return Limits, None
+    selector = ['mise', '--quiet', '-C', str(profile.parent)]
+    tool = 'http:trureturing-prime-slab-flight'
+    subprocess.run(selector + ['install', tool], check=True)
+    folder = Path(subprocess.check_output(selector + ['where', tool], text=True).strip())
+    extension = folder / '_trureturing_prime_slab_flight.abi3.so'
+    if not extension.is_file():
+        raise InputGap('selected prime slab flight module missing')
+    spec = importlib.util.spec_from_file_location('_trureturing_prime_slab_flight', extension)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class SelectedLimits(Limits):
+        def remaining_ns(self):
+            return module.remaining_ns(self, time.time)
+
+        def reason(self):
+            return module.reason(self, time.time, shutil.disk_usage)
+
+    return SelectedLimits, extension
+
+
 def execute(store,phase,max_boxes,limits,producer,make_box=cpu.make_box):
     """Visit a bounded prefix of unfinished boxes; completed keys never reevaluate."""
     if phase=='window':
@@ -207,6 +233,9 @@ def main(argv=None):
         inputs=input_document,program_sha256={p:sha(ROOT/p) for p in PROGRAMS},
         runtime=environment,started_utc=started,deadline_utc=args.deadline,
         phase=args.phase,max_boxes=args.max_boxes)
+    limits_type, flight_module = select_flight_limits()
+    if flight_module is not None:
+        producer_document['flight_limits_sha256'] = sha(flight_module)
     make_box, extension = select_box_generator()
     if extension is not None:
         producer_document['exact_box_module_sha256'] = sha(extension)
@@ -220,20 +249,23 @@ def main(argv=None):
                 raise InputGap('program changed during input binding: '+relative)
             temporary=target.with_suffix('.tmp');temporary.write_bytes(content);os.replace(temporary,target)
         if sha(target)!=expected: raise InputGap('retained program digest mismatch: '+expected)
-    if extension is not None:
-        expected = producer_document['exact_box_module_sha256']
+    for selected, field in ((extension, 'exact_box_module_sha256'),
+                            (flight_module, 'flight_limits_sha256')):
+        if selected is None:
+            continue
+        expected = producer_document[field]
         target = sources / (expected + '.so')
         if not target.is_file():
             temporary = target.with_suffix(f'.{os.getpid()}.so.tmp')
             try:
-                shutil.copyfile(extension, temporary)
+                shutil.copyfile(selected, temporary)
                 if sha(temporary) != expected:
-                    raise InputGap('exact box module changed during input binding')
+                    raise InputGap(('exact box' if selected == extension else 'flight limits') + ' module changed during input binding')
                 os.replace(temporary, target)
             finally:
                 temporary.unlink(missing_ok=True)
         if sha(target) != expected:
-            raise InputGap('retained exact box module digest mismatch')
+            raise InputGap('retained ' + ('exact box' if selected == extension else 'flight limits') + ' module digest mismatch')
     with Store(args.output/'results.sqlite3',cpu.EXPERIMENT) as store:
         scientific_input={k:input_document[k] for k in ('question','retained_supports','corpus_bindings')}
         old=store.get_meta('scientific_input')
@@ -241,7 +273,7 @@ def main(argv=None):
             raise InputGap('retained question/corpus binding differs; named input correction required')
         store.set_meta('scientific_input',scientific_input)
         store.add_producer(producer,producer_document)
-        limits=Limits(store,args.phase,deadline,args.output)
+        limits=limits_type(store,args.phase,deadline,args.output)
         previous={s:signal.signal(s,limits.stop_signal) for s in (signal.SIGINT,signal.SIGTERM)}
         before=store.summary()
         try:
