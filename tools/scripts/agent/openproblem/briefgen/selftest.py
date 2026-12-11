@@ -366,11 +366,10 @@ def case(tool, variant=None):
             text = (root / 'scratch/briefs' / filename).read_text()
             block = (TOOLS / 'templates/blocks/ci-gate-block.md').read_text()
             assert text.count(block) == 1, 'missing or repeated CI gate guidance'
-            assert '**PR cache recovery ' in block, 'missing diagnosis-first cache policy'
-            recovery = block.split('**PR cache recovery ', 1)[1]
-            assert 'CLAUDE.md §8.3' in recovery, 'cache recovery must reference its policy owner'
-            assert 'gh pr edit' not in recovery, 'generic failures must not prescribe labelling'
-            assert '30-minute' not in recovery, 'cache recovery must not duplicate CI budgets'
+            assert 'PR and push CI restore caches read-only under CLAUDE.md §8.3.' in block
+            assert 'A separate job on protected pushes builds the complete report and publishes the validated project cache.' in block
+            assert 'gh pr edit' not in block, 'generic failures must not prescribe labelling'
+            assert '30-minute' not in block, 'cache guidance must not duplicate CI budgets'
             assert 'That is a missing PR seed' not in text, 'generic failure classified as missing seed'
         if variant == 'defaults':
             print('BRIEF_DEFAULTS tool='+tool.name+' exit='+str(result.returncode))

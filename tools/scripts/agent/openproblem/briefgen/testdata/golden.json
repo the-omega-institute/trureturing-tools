@@ -13,7 +13,7 @@
     "scratch/briefs/codex-search-a-r1.md": "59b72b70245e235d150a13813fc93764e7ed85166157e01651a9d72cb3a37e35"
   },
   "continuation_head.py": {
-    "out.md": "57b4b28708f70c3715cedeb0dc4dd8698aec3d32e88a22e13406cd34ea705dcf"
+    "out.md": "a943be977e23013c9b8c23ea641da8f69058af809f516c6c60e1f1327ef7c273"
   },
   "exclusions_compact.py": {
     "scratch/briefs/search-exclusions-compact.md": "70ea1a17aed008fefe9a66880acb1432b2e09301ea1803fb08d3f9a32816434f"
@@ -28,36 +28,36 @@
     "review.md": "4ec69af323441cd4f655c2581ffba29e8d0a047a190a314a8dd49775bbb205a7"
   },
   "gen_review.py": {
-    "scratch/briefs/review-sample-quality.md": "4a70ce964b3bbc2b28bef3776684637ad6eda2aa0724da22d5368ee6d1e22c93",
-    "scratch/briefs/review-sample-architecture.md": "5eb99169d79101910999199fa7fabd969d9872a817eb3826e09ab6a2483763c4",
-    "scratch/briefs/review-sample-tests.md": "0f16b46d082c4a32b5467a6c165ae95207a9781d88b49591a26c95c3261ad5cf"
+    "scratch/briefs/review-sample-quality.md": "07ccd186ce1b0403a3011e63c49e5a2583c6b23ebb41178be6ca95ce4d53b4a2",
+    "scratch/briefs/review-sample-architecture.md": "815cc8de9513ceb9c3391d7d205049fede75b599db2588fe740f1fa57136ad6f",
+    "scratch/briefs/review-sample-tests.md": "c56ccbfdd9bd951df08e01fec2e959c123208130fea93374bf5de77ced1ec51c"
   },
   "gen_review.py:codex3": {
-    "scratch/briefs/review-sample-quality.md": "4557d74957dfd27161a4e6e023995ae9423a75bd4a329b3eb3057dc95893226a",
-    "scratch/briefs/review-sample-quality-r1.md": "72a4878f525eb5cb16778a34ff6081086de69d1682b2c11d55afeb16b0db4eab",
-    "scratch/briefs/review-sample-architecture.md": "5c1eeb13003caaf8c3fcf34cced4cc66de4f11c3e67a9c088c2c5fb3dc1678c2",
-    "scratch/briefs/review-sample-tests-r1.md": "2d5d2ee63715cf8bc0f0ab40d8c1f1f21a69feaf6a6668203e65511b1708f4da",
-    "scratch/briefs/review-sample-architecture-r1.md": "091c28b90fa8b6a43bcc45237434dbfad3218d0833a4008297e1abd68622b0eb",
-    "scratch/briefs/review-sample-tests.md": "b87ed82b35af5a7773c48c9b8d8b616dfbb3aaf47969b9ca71c7d7ecc7d5fc44"
+    "scratch/briefs/review-sample-quality.md": "fc9fe4a4c744b525ce9f3f8d4b2a62e51291c9a8aab89373f95506c5091d2218",
+    "scratch/briefs/review-sample-quality-r1.md": "45f735454a2a60aea9a495a6a08e2b8fde7fa9686ab7248b5500c739228ae396",
+    "scratch/briefs/review-sample-architecture.md": "2c29a426cd1c187a492b6cca4aa782af0637303b2298b840c0ae39bbff2fb195",
+    "scratch/briefs/review-sample-tests-r1.md": "fcecf3a24c7aa3c4bc45c4fec62e57ddea93862210a4b955235de9bcfdb1fef0",
+    "scratch/briefs/review-sample-architecture-r1.md": "d9597f5c4c1401aa7a7a9ed75bf76a4bfa2383ec1584445bebfe891747aaa61c",
+    "scratch/briefs/review-sample-tests.md": "7530de70b1664ee8739616cc284911522ac85d57fe1d79607caf86fc8d5d7f2f"
   },
   "gen_stage_briefs.py": {
-    "scratch/briefs/mirror-check-sample.md": "79b13c12c24e75cdea877a86630dd9165e4c85ae9b7cce8df785b1f965e6f71f",
+    "scratch/briefs/mirror-check-sample.md": "bd83f39babea58d9d8d88f0e93fd9332f5b834d0ed5e5ddf6b61c460f1a4d16b",
     "scratch/briefs/impl-op-w1-sample.stageB.md": "c3a17c79be191a213db1da8190cd39b2bc95571d16500296581fc758d7f6ab79",
-    "scratch/briefs/impl-op-w1-sample.stageA.md": "fb1df937ef982a70838996ebd3f542c2b94200c464fa73621f901ab6538176c1"
+    "scratch/briefs/impl-op-w1-sample.stageA.md": "22405c62791e7606c8f326f505f972301e266c43686eeeca13ac1dff36e49b5b"
   },
   "implb_head.py": {
     "scratch/briefs/implb-sample-r1.head.md": "8cb204ad6c93f8e9776c59995496ad6d75ea2047c18b7ad00bd0bab2eff18551"
   },
   "lane_brief.py": {
-    "scratch/briefs/impl-op-w1-sample.md": "849a3397513b8eada03264d997257823cde22e9311e5a5702796e0bb4bc7ad75"
+    "scratch/briefs/impl-op-w1-sample.md": "51a2edea212e1eaccd21137bdfe4b0efa46870be191cc84d62dd96b04a028ba3"
   },
   "postb3.sh": {
-    "scratch/briefs/review-sample-quality.md": "e8dc41d8e1adff7e1485a08f08a1fdfcc678f91caca52f0d056f09a5d1fee829",
-    "scratch/briefs/review-sample-quality-r1.md": "95d8c59ca73f60e805134ae84c9012b2bc848a8784432eacbf973ae536cd94f9",
-    "scratch/briefs/review-sample-architecture.md": "403a4a44d4a2bb8ecceb0c776077d837892926aaf5fb4f28f6b5615a600d46eb",
-    "scratch/briefs/review-sample-tests-r1.md": "7312ee2ba9f1ec1ec08d9bf5e219360bbd2b9b54fad2a3f1874e88a763438c12",
-    "scratch/briefs/review-sample-architecture-r1.md": "3f1ce0ba67a6e023999b9bd7c68445314547045134e5026ede92845e3ef00b47",
-    "scratch/briefs/review-sample-tests.md": "a0782206d25118bbd9b380659c7e48ec3cb3e30e72fd3dd3b71a9de1696a15fe"
+    "scratch/briefs/review-sample-quality.md": "631feee198bac3dbcff922010a43df9ff94a4790ce7b5cbf9cc50a41cf41ce92",
+    "scratch/briefs/review-sample-quality-r1.md": "3cd6ca6d0679268dfa1f0c1ce6a0c77777c54bf1a97b69bbc6bbafef8f3d5161",
+    "scratch/briefs/review-sample-architecture.md": "b3559afc6d26b9a9119c818da7f0356f3d67beb786d895558b4e0e44eceeff54",
+    "scratch/briefs/review-sample-tests-r1.md": "9025025ab6d9bfe76dbbdbf898b1119d96695997c771145280252b6a0f72ef2c",
+    "scratch/briefs/review-sample-architecture-r1.md": "f37ded0c0fe2f51744a55aeda0a1e528f99668928809499070103079359e1ee6",
+    "scratch/briefs/review-sample-tests.md": "589058fc0a22af5752f7fe907847e3a7f16bff36005a918e0de16f67127d53e1"
   },
   "rehead.py": {
     "head.md": "d0772a68a087c8eb6320551e59210074ef58b5f11e5266d920608bb76fbd9c27",
@@ -68,39 +68,39 @@
     "out.md": "f8f3750599fb70c5f0a455fdd9757bd8f1316610ee42b07a70537bfcf75d2518"
   },
   "review.sh": {
-    "scratch/briefs/review-sample-quality.md": "abe35a6ba26d81b783884dc111a60591f925d245719f3d2a09908ab20a562a82",
-    "scratch/briefs/review-sample-architecture.md": "f0c57bdb0a0925971eca7aa8481824fc129691097d04856415caca7dc54ae573",
-    "scratch/briefs/review-sample-tests.md": "b87ed82b35af5a7773c48c9b8d8b616dfbb3aaf47969b9ca71c7d7ecc7d5fc44"
+    "scratch/briefs/review-sample-quality.md": "60080c50ad69ab9ddcb8214b04290e688e725a3a89d2157f19cc5e5e40753e65",
+    "scratch/briefs/review-sample-architecture.md": "db6bdc1de5343b12fc76898067e03e800f30224b3ef5c2c357b6c46140470d24",
+    "scratch/briefs/review-sample-tests.md": "7530de70b1664ee8739616cc284911522ac85d57fe1d79607caf86fc8d5d7f2f"
   },
   "rework_brief.py": {
-    "scratch/briefs/rework-sample.md": "9510557752fdafd37e3423e73f0bb8980c540da48d3bcad9d079e2309967787c"
+    "scratch/briefs/rework-sample.md": "d698b801819cb301380e1715754604ee4e79bc9990c9dad96ef389e3f70787d9"
   },
   "stageb_prep.sh": {
-    "scratch/briefs/impl-op-w1-sample.stageB.filled.md": "0cd75a7b4c3bad3fceb35ae3e67326f0d4171c3dcfd58709b7a6cb685497386f"
+    "scratch/briefs/impl-op-w1-sample.stageB.filled.md": "177c23df7928c9c1ca803c9f0413b9ecc3678dcc52a75613d91e818febec1e17"
   },
   "stages.sh": {
-    "scratch/briefs/mirror-check-sample.md": "e47408206734d24608ceca7b872196f205d25c7dcaa0273d73c15c98a80fc2bb",
-    "scratch/briefs/impl-op-w1-sample.stageB.md": "67cccf69c32464e960882260102100fb5a12e48dc3a8acebdd329c6c70bdd1ec",
-    "scratch/briefs/impl-op-w1-sample.stageA.md": "8fe849444a6a60eda8a21df9a32359fe533f1bfa07a80c72c75da6a119e6afe2",
-    "scratch/briefs/impl-op-w1-sample.md": "849a3397513b8eada03264d997257823cde22e9311e5a5702796e0bb4bc7ad75"
+    "scratch/briefs/mirror-check-sample.md": "2585efdbb5469c609708cf5b07fa9a668c561c166d45e0c67c06ad4309c5a00e",
+    "scratch/briefs/impl-op-w1-sample.stageB.md": "44ced5f583e183603a44b4b611fec6a4e41ba08092c2db45a7c2af3feb7aaf9a",
+    "scratch/briefs/impl-op-w1-sample.stageA.md": "4f25c4757b042d55d2205e33a0e842f6b13ee8c11fa1050676d50a5053fc352b",
+    "scratch/briefs/impl-op-w1-sample.md": "51a2edea212e1eaccd21137bdfe4b0efa46870be191cc84d62dd96b04a028ba3"
   },
   "standing_append.py": {
     "capture.md": "e032d4e10774a54af596dd9562af2ac8d8be6c3da007f7744899a749a907f67a"
   },
   "gen_stage_briefs.py:defaults": {
-    "scratch/briefs/mirror-check-sample.md": "e47408206734d24608ceca7b872196f205d25c7dcaa0273d73c15c98a80fc2bb",
-    "scratch/briefs/impl-op-w1-sample.stageB.md": "ccf003fd2a7edc62fdb34488ec911c66ef358e67d0c7b6c44bf157fa635ae9a8",
-    "scratch/briefs/impl-op-w1-sample.stageA.md": "474ffc8215ba2e3c98ea511b248242b9da6043b1b3b5136416183df7428f05c0",
-    "scratch/briefs/impl-op-w1-sample.md": "2c8298e1224555ed17ee4abdbaec680e514f302532c2569b7ee1212399a98602"
+    "scratch/briefs/mirror-check-sample.md": "2585efdbb5469c609708cf5b07fa9a668c561c166d45e0c67c06ad4309c5a00e",
+    "scratch/briefs/impl-op-w1-sample.stageB.md": "ae0c7b39c45dd2cd129b06b9a4eee867fb1d1dbeee50ff7822b17f50c67e0d6e",
+    "scratch/briefs/impl-op-w1-sample.stageA.md": "a0c041a33a89c6195dca8db254ff49c18c3b8fcfc0c959f5eceb8a17669c2276",
+    "scratch/briefs/impl-op-w1-sample.md": "e592dff2116d10c80e4c1bc675e4236d883d94c6e139b1cc2e1ee08b7fa14e1b"
   },
   "fill_mirror_fixes.py:defaults": {
-    "scratch/briefs/mirror-check-sample.md": "e47408206734d24608ceca7b872196f205d25c7dcaa0273d73c15c98a80fc2bb",
-    "scratch/briefs/impl-op-w1-sample.stageB.md": "ccf003fd2a7edc62fdb34488ec911c66ef358e67d0c7b6c44bf157fa635ae9a8",
-    "scratch/briefs/impl-op-w1-sample.stageA.md": "474ffc8215ba2e3c98ea511b248242b9da6043b1b3b5136416183df7428f05c0",
-    "scratch/briefs/impl-op-w1-sample.md": "2c8298e1224555ed17ee4abdbaec680e514f302532c2569b7ee1212399a98602",
-    "scratch/briefs/impl-op-w1-sample.stageB.filled.md": "b021c1e4b9e9f9717b0e7678fbc5b41475be34eaedd2ef3008e4d36c09383032"
+    "scratch/briefs/mirror-check-sample.md": "2585efdbb5469c609708cf5b07fa9a668c561c166d45e0c67c06ad4309c5a00e",
+    "scratch/briefs/impl-op-w1-sample.stageB.md": "ae0c7b39c45dd2cd129b06b9a4eee867fb1d1dbeee50ff7822b17f50c67e0d6e",
+    "scratch/briefs/impl-op-w1-sample.stageA.md": "a0c041a33a89c6195dca8db254ff49c18c3b8fcfc0c959f5eceb8a17669c2276",
+    "scratch/briefs/impl-op-w1-sample.md": "e592dff2116d10c80e4c1bc675e4236d883d94c6e139b1cc2e1ee08b7fa14e1b",
+    "scratch/briefs/impl-op-w1-sample.stageB.filled.md": "9a8352bc1e3a48f0ca44e82b85bedf233b6625d3437b5e645235a6b1ddd9a5cd"
   },
   "rework_brief.py:defaults": {
-    "scratch/briefs/rework-sample.md": "9510557752fdafd37e3423e73f0bb8980c540da48d3bcad9d079e2309967787c"
+    "scratch/briefs/rework-sample.md": "d698b801819cb301380e1715754604ee4e79bc9990c9dad96ef389e3f70787d9"
   }
 }
