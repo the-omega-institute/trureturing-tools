@@ -16,8 +16,8 @@ public sealed class LeanReportSelectionTests
         if (OperatingSystem.IsWindows()) return;
         var root = TestRepositoryLayout.FindRoot();
         var result = TestProcessRunner.Run("python3", ["-B", "-c", """
-            import pathlib, sys
-            sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / 'tools/lean-inspector/tests'))
+            import sys
+            sys.path.insert(0, sys.argv[1])
             from test_reuse import ReuseTests
             import publication
             fixture = ReuseTests()
@@ -35,7 +35,7 @@ public sealed class LeanReportSelectionTests
                     raise SystemExit(4)
             finally:
                 fixture.doCleanups()
-            """, root, defect], root, TestBudgets.WorkflowProcessHangGuard, 1024 * 1024);
+            """, InspectorNativeTestRunner.TestDirectory(root), defect], root, TestBudgets.WorkflowProcessHangGuard, 1024 * 1024);
         Assert.Equal(4, result.ExitCode);
         Assert.Contains("lean-report-inputs.json", Encoding.UTF8.GetString(result.StandardOutput), StringComparison.Ordinal);
     }
