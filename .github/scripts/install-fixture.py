@@ -22,6 +22,7 @@ filemap = fixture / "Meta/FILEMAP.toml"
 lines = filemap.read_text().splitlines(keepends=True)
 for retired in (
         "tools/ARCHITECTURE.md",
+        "tools/scripts/agent/germ_jet_certificate.py",
         "tools/Architecture/HARDCODE-LEDGER.md",
         "tools/consumer/tests/*.py",
         "tools/lean-inspector/README.md",
