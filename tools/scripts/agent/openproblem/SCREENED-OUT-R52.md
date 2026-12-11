@@ -182,7 +182,7 @@ R54 的 903 条无人认领集里再取「陈述短、无渐近记号、无悬�
 
 ## R56(2026-09-19):#850 的 k=3 搜索推到 4.29×10⁹,零对
 
-`erdos850.c` 是 R55 那支 Python 探针的分段 C 版。**读数**(Mac Studio,2026-09-19):
+[`erdos850.c`](https://github.com/the-omega-institute/trureturing-experiments/blob/e018a7fc8ff2c74d26b37b616991fe7a4c2e7257/experiments/finite-number-theory/author/erdos850.c) 是 R55 那支 Python 探针的分段 C 版。**读数**(Mac Studio,2026-09-19):
 
 | 跑法 | 结果 |
 | --- | --- |
@@ -216,7 +216,7 @@ R54 的 903 条无人认领集里再取「陈述短、无渐近记号、无悬�
 
 ## R57(2026-09-19):#850 推到 10¹²、新筛的差分测试、#677 零命中,以及选靶判据的收口
 
-**#850 的 k=3 搜索推到 `1×10¹²`,零对。** 读数(Mac Studio,同一支 `erdos850.c`):
+**#850 的 k=3 搜索推到 `1×10¹²`,零对。** 读数(Mac Studio,同一支 [`erdos850.c`](https://github.com/the-omega-institute/trureturing-experiments/blob/e018a7fc8ff2c74d26b37b616991fe7a4c2e7257/experiments/finite-number-theory/author/erdos850.c)):
 
 | 上界 | 旧筛 | 新筛 |
 | --- | --- | --- |
