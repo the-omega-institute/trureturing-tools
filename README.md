@@ -24,6 +24,10 @@ The consuming repository owns CI for its Lean and Scribe source, FILEMAP,
 frozen statements, cache publication and Scribe resources. Its workflows
 invoke the tools selected by its release lock.
 
+## Compiler inputs for paper builds
+
+Mathesis invokes `python3 tools/scripts/worktree/lean_module_cache.py --repository SOURCE paper-inputs --environment JSON ROOT [ROOT ...]` on the locked Trureturing source. Supply the environment recorded in the compiler Release index or its published compiler plan. The reader prints each eligible module's transitive key and direct dependencies as JSON. Lake verifies the restored outputs and builds any missing modules.
+
 ## Package and release
 
 ```sh

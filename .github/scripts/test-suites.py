@@ -49,6 +49,7 @@ def check(*arguments):
 
 
 def standalone():
+    check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts", "-p", "test_paper_compiler_inputs.py")
     for name in STANDALONE:
         check("bash", "tools/scripts/dotnet-test.sh", "--project-assembly",
               f"tools/tests/{name}/{name}.csproj", "--no-build")
