@@ -17,10 +17,20 @@
 SSHX_PLUGIN_ROOT_DEFAULT="${SSHX_PLUGIN_ROOT:-$HOME/.claude/plugins/cache/consensus-rnd/consensus-rnd}"
 
 resolve_runner() {
-  local root="$1" newest
+  local root="$1" newest seat_dir profile installed candidate
+  seat_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || return 1
+  profile="$seat_dir/../../../../Meta/research-seat-runner"
+  if [ -z "${SSHX_PLUGIN_ROOT:-}" ] && [ -f "$profile/mise.toml" ]; then
+    mise -C "$profile" install -q http:consensus-rnd-seat-runner >&2 || return 1
+    installed=$(mise -C "$profile" where http:consensus-rnd-seat-runner) || return 1
+    candidate="$installed/skills/sshx/scripts/run-codex-worker.sh"
+    [ -f "$candidate" ] || return 1
+    printf '%s\n' "$candidate"
+    return 0
+  fi
   newest=$(ls -d "$root"/*/ 2>/dev/null | sed 's|.*/\([^/]*\)/$|\1|' | sort -V | tail -1)
   [ -n "$newest" ] || return 1
-  local candidate="$root/$newest/skills/sshx/scripts/run-codex-worker.sh"
+  candidate="$root/$newest/skills/sshx/scripts/run-codex-worker.sh"
   [ -f "$candidate" ] || return 1
   printf '%s\n' "$candidate"
 }
