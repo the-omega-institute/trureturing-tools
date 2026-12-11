@@ -7,6 +7,14 @@ namespace StrataLint.Cli;
 
 internal sealed class PrecomputedLeanReportSource(string repositoryRoot) : ILeanReportSource
 {
+    internal static TimeSpan VerificationBudget(long reportBytes)
+    {
+        // The installed verifier processed the 237 MiB scoped report in 421 seconds on Linux ARM64.
+        const double bytesPerSecond = 384 * 1024;
+        return TimeSpan.FromSeconds(Math.Clamp(reportBytes / bytesPerSecond,
+            BoundedProcessRunner.HangDetectionBudget.TotalSeconds, TimeSpan.FromMinutes(10).TotalSeconds));
+    }
+
     private readonly string reportPath = LeanCompiledArtifactReports.ResolveReportPath(repositoryRoot);
 
     public LeanAxiomReport Load(LeanReportScope scope) =>
@@ -58,7 +66,7 @@ internal sealed class PrecomputedLeanReportSource(string repositoryRoot) : ILean
                     "--repository", repositoryRoot, "--report", ReportPath, "--targets", targets]
                 : ["--host-root", repositoryRoot, "verify-scoped", ReportPath, targets];
             var verification = BoundedProcessRunner.Run(string.IsNullOrEmpty(reportWorkspace) ? "/bin/bash" : reportWorkspace,
-                arguments, repositoryRoot, BoundedProcessRunner.HangDetectionBudget, 64 * 1024 * 1024);
+                arguments, repositoryRoot, VerificationBudget(new FileInfo(ReportPath).Length), 64 * 1024 * 1024);
             if (verification.ExitCode != 0)
                 throw new InvalidOperationException(Encoding.UTF8.GetString(verification.StandardError).Trim());
         }
