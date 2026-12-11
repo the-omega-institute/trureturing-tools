@@ -15,7 +15,7 @@ extract_edges() {
   if [ -f "$W/Meta/deposit-proof-edges/mise.toml" ]; then owner="$W"; fi
   if [ -f "$owner/Meta/deposit-proof-edges/mise.toml" ]; then
     worktree="$(cd "$W" && pwd)" || return
-    make --no-print-directory -s -C "$owner" deposit-proof-edges WORKTREE="$worktree" MODULE="$MOD" OUT_JSON="$OUT"
+    mise -C "$owner/Meta/deposit-proof-edges" exec http:trureturing-proof-edges -- /usr/bin/env -C "$PWD" trureturing-proof-edges "$worktree" "$MOD" "$OUT"
   else
     bash "$SP/proof-edges.sh" "$W" "$MOD" "$OUT"
   fi

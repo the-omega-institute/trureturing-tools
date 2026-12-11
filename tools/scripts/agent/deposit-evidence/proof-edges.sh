@@ -12,7 +12,7 @@ owner="$ROOT"
 if [ -f "$W/Meta/deposit-proof-edges/mise.toml" ]; then owner="$W"; fi
 if [ -f "$owner/Meta/deposit-proof-edges/mise.toml" ]; then
   worktree="$(cd "$W" && pwd)" || { echo "EDGES_FAIL no-worktree"; exit 3; }
-  exec make --no-print-directory -s -C "$owner" deposit-proof-edges WORKTREE="$worktree" MODULE="$MOD" OUT_JSON="$OUT"
+  exec mise -C "$owner/Meta/deposit-proof-edges" exec http:trureturing-proof-edges -- /usr/bin/env -C "$PWD" trureturing-proof-edges "$worktree" "$MOD" "$OUT"
 fi
 cd "$W" || { echo "EDGES_FAIL no-worktree"; exit 3; }
 eval "$(sed -n '/^export PATH=/p' "$ROOT"/tools/scripts/local-harness-gate.sh)"
