@@ -15,7 +15,6 @@ STATE = Path("Golden/Frozen/state")
 RECORD = STATE / (str(MODULE) + ".json")
 INSPECTOR = Path("tools/lean-inspector/build_inputs.py")
 CLI = Path("tools/StrataLint.Cli/bin/Release/net10.0/StrataLint.dll")
-REFRESH = Path("tools/scripts/agent/frozen-refresh.sh")
 MEASURE = Path("tools/scripts/agent/frozen-dependencies.sh")
 
 
@@ -235,10 +234,13 @@ def exercise(directory):
     run("dotnet", CLI, "ledger-frozen", "--target", MODULE)
     with tempfile.TemporaryDirectory(prefix="frozen-reader-") as reader:
         check_independent_reader(Path(reader), (deposited, RECORD.read_bytes()), len(record["declarations"]))
-    run(REFRESH)
+    refresh = ["tools/scripts/agent/frozen-refresh.sh"]
+    if Path("Meta/frozen-refresh/mise.toml").is_file():
+        refresh = ["make", "frozen-refresh"]
+    run(*refresh)
     assert RECORD.read_bytes() == deposited
     timestamp = RECORD.stat().st_mtime_ns
-    output = run(REFRESH)
+    output = run(*refresh)
     assert "changed=0" in output and "selectors=1" in output
     assert RECORD.read_bytes() == deposited and RECORD.stat().st_mtime_ns == timestamp
     assert list(STATE.rglob("*.json")) == [RECORD]
