@@ -150,7 +150,9 @@ def contract(shard):
     elif shard == "frozen":
         install_lean()
         check("lake", "exe", "cache", "get", "Mathlib.Data.Nat.Prime.Basic")
-        check(sys.executable, "-B", "tools/tests/StrataLint.Lean.Tests/FrozenDependencies/run.py")
+        # Keep the host as the working directory for Lake, the ledger and its frozen state.
+        candidate = Path(__file__).resolve().parents[2]
+        check(sys.executable, "-B", str(candidate / "tools/tests/StrataLint.Lean.Tests/FrozenDependencies/run.py"))
     elif shard in LEAN_CLASSES or shard == "remaining":
         install_lean()
         if shard == "scoped":
