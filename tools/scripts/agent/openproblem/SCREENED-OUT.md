@@ -350,8 +350,10 @@ Schinzel 假设 H。把界继续往上推(分段筛可达 10^10 量级)不改变
 R34 只取了两段各 60 题的样本。本轮把全库 1–1200 逐页取下并解析徽章,器与读数都入仓,
 以后选题不必再重取。
 
+在相邻的实验仓检出 [Erdős 页面调查脚本的固定版本](https://github.com/the-omega-institute/trureturing-experiments/blob/e463789c2efb9dadeb04194f03f30530ebf96ad6/experiments/erdos-page-surveys/author/erdos-badge-scan.py) 后，从本仓目录运行。
+
 ```
-$ python3 tools/scripts/agent/openproblem/erdos-badge-scan.py \
+$ python3 ../trureturing-experiments/experiments/erdos-page-surveys/author/erdos-badge-scan.py \
     --start 1 --end 1200 --cache <cache> --badges VERIFIABLE,FALSIFIABLE,DECIDABLE
 OPEN         582
 PROVED       331
