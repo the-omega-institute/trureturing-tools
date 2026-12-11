@@ -9,7 +9,18 @@ SP="$(cd "$(dirname "$0")" && pwd)"
 # would dirty the working tree; WORK can be overridden by the caller.
 WORK="${WORK:-${TMPDIR:-/tmp}/deposit-evidence}"; mkdir -p "$WORK"
 OUT="$WORK/edges-$(echo "$MOD" | tr '.' '_').json"
-bash "$SP/proof-edges.sh" "$W" "$MOD" "$OUT" >&2 || { echo "(内核判形不可用:边提取失败,本表退化为仅事件字段)"; exit 0; }
+extract_edges() {
+  local owner worktree
+  owner="$(cd "$SP/../../../.." && pwd)" || return
+  if [ -f "$W/Meta/deposit-proof-edges/mise.toml" ]; then owner="$W"; fi
+  if [ -f "$owner/Meta/deposit-proof-edges/mise.toml" ]; then
+    worktree="$(cd "$W" && pwd)" || return
+    make --no-print-directory -s -C "$owner" deposit-proof-edges WORKTREE="$worktree" MODULE="$MOD" OUT_JSON="$OUT"
+  else
+    bash "$SP/proof-edges.sh" "$W" "$MOD" "$OUT"
+  fi
+}
+extract_edges >&2 || { echo "(内核判形不可用:边提取失败,本表退化为仅事件字段)"; exit 0; }
 python3 - "$W" "$OUT" "$SP" "$MOD" <<'PY'
 import json, os, re, subprocess, sys
 
