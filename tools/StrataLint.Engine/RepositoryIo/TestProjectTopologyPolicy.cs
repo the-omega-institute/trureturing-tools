@@ -76,7 +76,12 @@ internal static partial class RepositoryRules
     {
         IEnumerable<(string RelativePath, string FullPath)> paths = GitIndexRepositoryFiles.Enumerate(repositoryRoot);
         if (registeredSources is not null)
-            paths = paths.Concat(registeredSources.Select(file => (file.Key, file.Value)));
+        {
+            var present = paths.Select(file => file.RelativePath).ToHashSet(StringComparer.Ordinal);
+            paths = paths.Concat(registeredSources
+                .Where(file => !present.Contains(file.Key))
+                .Select(file => (file.Key, file.Value)));
+        }
 
         var files = paths.Where(file => file.RelativePath == EngineeringProjectSchema.ManifestPath
                 || file.RelativePath.EndsWith(".csproj", StringComparison.Ordinal)
