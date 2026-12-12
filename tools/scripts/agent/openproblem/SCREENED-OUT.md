@@ -350,8 +350,10 @@ Schinzel 假设 H。把界继续往上推(分段筛可达 10^10 量级)不改变
 R34 只取了两段各 60 题的样本。本轮把全库 1–1200 逐页取下并解析徽章,器与读数都入仓,
 以后选题不必再重取。
 
+在相邻的实验仓检出 [Erdős 页面调查脚本的固定版本](https://github.com/the-omega-institute/trureturing-experiments/blob/e463789c2efb9dadeb04194f03f30530ebf96ad6/experiments/erdos-page-surveys/author/erdos-badge-scan.py) 后，从本仓目录运行。
+
 ```
-$ python3 tools/scripts/agent/openproblem/erdos-badge-scan.py \
+$ python3 ../trureturing-experiments/experiments/erdos-page-surveys/author/erdos-badge-scan.py \
     --start 1 --end 1200 --cache <cache> --badges VERIFIABLE,FALSIFIABLE,DECIDABLE
 OPEN         582
 PROVED       331
@@ -402,8 +404,10 @@ Erdős–Graham,`FALSIFIABLE`:记 `[1,…,m] = lcm(1..m)`,是否对所有 `k ≥
 
   `∏ { q : q^a 是 (p_k, p_{k+1}) 内的素数幂 } < p_k`。
 
+在实验仓的固定版本中，用 Python 3.12 和 SymPy 1.14.0 从仓库根目录复算。[源码与环境](https://github.com/the-omega-institute/trureturing-experiments/blob/dd100907709389601051fac95402aec343bb5e0b/experiments/finite-number-theory/README.md)
+
 ```
-$ python3 tools/scripts/agent/openproblem/erdos458-lcm-gap-check.py 20000000
+$ python3 experiments/finite-number-theory/erdos458-lcm-gap-check.py 20000000
 primes below 20000000: 1270607
 prime powers q^a (a>=2) below 20000000: 732
   control k=1 p_k=2 p_(k+1)=3 prod=1 < p_k -> True
@@ -432,8 +436,10 @@ Erdős–Graham,`FALSIFIABLE`:是否对每个 `1 ≤ i < j ≤ n/2` 都存在素
 Kummer 定理给出 `v_p(C(n,i))` = 以 p 为基数做 `i + (n-i)` 的进位数,于是「p 整除 C(n,i)」不必造出
 任何二项式系数;每个 i 做一个素数位图,配对时取交。
 
+从实验仓根目录运行下面的命令。[固定版本的程序](https://github.com/the-omega-institute/trureturing-experiments/blob/e018a7fc8ff2c74d26b37b616991fe7a4c2e7257/experiments/erdos699-lucas/author/erdos699-binomial-gcd-check.py)
+
 ```
-$ python3 tools/scripts/agent/openproblem/erdos699-binomial-gcd-check.py 400
+$ python3 experiments/erdos699-lucas/author/erdos699-binomial-gcd-check.py 400
 control (stronger demand p>=j) first failure: (6, 1, 3)
   n<=100 ok / n<=200 ok / n<=300 ok / n<=400 ok
 result: no counterexample for n <= 400
@@ -747,7 +753,7 @@ r=9(K₈₂)四条 claim,均附 LRAT 证书。
 **结论**:r=5 至 r=9 的有限情形在 2026 年 7 月已由多方认领,不满足「无人 claim」的选题前提,出局。
 整题(∀r)仍开放,但其可有限判定的前几个情形已被扫过,剩下的是无界方向。
 
-`tools/scripts/agent/openproblem/erdos617.py` 的编码与对照阶梯保留作为可复用工具:
+[`erdos617.py`](https://github.com/the-omega-institute/trureturing-experiments/blob/e018a7fc8ff2c74d26b37b616991fe7a4c2e7257/experiments/erdos617/author/erdos617.py) 的编码与对照阶梯保留作为可复用工具:
 每条边一个颜色的 exactly-one,加每个 6-子集 × 每色一条长 15 的子句(1625 变元 / 1,151,150 子句),
 颜色置换对称性按首 r 条边破掉;自带对照为 `(r,n) = (2,5)`、`(3,9)`、`(5,25)` 必 SAT,
 `(3,10)`、`(4,17)` 必 UNSAT。同型的「r-染色使每个 K_{r+1} 见全色」判定问题可直接复用它。
