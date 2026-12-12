@@ -163,6 +163,10 @@ case "$cmd" in
     ;;
   status)
     lane="${1:-}"; [ -n "$lane" ] || die "usage: lane.sh status LANE"
+    if [ -f "$REPO/Meta/research-deposit/mise.toml" ]; then
+      exec mise --quiet -C "$REPO/Meta/research-deposit" exec http:trureturing-research-deposit -- \
+        /usr/bin/env -C "$PWD" trureturing-research-deposit --lane-status "$REPO" "$lane"
+    fi
     wt="$(lane_worktree "$lane")"; br="$(lane_branch "$lane")"
     printf 'lane           %s\nbranch         %s\nworktree       %s\n' "$lane" "$br" "$wt"
     if [ -d "$wt" ]; then
