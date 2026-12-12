@@ -25,7 +25,7 @@ wait_for_merge() {
     *) profile="$profile/source"; tool=cargo:chrono-harness/chrono-harness-pr ;;
   esac
   mise --quiet -C "$profile" exec "$tool" -- chrono-pr pr-merge-watch \
-    --host-root "$LANE" --repository the-omega-institute/trureturing --pr "$number" "$@" >&2
+    --host-root "$LANE" --repository the-omega-institute/trureturing --pr "$number" --no-deadline "$@" >&2
 }
 
 if [ -z "${LAND_PARTICIPATION_HELD:-}" ] && [ -z "${LAND_VALIDATION_HELD:-}" ]; then
