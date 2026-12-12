@@ -105,6 +105,18 @@ dispatch_seat() {  # flight stage brief worktree
   local flight="$1" stage="$2" brief="$3" wt="$4"
   [ -f "$brief" ] || die "brief not found: $brief"
   [ -d "$wt" ] || die "worktree not found: $wt"
+  local profile="$REPO/Meta/research-seat-attempt" role
+  if [ -f "$profile/mise.toml" ] && grep -Fqx '[tasks.dispatch-lane-seat]' "$profile/mise.toml"; then
+    case "$stage" in
+      thinking) role=probe ;;
+      implementation) role=build ;;
+      review) role="$seat" ;;
+    esac
+    case "$brief" in /*) ;; *) brief="$PWD/$brief" ;; esac
+    case "$wt" in /*) ;; *) wt="$PWD/$wt" ;; esac
+    mise --quiet -C "$profile" run dispatch-lane-seat -- "$REPO" "$lane" "$role" "$brief" "$wt"
+    return $?
+  fi
   local attempt; attempt="$(next_attempt "$flight")"
   note "dispatching $flight attempt $attempt stage=$stage worktree=$wt"
   bash "$DISPATCH" "$flight" "$attempt" "$brief" "$wt" "$stage" 0 10
@@ -150,6 +162,9 @@ case "$cmd" in
     ;;
   verdicts)
     lane="${1:-}"; [ -n "$lane" ] || die "usage: lane.sh verdicts LANE"
+    if [ -f "$REPO/Meta/research-seat-attempt/mise.toml" ] && grep -Fqx '[tasks.dispatch-lane-seat]' "$REPO/Meta/research-seat-attempt/mise.toml"; then
+      exec mise --quiet -C "$REPO/Meta/research-seat-attempt" exec http:trureturing-seat-attempt -- trureturing-seat-attempt --lane-verdicts "$lane"
+    fi
     for f in "$LANE_FLIGHT_PREFIX-probe-$lane" "$LANE_FLIGHT_PREFIX-b-$lane" \
              "$LANE_FLIGHT_PREFIX-rev-$lane-arch" "$LANE_FLIGHT_PREFIX-rev-$lane-qual" \
              "$LANE_FLIGHT_PREFIX-rev-$lane-tests"; do
