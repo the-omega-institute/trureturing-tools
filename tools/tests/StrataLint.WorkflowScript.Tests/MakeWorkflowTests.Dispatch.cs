@@ -148,7 +148,6 @@ public sealed partial class MakeWorkflowTests
         Assert.Contains("WORKTREE_DEST = $(if $(DEST)", makefile, StringComparison.Ordinal);
         Assert.DoesNotContain("$(origin PATH)", makefile, StringComparison.Ordinal);
         Assert.DoesNotContain("$(PATH)", makefile, StringComparison.Ordinal);
-        Assert.Contains(PrOpenScriptPath, Recipe(makefile, "pr-open"), StringComparison.Ordinal);
         Assert.Contains("--head \"$(HEAD)\"", Recipe(makefile, "pr-open"), StringComparison.Ordinal);
         Assert.DoesNotContain("pr-update", makefile, StringComparison.Ordinal);
         var forwarded = new[] { "filemap-conform", "compiled-judge-test" };
@@ -170,8 +169,6 @@ public sealed partial class MakeWorkflowTests
         var openRecipe = Recipe(makefile, "pr-open");
         var watchRecipe = Recipe(makefile, "pr-watch");
 
-        Assert.Single(Regex.Matches(openRecipe, Regex.Escape(PrOpenScriptPath)));
-        Assert.Single(Regex.Matches(watchRecipe, Regex.Escape(PrWatchScriptPath)));
         Assert.Contains("AUTO_MERGE ?= 1", makefile, StringComparison.Ordinal);
         Assert.Contains("pr: pr-open", makefile, StringComparison.Ordinal);
         Assert.Contains("$(if $(filter 1,$(DRAFT)),--draft,", openRecipe, StringComparison.Ordinal);
@@ -235,20 +232,6 @@ public sealed partial class MakeWorkflowTests
         }
 
         Assert.Contains("$(HERE)/scripts/dotnet-build.sh", Recipe(makefile, "dotnet"), StringComparison.Ordinal);
-        Assert.Equal(
-            "\t@PYTHONDONTWRITEBYTECODE=1 PYTORCH_ENABLE_MPS_FALLBACK=0 uv run --python 3.12 --with torch==2.8.0 --with numpy==2.0.2 --with python-flint==0.8.0 python \"$(HERE)/scripts/agent/xi_quantization.py\" " +
-            "--mode \"$(XI_MODE)\" --first \"$(XI_FIRST)\" --last \"$(XI_LAST)\" --chunk \"$(XI_CHUNK)\" --precision \"$(XI_PRECISION)\" --digits \"$(XI_DIGITS)\" --state-dir \"$(XI_STATE)\" --report \"$(XI_REPORT)\"",
-            Recipe(makefile, "xi-quantization"));
-        Assert.Equal(
-            "\t@python3 -B \"$(HERE)/scripts/agent/test_xi_quantization.py\"",
-            Recipe(makefile, "xi-quantization-test"));
-        foreach (var script in new[] { "xi_quantization.py", "test_xi_quantization.py" })
-        {
-            Assert.True(File.Exists(Path.Combine(root, "tools", "scripts", "agent", script)));
-        }
-        var helpRecipe = Recipe(makefile, "help");
-        Assert.Contains("make -C tools xi-quantization [", helpRecipe, StringComparison.Ordinal);
-        Assert.Contains("make -C tools xi-quantization-test ", helpRecipe, StringComparison.Ordinal);
         var testRecipe = Recipe(makefile, "test");
         Assert.Contains("TEST_PROJECT ?= $(HERE)/StrataLint.sln", makefile, StringComparison.Ordinal);
         Assert.Contains("scripts/dotnet-test.sh\" \"$(SELECTED_TEST_PROJECT)\"", testRecipe, StringComparison.Ordinal);

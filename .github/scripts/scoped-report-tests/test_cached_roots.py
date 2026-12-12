@@ -8,7 +8,7 @@ from unittest.mock import patch
 import zipfile
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path.cwd() / "tools/lean-inspector"))
 import cached_roots as cache
 import materials
 import publication

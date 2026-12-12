@@ -608,15 +608,29 @@ class Remote:
                 payload.replace(path)
                 return
 
-    def fetch(self, tag, asset, path):
+    def fetch(self, tag, asset, path, *, report_digest=None):
         digest = (asset.get('digest') or '').removeprefix('sha256:')
         if asset.get('state') != 'uploaded' or not valid_digest(digest):
             raise ValueError('incomplete Release asset: ' + asset['name'])
         with path.open('wb') as output:
             for block in self.http.asset(asset, tag):
                 output.write(block)
-        if path.stat().st_size != asset['size'] or host.archive_sha(path, self.deadline) != digest:
+        config = os.environ.get('TRURETURING_REPORT_READBACK_ROOT')
+        if report_digest is not None and config:
+            result = subprocess.run(
+                ['mise', '-C', config, 'exec', 'http:chrono-host-release', '--', 'chrono-host-release',
+                 'verify-release-readback', CANDIDATE, report_digest, str(path.resolve())],
+                input=json_body(asset), stdout=subprocess.PIPE, check=True,
+                timeout=None if self.deadline is None else host.remaining(self.deadline))
+            if result.stdout != (report_digest + '\n').encode('ascii'):
+                raise ValueError('unexpected report index digest from chrono-host-release')
+            return result.stdout[:-1].decode('ascii')
+        if path.stat().st_size != asset['size']:
             raise ValueError('Release asset readback differs from metadata')
+        actual = host.archive_sha(path, self.deadline)
+        if actual != digest:
+            raise ValueError('Release asset readback differs from metadata')
+        return actual
 
     def confirmed(self, rows):
         config = os.environ.get('TRURETURING_CACHE_INVENTORY_ROOT')
@@ -846,7 +860,11 @@ class Remote:
             legacy_key = plan['mathlib'] + '-' + name
             expected.setdefault(legacy_key + '.tar.gz', (name, dict(row, key=legacy_key, asset=legacy_key + '.tar.gz')))
         result = {}
+        owned_reports = {}
+        conflicting_reports = set()
+        version = plan['version']
         for tag, assets in self.candidates(plan):
+            owned_report = self.kind == 'report' and (tag == version or tag.startswith(version + '-part-'))
             for name in expected.keys() & assets.keys():
                 shard, row = expected[name]
                 asset = assets[name]
@@ -855,8 +873,19 @@ class Remote:
                         or asset['size'] <= 0 or not self.matches_checkpoint(tag, asset, row['fingerprint'])):
                     continue
                 candidate = {**row, 'sha256': digest, 'bytes': asset['size'], 'version': tag}
-                if result.setdefault(shard, candidate)['sha256'] != digest:
+                if owned_report and owned_reports.setdefault(shard, candidate)['sha256'] != digest:
                     raise ValueError('conflicting partials for module shard: ' + shard)
+                if result.setdefault(shard, candidate)['sha256'] != digest:
+                    if self.kind != 'report':
+                        raise ValueError('conflicting partials for module shard: ' + shard)
+                    conflicting_reports.add(shard)
+        # Only an archive bound to this publication resolves a disagreement across sources.
+        for shard in sorted(conflicting_reports):
+            candidate = owned_reports.get(shard)
+            if candidate is None:
+                raise ValueError('conflicting partials for module shard: ' + shard)
+            self.require_source_tag(candidate['version'])
+            result[shard] = candidate
         return result
 
     def save(self, plan, name, path, row):
@@ -1123,9 +1152,12 @@ class Remote:
             path.write_bytes(data)
             version, asset = self.stage(index['version'], CANDIDATE, path, digest)
             readback = Path(stage) / 'readback'
-            self.fetch(version, asset, readback)
+            verified = self.fetch(version, asset, readback, report_digest=digest if self.kind == 'report' else None)
             key = 'lean-module-index-' + source + self.suffix
-            self.actions('put', key, digest, path)
+            self.actions('put', key, verified, readback)
+            if self.kind == 'report' and (output := os.environ.get('GITHUB_OUTPUT')):
+                with open(output, 'a') as stream:
+                    print('report_sha256=' + verified, file=stream)
 
     def publish(self, index):
         self.stage_index(index)

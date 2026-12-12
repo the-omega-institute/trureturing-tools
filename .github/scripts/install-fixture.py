@@ -29,12 +29,28 @@ retired_contracts = {
 }
 lines = [line for line in lines if not any(f'pattern = "{path}"' in line for path in retired_contracts)]
 for retired in (
+        "tools/ARCHITECTURE.md",
+        "tools/scripts/**/*.c",
+        "tools/scripts/**/*.metal",
+        "tools/scripts/agent/gpu5040/README.md",
+        "tools/scripts/agent/prime_slab_cpu.py",
+        "tools/scripts/agent/prime_slab_search.py",
+        "tools/scripts/agent/prime_slabs/CPU.md",
+        "tools/scripts/agent/test_prime_slab_search.py",
+        "tools/scripts/agent/test_xi_quantization.py",
+        "tools/scripts/agent/xi_quantization.py",
+        "tools/scripts/agent/germ_jet_certificate.py",
+        "tools/Architecture/HARDCODE-LEDGER.md",
         "tools/consumer/tests/*.py",
+        "tools/lean-inspector/README.md",
+        "tools/lean-inspector/tests/test_cached_roots.py",
         "tools/lean-inspector/tests/test_program_inputs.py",
         "tools/lean-inspector/tests/test_report_trace.py",
         "tools/lean-inspector/tests/test_report_workspace.py",
         "tools/scripts/agent/integration-mirror-test.sh",
+        "tools/scripts/agent/research_readouts/README.md",
         "tools/scripts/lean-fork-contribute/tests/*.py",
+        "tools/scripts/pr.sh",
         "tools/scripts/workflow/ci-entry-test.sh",
         "tools/scripts/workflow/ci-entry.sh",
         "tools/scripts/workflow/ci_required.py",
@@ -48,24 +64,26 @@ for retired in (
         "tools/scripts/worktree/test_lean_generation_plan.py",
         "tools/scripts/worktree/test_lean_generation_seed.py",
         "tools/scripts/worktree/test_lean_module_cache.py",
+        "tools/scripts/worktree/test_lean_module_remote.py",
         "tools/scripts/worktree/test_lean_module_shards.py",
         "tools/scripts/worktree/test_lean_release_volumes.py",
         "tools/scripts/worktree/test_restore_observations.py",
+        "tools/tests/StrataLint.PrScript.Tests/**/*.cs",
+        "tools/tests/StrataLint.PrScript.Tests/**/*.csproj",
+        "tools/tests/StrataLint.PrScript.Tests/**/*.json",
 ):
     declarations = [line for line in lines if f'pattern = "{retired}"' in line]
     if len(declarations) > 1:
         raise ValueError(f"duplicate FILEMAP pattern in fixture: {retired}")
     if declarations:
         lines.remove(declarations[0])
-for owner, added in (
-        ("tools/lean-inspector/scoped.py", "tools/lean-inspector/cached_roots.py"),
-        ("tools/lean-inspector/tests/test_streaming.py", "tools/lean-inspector/tests/test_cached_roots.py")):
-    declaration, = (line for line in lines if f'pattern = "{owner}"' in line)
-    required = declaration.replace(f'pattern = "{owner}"', f'pattern = "{added}"')
-    if required not in lines:
-        index = next(i for i, line in enumerate(lines)
-                     if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
-        lines.insert(index, required)
+owner, added = "tools/lean-inspector/scoped.py", "tools/lean-inspector/cached_roots.py"
+declaration, = (line for line in lines if f'pattern = "{owner}"' in line)
+required = declaration.replace(f'pattern = "{owner}"', f'pattern = "{added}"')
+if required not in lines:
+    index = next(i for i, line in enumerate(lines)
+                 if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
+    lines.insert(index, required)
 # Register the independent contract component used by the installed xUnit project.
 contract_pin = Path("Meta/cache-publish-contracts/mise.toml")
 installed_pin = fixture / contract_pin
@@ -76,7 +94,12 @@ if contract_row not in lines:
     at = next(i for i, line in enumerate(lines) if line.startswith('  { pattern = "') and line.split('"', 2)[1] > str(contract_pin))
     lines.insert(at, contract_row)
 filemap.write_text("".join(lines))
-subprocess.run(["git", "add", "--", lock, filemap, installed_pin], cwd=fixture, check=True)
+projects = fixture / "Meta/engineering-projects.json"
+registry = json.loads(projects.read_bytes())
+registry["projects"] = [entry for entry in registry["projects"]
+                        if entry["path"] != "tools/tests/StrataLint.PrScript.Tests/StrataLint.PrScript.Tests.csproj"]
+projects.write_text(json.dumps(registry, indent=2, ensure_ascii=False) + "\n")
+subprocess.run(["git", "add", "--", lock, filemap, installed_pin, projects], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
                 "commit", "--allow-empty", "-qm", "Test the candidate release"], cwd=fixture, check=True)
 subprocess.run([sys.executable, "-I", "-B", ".github/scripts/install-tools.py", "--archive",

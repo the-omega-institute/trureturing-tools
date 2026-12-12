@@ -29,8 +29,6 @@ public sealed partial class MakeWorkflowTests
         "tools/scripts/update-renderer-contract.sh";
     private const string ToolsMakefilePath = "tools/Makefile";
     private const string CheckFastFilterVariable = "CHECK_FAST_FILTER :=";
-    private const string PrOpenScriptPath = "tools/scripts/pr.sh open";
-    private const string PrWatchScriptPath = "tools/scripts/pr.sh watch";
 
     private static readonly string[] RootTargets =
     [
@@ -96,16 +94,6 @@ public sealed partial class MakeWorkflowTests
         "update-renderer-contract",
         "clean-lanes",
         "clean-all",
-        "xi-quantization",
-        "xi-quantization-test",
-        "prime-slab-search",
-        "prime-slab-test",
-        "prime-slab-device-test",
-        "prime-slab-verify",
-        "prime-slab-mutation-test",
-        "prime-slab-cpu",
-        "prime-slab-cpu-test",
-        "prime-slab-cpu-mutation-test",
     ];
 
     [Fact]

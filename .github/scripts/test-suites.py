@@ -22,6 +22,8 @@ STANDALONE = (
     "Trureturing.Truth.Tests",
 )
 
+PREPARED_PROJECTS = frozenset(("StrataLint.Engineering.Tests", "StrataLint.TestEvidence.Tests"))
+
 PERFORMANCE_GOALS = Path(__file__).with_name("ci-performance.json")
 
 FOURIER_MODULES = ("D5.S3.Fourier.IntegerCharacterCoercivity",
@@ -63,10 +65,14 @@ def standalone():
     install_lean()
     for suite in ("test_lean_cache_generation.py", "test_lean_generation_*.py"):
         check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/generation-tests", "-p", suite)
-    check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/worktree", "-p", "test_lean_module_*.py")
     check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/worktree-tests", "-p", "test_lean_module_*.py")
     for name in STANDALONE:
-        test_project(name, "--no-build")
+        if name in PREPARED_PROJECTS:
+            assembly = Path("tools/tests") / name / "bin/Release/net10.0" / (name + ".dll")
+            check("mise", "--quiet", "-C", ".github/admission-projects", "exec", "--", "/usr/bin/env",
+                  "-C", str(Path.cwd()), "trureturing-admission", "project-test", "--built-assembly", str(assembly))
+        else:
+            test_project(name, "--no-build")
     for proof in ("banned-api-proof", "capability-proof"):
         check("make", "-C", "tools", "compile-proof", f"PROOF={proof}")
     check("bash", ".github/scripts/standalone-git-tests/integration-mirror-test.sh")
@@ -129,7 +135,8 @@ def contract(shard):
     elif shard in LEAN_CLASSES or shard == "remaining":
         install_lean()
         if shard == "scoped":
-            for suite in ("test_report_trace.py", "test_report_workspace.py", "test_program_inputs.py"):
+            for suite in ("test_report_trace.py", "test_report_workspace.py", "test_program_inputs.py",
+                          "test_cached_roots.py"):
                 check(sys.executable, "-B", str(Path(__file__).with_name("scoped-report-tests").resolve() / suite), "-v")
             check(sys.executable, "-B", "-m", "unittest", "discover", "-s",
                   str(Path(__file__).with_name("worktree-tests").resolve()), "-p", "test_restore_observations.py")
