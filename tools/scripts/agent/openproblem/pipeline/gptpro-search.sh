@@ -19,7 +19,12 @@ B=$OP_SCRATCH/briefs/gptpro-search-$ID.md
 O=$OP_SCRATCH/results/gptpro-search-$ID.out
 G=$OP_SCRATCH/logs/gptpro-search-$ID
 bash "$OP_REPO/tools/scripts/agent/openproblem/render-search-brief.sh" "nyxid-oracle:${OP_NAME_PREFIX}gptpro-search-$ID" "$B" "$track" "$window" || exit $?
-{ printf '\n'; cat "$selection"; printf '\n'; cat "$exclusions"; printf '\n'; } >> "$B" || op_fail 16 IO_ERROR brief
+if [ -f "$OP_REPO/Meta/search-sections/mise.toml" ]; then
+  mise -C "$OP_REPO/Meta/search-sections" exec http:trureturing-scribe-search-sections -- \
+    trureturing-scribe search-sections "$selection" "$exclusions" >> "$B" || op_fail 16 IO_ERROR brief
+else
+  { printf '\n'; cat "$selection"; printf '\n'; cat "$exclusions"; printf '\n'; } >> "$B" || op_fail 16 IO_ERROR brief
+fi
 echo "BRIEF_BYTES $(wc -c < "$B")"
 ask() { op_gptpro_ask "$B" "$O" > "$1" 2>&1; rc=$?; tail -1 "$1"; }
 archive() {
