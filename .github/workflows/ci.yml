@@ -80,6 +80,14 @@ jobs:
         with:
           path: ~/.elan
           key: tools-lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('fixture/lean-toolchain') }}
+      - name: Install the research readouts for the workflow-script tests
+        if: matrix.shard == '0'
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        with:
+          version: '2026.11.12'
+          working_directory: fixture/tools/consumer/research-readouts
+          cache: false
+          env: false
       - name: Exercise candidate tools against the consumer fixture
         working-directory: fixture
         env:
