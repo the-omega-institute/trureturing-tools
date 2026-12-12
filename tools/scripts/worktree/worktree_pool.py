@@ -1,10 +1,15 @@
 """Age/stale worktree allocation and release."""
+from contextlib import contextmanager
+import errno
+import json
+import os
+import socket
 from pathlib import Path
 import subprocess
 import time
 from types import SimpleNamespace
 
-from worktree_protocol import (GitFailure, Refused, clear_matching_stale, common as protocol_common, git, git_environment,
+from worktree_protocol import (GitFailure, Refused, worktree_component_command, clear_matching_stale, common as protocol_common, git, git_environment,
                                head_committer_time, head_oid, identity, install_pinned_tools, inventory,
                                mark_stale, reuse, stale_head, value)
 from worktree_preservation import qualify, registered_committer_time, remove_registered
@@ -94,10 +99,45 @@ def _allocate(source, path, options, base, expected):
                 dotnet_restore="skipped" if options.skip_restore else "restored")
 
 
-def claim(options):
-    from worktree_maintenance import lease, notify
+@contextmanager
+def _native_lease(command):
+    receiver, sender = socket.socketpair()
+    with receiver:
+        with sender:
+            result = subprocess.run(command, stdout=sender, stderr=subprocess.PIPE, env=git_environment())
+        if result.returncode == 75:
+            raise BlockingIOError(errno.EWOULDBLOCK, os.strerror(errno.EWOULDBLOCK))
+        if result.returncode:
+            raise OSError(result.stderr.decode(errors="replace").strip() or "maintenance coordinator unavailable")
+        marker, descriptors, flags, _ = socket.recv_fds(receiver, 1, 1)
+        try:
+            if marker != b"L" or len(descriptors) != 1 or flags & socket.MSG_CTRUNC:
+                raise OSError("incomplete maintenance lease transfer")
+            os.set_inheritable(descriptors[0], False)
+            yield
+        finally:
+            for descriptor in descriptors:
+                os.close(descriptor)
+
+
+def _native_notification(source):
     try:
+        result = subprocess.run(worktree_component_command(source, "host-maintenance-notify"),
+                                capture_output=True, check=False, env=git_environment())
+        return json.loads(result.stdout)
+    except (OSError, ValueError) as error:
+        return dict(status="unavailable", reason=str(error))
+
+
+def claim(options):
+    command = worktree_component_command(options.source, "acquire-maintenance-lease")
+    if command is not None:
+        transaction = _native_lease(command)
+        notify = _native_notification
+    else:
+        from worktree_maintenance import lease, notify
         transaction = lease(options.source, blocking=False)
+    try:
         transaction.__enter__()
     except OSError as error:
         maintenance = notify(options.source)
@@ -109,15 +149,14 @@ def claim(options):
                         "worker": "busy" if isinstance(error, BlockingIOError) else "unavailable",
                         "reason": str(error)})
     try:
-        result = _claim_available(options)
+        result = _claim_available(options, command is not None)
     finally:
         transaction.__exit__(None, None, None)
         maintenance = notify(options.source)
     return result | {"maintenance": maintenance}
 
 
-def _claim_available(options):
-    from worktree_maintenance import initialization
+def _claim_available(options, native_lease=False):
     rows = inventory(options.source)
     main = _main_path(rows)
     # The requested source may itself expire or be reassigned. Shared refs and
@@ -142,8 +181,16 @@ def _claim_available(options):
             continue
         try:
             if options.path is None and (initializing_path is None or not _same(path, initializing_path)):
-                with initialization(options.source, path):
-                    pass
+                if native_lease:
+                    probe = worktree_component_command(options.source, "with-initialization-lease",
+                                                       "--path", str(path), "--", "/usr/bin/true")
+                    result = subprocess.run(probe, capture_output=True, check=False, env=git_environment())
+                    if result.returncode:
+                        raise OSError(result.stderr.decode(errors="replace").strip())
+                else:
+                    from worktree_maintenance import initialization
+                    with initialization(options.source, path):
+                        pass
             current, _ = identity(options.source, path, snapshot=snapshot)
             age = _age(path, now)
             head = head_oid(path)
