@@ -1,4 +1,18 @@
 #!/usr/bin/env python3
+if __name__ == "__main__":
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    repository = Path(__file__).resolve().parents[5]
+    profile = repository / "Meta/final-ci-reading"
+    if sys.argv[1:] != ["--selftest"] and (profile / "mise.toml").is_file():
+        sys.exit(subprocess.call(
+            ["mise", "-C", str(profile), "exec", "http:trureturing-final-ci", "--",
+             "/usr/bin/env", "-C", os.getcwd(), "trureturing-final-ci", *sys.argv[1:]],
+            env={**os.environ, "TRURETURING_RESEARCH_REPOSITORY": str(repository)}))
+
 """Render final required-CI readings at a delivered PR head."""
 from common import Context, entry, fail
 def main(argv):

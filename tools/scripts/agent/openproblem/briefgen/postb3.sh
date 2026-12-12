@@ -6,6 +6,12 @@ if [ "${1:-}" = --selftest ]; then
   python3 "$BRIEF_ENTRY_DIR/selftest.py" "${BASH_SOURCE[0]}"
   exit $?
 fi
+POSTB_REPOSITORY=$(cd "$BRIEF_ENTRY_DIR/../../../../.." && pwd -P)
+if [ -f "$POSTB_REPOSITORY/Meta/postb-readiness/mise.toml" ]; then
+  export TRURETURING_RESEARCH_REPOSITORY="$POSTB_REPOSITORY"
+  exec mise -C "$POSTB_REPOSITORY/Meta/postb-readiness" exec http:trureturing-postb-ready http:trureturing-scribe-codex-review-round -- \
+    /usr/bin/env -C "$PWD" trureturing-postb-ready "$@"
+fi
 . "$BRIEF_ENTRY_DIR/common.sh"
 [ "$#" = 2 ] || op_fail 10 USAGE 'postb3.sh LANE PR'
 L=$1; PR=$2

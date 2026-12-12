@@ -162,7 +162,7 @@ proved; A049473 held to n = 300 and was Rayleigh instantiated.
 ## After dispatch
 
 Judgement form (§3.2) is checked by a read-only review seat **before** the freeze, using
-`templates/judgement-form-check-template.md`. Editing a `.lean` after `ledger-align` has written
+[judgement-form review template](https://github.com/the-omega-institute/trureturing-harness-scribe/releases/download/scribe-judgement-form-v0.1.0-alpha.1.pr.134/judgement-form-check-template.md). Editing a `.lean` after `ledger-align` has written
 the state pin collides with SL-008, so the only remedy is to discard the deposit and run the
 whole chain again. One lane was lost that way before the stage existed.
 

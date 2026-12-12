@@ -1,4 +1,18 @@
 #!/usr/bin/env python3
+if __name__ == '__main__':
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    repository = Path(__file__).resolve().parents[5]
+    profile = repository / 'Meta/search-exclusions'
+    if sys.argv[1:] != ['--selftest'] and (profile / 'mise.toml').is_file():
+        sys.exit(subprocess.call(
+            ['mise', '-C', str(profile), 'exec', 'http:trureturing-scribe-search-exclusions',
+             '--', '/usr/bin/env', '-C', os.getcwd(), 'trureturing-scribe', 'compact-search-exclusions', *sys.argv[1:]],
+            env={**os.environ, 'SCRIBE_REVIEW_REPOSITORY': str(repository)}))
+
 'Portable exclusions compact. See the openproblem README for inputs.'
 from common import Context, REPO, entry
 

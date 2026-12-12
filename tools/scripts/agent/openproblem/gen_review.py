@@ -15,6 +15,15 @@ def render_review(template, values):
     return re.sub(r'__[A-Z][A-Z0-9_]*__', replace, template)
 
 def legacy(argv):
+    import os
+    import subprocess
+    repo = Path(__file__).resolve().parents[4]
+    profile = repo / 'Meta/review-briefs'
+    if (profile / 'mise.toml').is_file():
+        return subprocess.call(
+            ['mise', '-C', str(profile), 'exec', 'http:trureturing-scribe-review-briefs',
+             '--', '/usr/bin/env', '-C', os.getcwd(), 'trureturing-scribe', 'review-briefs', *argv[1:]],
+            env={**os.environ, 'SCRIBE_REVIEW_REPOSITORY': str(repo)})
     ctx = Context(required=('gh',))
     import sys, subprocess, pathlib, re
     if len(argv) != 8:
@@ -72,6 +81,14 @@ def main(argv):
             return subprocess.call(['/bin/bash', script, lane, pr, branch, wt, envelope, target, last])
         if not last.isdigit() or int(last) < 1:
             fail(13, 'positive round required')
+        import os
+        repo = Path(__file__).resolve().parents[4]
+        profile = repo / 'Meta/codex-review-round'
+        if (profile / 'mise.toml').is_file():
+            return subprocess.call(
+                ['mise', '-C', str(profile), 'exec', 'http:trureturing-scribe-codex-review-round',
+                 '--', '/usr/bin/env', '-C', os.getcwd(), 'trureturing-scribe', 'prepare-codex-reviews', *argv[2:]],
+                env={**os.environ, 'SCRIBE_REVIEW_REPOSITORY': str(repo)})
         for nyx, roles in [('quality', ('architecture', 'tests')), ('architecture', ('quality',))]:
             rc = subprocess.call(['/bin/bash', script, lane, pr, branch, wt, envelope, target, nyx])
             if rc:

@@ -41,7 +41,7 @@
     "scratch/briefs/review-sample-tests.md": "b87ed82b35af5a7773c48c9b8d8b616dfbb3aaf47969b9ca71c7d7ecc7d5fc44"
   },
   "gen_stage_briefs.py": {
-    "scratch/briefs/mirror-check-sample.md": "79b13c12c24e75cdea877a86630dd9165e4c85ae9b7cce8df785b1f965e6f71f",
+    "scratch/briefs/mirror-check-sample.md": "b807836b49a867dc4ee9a92ae0bc431c208a396e76f069d796d8a371a1c5768e",
     "scratch/briefs/impl-op-w1-sample.stageB.md": "c3a17c79be191a213db1da8190cd39b2bc95571d16500296581fc758d7f6ab79",
     "scratch/briefs/impl-op-w1-sample.stageA.md": "588e97dbf42ef4dbf0eb7ddf61de0f640ee354b2d4c25d507ee17fd0e65cf541"
   },
@@ -73,14 +73,14 @@
     "scratch/briefs/review-sample-tests.md": "b87ed82b35af5a7773c48c9b8d8b616dfbb3aaf47969b9ca71c7d7ecc7d5fc44"
   },
   "rework_brief.py": {
-    "scratch/briefs/rework-sample.md": "9510557752fdafd37e3423e73f0bb8980c540da48d3bcad9d079e2309967787c"
+    "scratch/briefs/rework-sample.md": "c7241352c08b2bf2c3578e7408e58ffbabc51bb5be1f3fe64de6b01a04cccc67"
   },
   "stageb_prep.sh": {
-    "scratch/briefs/impl-op-w1-sample.stageB.filled.md": "0cd75a7b4c3bad3fceb35ae3e67326f0d4171c3dcfd58709b7a6cb685497386f"
+    "scratch/briefs/impl-op-w1-sample.stageB.filled.md": "177c23df7928c9c1ca803c9f0413b9ecc3678dcc52a75613d91e818febec1e17"
   },
   "stages.sh": {
-    "scratch/briefs/mirror-check-sample.md": "e47408206734d24608ceca7b872196f205d25c7dcaa0273d73c15c98a80fc2bb",
-    "scratch/briefs/impl-op-w1-sample.stageB.md": "67cccf69c32464e960882260102100fb5a12e48dc3a8acebdd329c6c70bdd1ec",
+    "scratch/briefs/mirror-check-sample.md": "bac11b209746d9cc173aea9def35d37735ec8beb0fdf41668385beee172c5129",
+    "scratch/briefs/impl-op-w1-sample.stageB.md": "44ced5f583e183603a44b4b611fec6a4e41ba08092c2db45a7c2af3feb7aaf9a",
     "scratch/briefs/impl-op-w1-sample.stageA.md": "9df3809ef7eed8217302755e07fc1ada8add4922d9011735c3fd4d10db575dc8",
     "scratch/briefs/impl-op-w1-sample.md": "82e4d0dd2ea2996d862eb81dfb60e8c7a17a1a1e770add132c59ff6111b62716"
   },
@@ -88,19 +88,19 @@
     "capture.md": "e032d4e10774a54af596dd9562af2ac8d8be6c3da007f7744899a749a907f67a"
   },
   "gen_stage_briefs.py:defaults": {
-    "scratch/briefs/mirror-check-sample.md": "e47408206734d24608ceca7b872196f205d25c7dcaa0273d73c15c98a80fc2bb",
-    "scratch/briefs/impl-op-w1-sample.stageB.md": "ccf003fd2a7edc62fdb34488ec911c66ef358e67d0c7b6c44bf157fa635ae9a8",
+    "scratch/briefs/mirror-check-sample.md": "bac11b209746d9cc173aea9def35d37735ec8beb0fdf41668385beee172c5129",
+    "scratch/briefs/impl-op-w1-sample.stageB.md": "ae0c7b39c45dd2cd129b06b9a4eee867fb1d1dbeee50ff7822b17f50c67e0d6e",
     "scratch/briefs/impl-op-w1-sample.stageA.md": "863a733245a45dca7d769554e5df1c11b5a94c4ffac31da880ecb4653e2ef91c",
     "scratch/briefs/impl-op-w1-sample.md": "5a3fd2e8ae1b64fa181c58d9e355d60732f35aa9890ca6d0be278228d77e7a17"
   },
   "fill_mirror_fixes.py:defaults": {
-    "scratch/briefs/mirror-check-sample.md": "e47408206734d24608ceca7b872196f205d25c7dcaa0273d73c15c98a80fc2bb",
-    "scratch/briefs/impl-op-w1-sample.stageB.md": "ccf003fd2a7edc62fdb34488ec911c66ef358e67d0c7b6c44bf157fa635ae9a8",
-    "scratch/briefs/impl-op-w1-sample.stageA.md": "474ffc8215ba2e3c98ea511b248242b9da6043b1b3b5136416183df7428f05c0",
-    "scratch/briefs/impl-op-w1-sample.md": "2c8298e1224555ed17ee4abdbaec680e514f302532c2569b7ee1212399a98602",
-    "scratch/briefs/impl-op-w1-sample.stageB.filled.md": "b021c1e4b9e9f9717b0e7678fbc5b41475be34eaedd2ef3008e4d36c09383032"
+    "scratch/briefs/mirror-check-sample.md": "bac11b209746d9cc173aea9def35d37735ec8beb0fdf41668385beee172c5129",
+    "scratch/briefs/impl-op-w1-sample.stageB.md": "ae0c7b39c45dd2cd129b06b9a4eee867fb1d1dbeee50ff7822b17f50c67e0d6e",
+    "scratch/briefs/impl-op-w1-sample.stageA.md": "863a733245a45dca7d769554e5df1c11b5a94c4ffac31da880ecb4653e2ef91c",
+    "scratch/briefs/impl-op-w1-sample.md": "5a3fd2e8ae1b64fa181c58d9e355d60732f35aa9890ca6d0be278228d77e7a17",
+    "scratch/briefs/impl-op-w1-sample.stageB.filled.md": "9a8352bc1e3a48f0ca44e82b85bedf233b6625d3437b5e645235a6b1ddd9a5cd"
   },
   "rework_brief.py:defaults": {
-    "scratch/briefs/rework-sample.md": "9510557752fdafd37e3423e73f0bb8980c540da48d3bcad9d079e2309967787c"
+    "scratch/briefs/rework-sample.md": "c7241352c08b2bf2c3578e7408e58ffbabc51bb5be1f3fe64de6b01a04cccc67"
   }
 }
