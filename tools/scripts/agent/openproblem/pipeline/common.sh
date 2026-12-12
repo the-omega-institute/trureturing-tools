@@ -35,7 +35,14 @@ op_main() {
 op_snapshot() {
   OP_PS=$(ps -axo pid=,ppid=,command=) && [ -n "$OP_PS" ] || return 1
 }
-op_process() { printf '%s\n' "$OP_PS" | op_data "$@"; }
+op_process() {
+  if [ "$1" = gate ] && [ -f "$OP_REPO/Meta/research-seat-gate/mise.toml" ]; then
+    shift
+    printf '%s\n' "$OP_PS" | mise -C "$OP_REPO/Meta/research-seat-gate" exec http:trureturing-seat-gate -- trureturing-seat-gate "$@"
+  else
+    printf '%s\n' "$OP_PS" | op_data "$@"
+  fi
+}
 op_lock() {
   local lock=$1 rounds=${2:-$OP_LOCK_ROUNDS} i=0
   while [ "$i" -lt "$rounds" ]; do
