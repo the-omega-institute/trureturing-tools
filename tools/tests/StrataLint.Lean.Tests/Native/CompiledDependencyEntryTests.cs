@@ -17,9 +17,8 @@ public sealed class CompiledDependencyEntryTests
     private static void Run(string scenario)
     {
         var root = TestRepositoryLayout.FindRoot();
-        var result = TestProcessRunner.Run("python3", ["-B",
-            Path.Combine(root, "tools/scripts/agent/research_readouts/test_compiled_dependencies.py"),
-            "DependencyEntryTests." + scenario], root, TestBudgets.ReportSupervisorHangGuard, 1024 * 1024);
+        var result = TestProcessRunner.Run("make", ["--no-print-directory", "-C", "tools",
+            "compiled-dependencies-test", "DEPENDENCY_CASE=DependencyEntryTests." + scenario], root, TestBudgets.ReportSupervisorHangGuard, 1024 * 1024);
         Assert.True(result.ExitCode == 0, "[FAIL] " + scenario + ": "
             + Encoding.UTF8.GetString(result.StandardOutput) + Encoding.UTF8.GetString(result.StandardError));
     }
