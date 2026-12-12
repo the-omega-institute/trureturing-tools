@@ -125,7 +125,7 @@ def _native_notification(source):
         result = subprocess.run(worktree_component_command(source, "host-maintenance-notify"),
                                 capture_output=True, check=False, env=git_environment())
         return json.loads(result.stdout)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, Refused) as error:
         return dict(status="unavailable", reason=str(error))
 
 

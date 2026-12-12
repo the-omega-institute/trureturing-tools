@@ -10,9 +10,11 @@ from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import unquote, urlsplit
 
@@ -69,6 +71,33 @@ def git_environment(overrides=None):
     environment.update(overrides or {})
     environment.update(scoped_process_environment())
     return environment
+
+
+def worktree_component_command(source, operation, *arguments):
+    """Resolve the host's Worktree release without changing the child's cwd or environment."""
+    profile = Path(source) / "Meta/worktree-allocator/initialization"
+    if not profile.exists() and not profile.is_symlink():
+        return None
+    backend = "http:chrono-worktree"
+    if (platform.system(), platform.machine()) not in {
+            ("Darwin", "arm64"), ("Linux", "aarch64"), ("Linux", "x86_64")}:
+        profile = profile / "source"
+        backend = "cargo:chrono-harness/chrono-harness-worktree"
+    if not (profile / "mise.toml").is_file():
+        raise Refused(f"missing Worktree component profile: {profile}")
+    try:
+        selected = subprocess.run(
+            ["mise", "-C", profile, "exec", backend, "--", "mise", "which", "chrono-worktree",
+             "--tool", backend],
+            stdout=subprocess.PIPE, env=git_environment())
+    except OSError as error:
+        raise Refused(f"could not resolve Worktree component from {profile}: {error}") from error
+    if selected.returncode:
+        raise Refused(f"could not resolve Worktree component from {profile} (exit {selected.returncode})")
+    binary = Path(os.fsdecode(selected.stdout).rstrip("\n"))
+    if not binary.is_absolute() or not binary.is_file() or not os.access(binary, os.X_OK):
+        raise Refused(f"Worktree component did not select an executable: {binary}")
+    return [str(binary), operation, "--host-root", str(source), *arguments]
 
 
 def git(root, *args, env=None, input=None, check=True, timeout=300):
@@ -400,9 +429,21 @@ def _main(argv=None):
                 options.argv.pop(0)
             with_command(options)
         elif options.action == "initialize":
-            from worktree_maintenance import initialization
             argv = options.argv[1:] if options.argv[:1] == ["--"] else options.argv
             try:
+                command = worktree_component_command(options.source, "with-initialization-lease")
+                if command is not None:
+                    if not argv or not argv[0]:
+                        raise Refused("initialize requires a child command")
+                    with tempfile.TemporaryDirectory(prefix="worktree-init-") as temp:
+                        refusal = Path(temp) / "refusal"
+                        result = subprocess.run(
+                            [*command, "--path", options.path, "--refusal-file", refusal, "--", *argv],
+                            env=git_environment())
+                        if result.returncode == 73 and refusal.is_file():
+                            raise Refused(refusal.read_text(encoding="utf-8"))
+                        return result.returncode
+                from worktree_maintenance import initialization
                 with initialization(options.source, options.path):
                     return subprocess.run(argv, env=git_environment()).returncode
             except Exception:
