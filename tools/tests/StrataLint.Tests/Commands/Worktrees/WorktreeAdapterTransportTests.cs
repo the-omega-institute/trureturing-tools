@@ -141,6 +141,35 @@ public sealed class WorktreeAdapterTransportTests
         Assert.False(Directory.Exists(Path.GetDirectoryName(programPath)));
     }
 
+    [Fact]
+    public void DeferredCreationChecksTheSelectedDiskProfileBeforeCreatingTheDestination()
+    {
+        using var directory = new TemporaryDirectory();
+        var profile = Path.Combine(directory.Path, "Meta", "worktree-allocator", "disk");
+        var destination = Path.Combine(directory.Path, "new checkout");
+        Directory.CreateDirectory(profile);
+        var runner = new ScriptedWorktreeProcessRunner(new ProductionWorktreeProcessRunner(), (file, args, cwd) =>
+        {
+            Assert.Equal("/usr/bin/env", file);
+            Assert.Equal(directory.Path, cwd);
+            Assert.Contains("chrono-worktree", args);
+            Assert.Contains("check-disk", args);
+            Assert.Equal(new[] { "--allow-low-disk", "0", "--path", directory.Path, "--path", destination },
+                args.TakeLast(6));
+            return new ProcessOutput(73, [], Encoding.UTF8.GetBytes("disk refused\n"));
+        });
+        var missing = WorktreeProtocolCommand.CheckCreationDisk(directory.Path, destination, runner);
+        Assert.Equal(1, missing.ExitCode);
+        Assert.Contains("missing disk profile", missing.Error, StringComparison.Ordinal);
+        File.WriteAllText(Path.Combine(profile, "mise.toml"), "");
+        Directory.CreateDirectory(Path.Combine(profile, "source"));
+        File.WriteAllText(Path.Combine(profile, "source", "mise.toml"), "");
+        var refused = WorktreeProtocolCommand.CheckCreationDisk(directory.Path, destination, runner);
+        Assert.Equal(73, refused.ExitCode);
+        Assert.Equal("disk refused\n", refused.Error);
+        Assert.False(Directory.Exists(destination));
+    }
+
     private static string EnlargeEmbeddedProgram(string source)
     {
         var lastDefinition = source.LastIndexOf("exec(compile(", StringComparison.Ordinal);
