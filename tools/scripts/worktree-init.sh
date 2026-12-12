@@ -17,29 +17,36 @@ ALLOW_LOW_DISK="${5-0}"
 
 cd "$ROOT"
 check_creation_disk() {
+  local status
   local profile="$ROOT/Meta/worktree-allocator/disk" backend=http:chrono-worktree
   case "$(uname -s)/$(uname -m)" in
     Darwin/arm64|Linux/aarch64|Linux/x86_64) ;;
     *) profile="$profile/source"; backend=cargo:chrono-harness/chrono-harness-worktree ;;
   esac
   [[ -f "$profile/mise.toml" ]] || { echo "HOST_CLEANUP_FAILED missing disk profile $profile" >&2; return 1; }
-  MISE_ACTIVATE_AGGRESSIVE=1 mise -C "$profile" exec "$backend" -- /usr/bin/env -C "$ROOT" \
+  if MISE_ACTIVATE_AGGRESSIVE=1 mise -C "$profile" exec "$backend" -- /usr/bin/env -C "$ROOT" \
     chrono-worktree check-disk --minimum-available-percent 5 \
     --low-disk-remedy 'run make clean-all FORCE=1 or explicitly pass ALLOW_LOW_DISK=1' \
-    --allow-low-disk "$ALLOW_LOW_DISK" --reuse-any "${WORKTREE_REUSE_ANY:-0}" --path "$ROOT" --path "$TARGET"
+    --allow-low-disk "$ALLOW_LOW_DISK" --reuse-any "${WORKTREE_REUSE_ANY:-0}" --path "$ROOT" --path "$TARGET"; then
+    return 0
+  else
+    status=$?
+    [[ "$status" == 78 ]] || return "$status"
+    export WORKTREE_REQUIRE_DISK_CHECK=1
+  fi
 }
 unset WORKTREE_REQUIRE_DISK_CHECK
-if check_creation_disk; then
-  :
-else
-  disk_status=$?
-  if [[ "$disk_status" == 78 ]]; then
-    export WORKTREE_REQUIRE_DISK_CHECK=1
+notify_on_refusal() {
+  local disk_status
+  if check_creation_disk; then
+    :
   else
+    disk_status=$?
     make --no-print-directory -C "$ROOT" worktree-maintenance-notify >/dev/null || true
     exit "$disk_status"
   fi
-fi
+}
+notify_on_refusal
 
 creation_arguments=()
 if [[ "${WORKTREE_REUSE_ANY:-0}" == 1 ]]; then creation_arguments+=(--reuse-any); fi
