@@ -93,13 +93,18 @@ clean-all: export HOST_CLEAN_VERBOSE := $(value VERBOSE)
 
 unexport REQUESTS
 
-research-readouts:
-	@args=(--as-of "$${READOUT_AS_OF}"); read -r -a ids <<< "$${READOUT_ISSUES}"; for number in "$${ids[@]}"; do args+=(--issue "$$number"); done; python3 -B "$(HERE)/scripts/agent/research_readouts/readouts.py" "$${args[@]}"
+readouts_config := $(HERE)/consumer/research-readouts
+
 research-readouts: export READOUT_AS_OF := $(value AS_OF)
 research-readouts: export READOUT_ISSUES := $(value ISSUES)
+research-readouts:
+	@config="$(readouts_config)"; \
+	if [[ -f "$(HERE)/../.config/mise/conf.d/research-readouts.toml" ]]; then config="$(HERE)/.."; fi; \
+	exec mise -C "$$config" exec http:trureturing-research-readouts -- trureturing-research-readouts --as-of "$$READOUT_AS_OF"
 
+# Older host pins provide only the product. The Tools release also pins its contract runner.
 research-readouts-test:
-	@python3 -B "$(HERE)/scripts/agent/research_readouts/test_readouts.py"
+	@mise -C "$(readouts_config)" exec http:trureturing-research-readouts -- trureturing-research-readouts-test
 
 compiled-dependencies:
 	@args=(); \

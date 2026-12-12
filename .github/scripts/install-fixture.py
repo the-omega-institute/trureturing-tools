@@ -76,6 +76,11 @@ if required not in lines:
     index = next(i for i, line in enumerate(lines)
                  if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
     lines.insert(index, required)
+readouts = 'tools/consumer/research-readouts/mise.toml'
+declaration, = (line for line in lines if 'pattern = "tools/consumer/*.py"' in line)
+entry = declaration.replace('tools/consumer/*.py', readouts).replace('"GitHub-Actions"', '"developer"')
+if entry not in lines:
+    lines.insert(lines.index(declaration) + 1, entry)
 filemap.write_text("".join(lines))
 projects = fixture / "Meta/engineering-projects.json"
 registry = json.loads(projects.read_bytes())
