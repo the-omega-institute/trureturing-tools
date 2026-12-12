@@ -89,11 +89,12 @@ def worktree_component_command(source, operation, *arguments):
         selected = subprocess.run(
             ["mise", "-C", profile, "exec", backend, "--", "mise", "which", "chrono-worktree",
              "--tool", backend],
-            stdout=subprocess.PIPE, env=git_environment())
+            capture_output=True, env=git_environment())
     except OSError as error:
         raise Refused(f"could not resolve Worktree component from {profile}: {error}") from error
     if selected.returncode:
-        raise Refused(f"could not resolve Worktree component from {profile} (exit {selected.returncode})")
+        detail = selected.stderr.decode(errors="replace").strip()
+        raise Refused(f"could not resolve Worktree component from {profile} (exit {selected.returncode}): {detail}")
     binary = Path(os.fsdecode(selected.stdout).rstrip("\n"))
     if not binary.is_absolute() or not binary.is_file() or not os.access(binary, os.X_OK):
         raise Refused(f"Worktree component did not select an executable: {binary}")
