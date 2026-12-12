@@ -8,6 +8,10 @@ The [architecture guide](ARCHITECTURE.md) describes the trust boundaries and fro
 
 The [issue-backed research contract](https://github.com/the-omega-institute/trureturing-harness-ci/blob/a7b3585b75521ca035496a110eb96de9ea3a0f3a/research-readouts/README.md#preregistration-block) describes registration and settlement inputs. The [compiled dependency contract](https://github.com/the-omega-institute/trureturing-harness-lean/blob/bb4d1fdf37d892ad6d3353e8986d3cddb451cc76/compiled-dependencies/README.md#finite-domain-and-reported-paths) describes finite Lean domains, evidence gaps and path counts.
 
+## Research commands
+
+Run the original Python and Metal experiments from a trureturing-experiments checkout. The `tools/Makefile` there provides `xi-quantization`, `xi-quantization-test` and the eight `prime-slab-*` targets. GPU5040 training, conversion, smoke tests and checkpoint recovery use the commands in the experiment operating guide. [Makefile](https://github.com/the-omega-institute/trureturing-experiments/blob/e887712d2341bc586c13b9d74abfe0d7899cf5aa/tools/Makefile) · [Prime-slab commands](https://github.com/the-omega-institute/trureturing-experiments/blob/e887712d2341bc586c13b9d74abfe0d7899cf5aa/tools/prime-slab.mk) · [GPU5040 guide](https://github.com/the-omega-institute/trureturing-experiments/blob/e887712d2341bc586c13b9d74abfe0d7899cf5aa/tools/scripts/agent/gpu5040/README.md)
+
 ## Build and test
 
 Use Git, Python 3.12 or newer, and the .NET SDK selected by `global.json`.

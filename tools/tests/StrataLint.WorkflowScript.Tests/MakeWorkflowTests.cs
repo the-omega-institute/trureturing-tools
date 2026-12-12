@@ -94,16 +94,6 @@ public sealed partial class MakeWorkflowTests
         "update-renderer-contract",
         "clean-lanes",
         "clean-all",
-        "xi-quantization",
-        "xi-quantization-test",
-        "prime-slab-search",
-        "prime-slab-test",
-        "prime-slab-device-test",
-        "prime-slab-verify",
-        "prime-slab-mutation-test",
-        "prime-slab-cpu",
-        "prime-slab-cpu-test",
-        "prime-slab-cpu-mutation-test",
     ];
 
     [Fact]
