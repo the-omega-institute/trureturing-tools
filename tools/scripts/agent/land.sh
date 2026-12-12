@@ -16,9 +16,20 @@ while [ $# -gt 0 ]; do case "$1" in
 case "$LANE" in /*) ;; *) LANE="$PWD/$LANE";; esac
 case "$MSG" in /*) ;; *) MSG="$PWD/$MSG";; esac
 PROTOCOL="$(cd "$(dirname "${BASH_SOURCE[0]}")/../worktree" && pwd -P)/worktree_protocol.py"
+# Pending PRs read GitHub notifications from the calling job on stdin.
+wait_for_merge() {
+  local profile="$LANE/Meta/landing-pr" tool
+  case "$(uname -s)/$(uname -m)" in
+    Darwin/arm64|Linux/x86_64) tool=http:chrono-pr ;;
+    *) profile="$profile/source"; tool=cargo:chrono-harness/chrono-harness-pr ;;
+  esac
+  mise --quiet -C "$profile" exec "$tool" -- chrono-pr pr-merge-watch \
+    --host-root "$LANE" --repository the-omega-institute/trureturing --pr "$1" >&2
+}
+
 if [ -z "${LAND_PARTICIPATION_HELD:-}" ] && [ -z "${LAND_VALIDATION_HELD:-}" ]; then
   if [ -n "$WAITPR" ]; then
-    until [ "$(gh api repos/the-omega-institute/trureturing/pulls/$WAITPR --jq '.merged')" = "true" ]; do sleep 30; done
+    wait_for_merge "$WAITPR" || exit $?
     echo "WAITED_PR=$WAITPR"
   fi
   # Validation builds only after shared entry and an affected tools scope.
@@ -124,5 +135,5 @@ python3 -B "$PROTOCOL" --source "$LANE" publish --path "$LANE" --branch "$BRANCH
 make pr-open HEAD="$BRANCH" MESSAGE="$MSG" AUTO_MERGE=1 > "$L/flights/$TAG-propen.log" 2>&1; O=$?; echo "PROPEN_EXIT=$O"
 [ "$O" -eq 0 ] || exit 96
 PR=$(grep -oE "pr=[0-9]+" "$L/flights/$TAG-propen.log" | head -1 | cut -d= -f2); echo "PHASE1_PR=$PR"
-until [ "$(gh api repos/the-omega-institute/trureturing/pulls/$PR --jq '.merged')" = "true" ]; do sleep 30; done
+wait_for_merge "$PR" || exit $?
 echo PHASE1_MERGED
