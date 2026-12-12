@@ -1,4 +1,18 @@
 #!/usr/bin/env python3
+if __name__ == '__main__':
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    repository = Path(__file__).resolve().parents[5]
+    profile = repository / 'Meta/standing-body'
+    if sys.argv[1:] != ['--selftest'] and (profile / 'mise.toml').is_file():
+        sys.exit(subprocess.call(
+            ['mise', '-C', str(profile), 'exec', 'http:trureturing-scribe-standing-body', '--',
+             '/usr/bin/env', '-C', os.getcwd(), 'trureturing-scribe', 'append-standing', *sys.argv[1:]],
+            env={**os.environ, 'SCRIBE_REVIEW_REPOSITORY': str(repository)}))
+
 """Append completed-round results using the standing checker's parser.
 
 Usage: standing_append.py PR SPEC.json
