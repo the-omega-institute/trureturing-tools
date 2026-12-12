@@ -18,13 +18,14 @@ case "$MSG" in /*) ;; *) MSG="$PWD/$MSG";; esac
 PROTOCOL="$(cd "$(dirname "${BASH_SOURCE[0]}")/../worktree" && pwd -P)/worktree_protocol.py"
 # Pending PRs read GitHub notifications from the calling job on stdin.
 wait_for_merge() {
-  local profile="$LANE/Meta/landing-pr" tool
+  local number="$1" profile="$LANE/Meta/landing-pr" tool
+  shift
   case "$(uname -s)/$(uname -m)" in
     Darwin/arm64|Linux/x86_64) tool=http:chrono-pr ;;
     *) profile="$profile/source"; tool=cargo:chrono-harness/chrono-harness-pr ;;
   esac
   mise --quiet -C "$profile" exec "$tool" -- chrono-pr pr-merge-watch \
-    --host-root "$LANE" --repository the-omega-institute/trureturing --pr "$1" >&2
+    --host-root "$LANE" --repository the-omega-institute/trureturing --pr "$number" "$@" >&2
 }
 
 if [ -z "${LAND_PARTICIPATION_HELD:-}" ] && [ -z "${LAND_VALIDATION_HELD:-}" ]; then
@@ -131,9 +132,10 @@ P=$?; echo "GATE_EXIT=$P"
 [ "$P" -eq 0 ] || { echo HALT_GATE; exit 94; }
 python3 -B "$PROTOCOL" --source "$LANE" checkpoint --path "$LANE" \
   --message-file "$MSG" || { echo HALT_LAND_CHECKPOINT; exit 98; }
-python3 -B "$PROTOCOL" --source "$LANE" publish --path "$LANE" --branch "$BRANCH" || exit 95
+PUBLISHED_HEAD=$(git rev-parse --verify 'HEAD^{commit}') || exit 95
+python3 -B "$PROTOCOL" --source "$LANE" publish --path "$LANE" --branch "$BRANCH" --commit "$PUBLISHED_HEAD" || exit 95
 make pr-open HEAD="$BRANCH" MESSAGE="$MSG" AUTO_MERGE=1 > "$L/flights/$TAG-propen.log" 2>&1; O=$?; echo "PROPEN_EXIT=$O"
 [ "$O" -eq 0 ] || exit 96
 PR=$(grep -oE "pr=[0-9]+" "$L/flights/$TAG-propen.log" | head -1 | cut -d= -f2); echo "PHASE1_PR=$PR"
-wait_for_merge "$PR" || exit $?
+wait_for_merge "$PR" --head-sha "$PUBLISHED_HEAD" || exit $?
 echo PHASE1_MERGED
