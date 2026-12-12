@@ -820,6 +820,44 @@ class VersionedShards(unittest.TestCase):
         self.assertEqual(self.remote.latest(), next_index)
         self.assertEqual(self.remote.latest(first['version']), first)
 
+    def test_report_partial_conflict_requires_a_verified_publication_owner(self):
+        report = transport.Remote(self.root, kind='report')
+        report.http = self.service
+        report.actions = self.remote.actions
+        report.tags = lambda current, base: [*self.service.releases, current]
+        self.remote = report
+
+        def report_plan(source):
+            return dict(self.plan(source), kind='report', version=report.version(source))
+
+        plan = report_plan('c' * 40)
+        self.save(report_plan('a' * 40), b'first historical archive')
+        self.save(report_plan('b' * 40), b'second historical archive')
+        with self.assertRaisesRegex(ValueError, 'conflicting partials'):
+            report.partials(plan)
+
+        owned = self.save(plan, b'archive from the planned source')
+        self.assertEqual(cache.recover_partials(plan, {}, report), {'Small': owned})
+        with patch.object(report, 'api', wraps=report.api) as api:
+            self.assertEqual(report.partials(plan), {'Small': owned})
+            api.assert_any_call('git/ref/tags/' + plan['version'])
+
+        original_api = report.api
+
+        def wrong_tag(path, *args, **kwargs):
+            if path == 'git/ref/tags/' + plan['version']:
+                return {'object': {'type': 'commit', 'sha': 'b' * 40}}
+            return original_api(path, *args, **kwargs)
+
+        with patch.object(report, 'api', side_effect=wrong_tag):
+            with self.assertRaisesRegex(ValueError, 'tag differs'):
+                report.partials(plan)
+
+        sibling = dict(plan, version=plan['version'] + '-part-2')
+        self.save(sibling, b'conflicting archive from the planned source')
+        with self.assertRaisesRegex(ValueError, 'conflicting partials'):
+            report.partials(plan)
+
     def test_overflow_and_cross_run_split_checkpoints(self):
         plan = self.plan('a'*40)
         with patch.object(transport, 'CAPACITY', 1):

@@ -1,6 +1,20 @@
 #!/bin/bash
 # Usage: gptpro-search.sh ID TRACK [WINDOW]. Search blocks are explicit file inputs.
 set -uo pipefail
+# Run in the caller's directory so relative operator inputs and broker configuration are preserved.
+if [ "${1:-}" != --selftest ]; then
+  repo=$(cd "$(dirname "$0")/../../../../.." && pwd -P) || exit 16
+  scope="$repo/Meta/research-search-operator"
+  if [ -e "$scope/mise.toml" ] || [ -L "$scope/mise.toml" ]; then
+    [ -r "$scope/mise.toml" ] || { printf 'PIPELINE_INPUT_MISSING %s\n' "$scope/mise.toml" >&2; exit 11; }
+    command -v mise >/dev/null || { echo 'PIPELINE_TOOL_MISSING mise' >&2; exit 12; }
+    program=trureturing-research-search
+    mise -q -C "$scope" install "http:$program" >&2 || exit 16
+    installed=$(mise -C "$scope" where "http:$program") || exit 16
+    [ -x "$installed/$program" ] || { echo "PIPELINE_TOOL_MISSING $program" >&2; exit 12; }
+    exec "$installed/$program" --repo "$repo" "$@"
+  fi
+fi
 . "$(dirname "$0")/common.sh"
 [ "${1:-}" != --selftest ] || { op_selftest gptpro-search; exit $?; }
 [ "$#" -ge 2 ] && [ "$#" -le 3 ] || op_fail 10 USAGE 'gptpro-search.sh ID TRACK [WINDOW]'
@@ -19,7 +33,12 @@ B=$OP_SCRATCH/briefs/gptpro-search-$ID.md
 O=$OP_SCRATCH/results/gptpro-search-$ID.out
 G=$OP_SCRATCH/logs/gptpro-search-$ID
 bash "$OP_REPO/tools/scripts/agent/openproblem/render-search-brief.sh" "nyxid-oracle:${OP_NAME_PREFIX}gptpro-search-$ID" "$B" "$track" "$window" || exit $?
-{ printf '\n'; cat "$selection"; printf '\n'; cat "$exclusions"; printf '\n'; } >> "$B" || op_fail 16 IO_ERROR brief
+if [ -f "$OP_REPO/Meta/search-sections/mise.toml" ]; then
+  mise -C "$OP_REPO/Meta/search-sections" exec http:trureturing-scribe-search-sections -- \
+    trureturing-scribe search-sections "$selection" "$exclusions" >> "$B" || op_fail 16 IO_ERROR brief
+else
+  { printf '\n'; cat "$selection"; printf '\n'; cat "$exclusions"; printf '\n'; } >> "$B" || op_fail 16 IO_ERROR brief
+fi
 echo "BRIEF_BYTES $(wc -c < "$B")"
 ask() { op_gptpro_ask "$B" "$O" > "$1" 2>&1; rc=$?; tail -1 "$1"; }
 archive() {

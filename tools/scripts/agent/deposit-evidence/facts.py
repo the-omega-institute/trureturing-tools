@@ -29,11 +29,27 @@ SELFTEST_CASES = [
 ]
 
 
+def source_names(source: str, worktree: str | None = None) -> list[str]:
+    checkout = pathlib.Path(__file__).resolve().parents[4]
+    profile = pathlib.Path("Meta/deposit-evidence-table/mise.toml")
+    owner = pathlib.Path(worktree).resolve() if worktree else checkout
+    if not (owner / profile).is_file():
+        owner = checkout
+    if (owner / profile).is_file():
+        result = subprocess.run(
+            ["mise", "-C", str((owner / profile).parent), "exec", "http:trureturing-deposit-table",
+             "--", "trureturing-deposit-table", "authored-names"],
+            input=source, text=True, stdout=subprocess.PIPE, check=True,
+        )
+        return result.stdout.splitlines()
+    return [match.group(2) for match in AUTHORED.finditer(source)]
+
+
 def selftest() -> int:
     """Check authored declaration names and modifier boundaries."""
     failures = []
     for line, expected in SELFTEST_CASES:
-        got = [m.group(2) for m in AUTHORED.finditer(line)]
+        got = source_names(line)
         actual = got[0] if got else None
         if actual != expected:
             failures.append(f"{line!r} expected {expected!r} got {actual!r}")
@@ -72,7 +88,7 @@ def main(worktree: str, readings: str | None) -> int:
     module_comps = module_path[:-5].split("/")
     decls = [(decl_name(d["declaration_name_key"], module_comps), d["kind"]) for d in record["declarations"]]
     src = pathlib.Path(w, module_path).read_text(encoding="utf-8")
-    authored_names = [m.group(2) for m in AUTHORED.finditer(src)]
+    authored_names = source_names(src, w)
     surviving = [t for t in decls if not GEN.search(t[0]) and "_private." not in t[0] and t[1] not in ("constructor", "recursor")]
     authored = [t for t in surviving if t[0] in set(authored_names)]
     unmatched = [t for t in surviving if t[0] not in set(authored_names)]
