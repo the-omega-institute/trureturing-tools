@@ -40,6 +40,7 @@ for retired in (
         "tools/lean-inspector/tests/test_report_trace.py",
         "tools/lean-inspector/tests/test_report_workspace.py",
         "tools/scripts/agent/integration-mirror-test.sh",
+        "tools/scripts/agent/oeis-prior-art.py",
         "tools/scripts/agent/research_readouts/README.md",
         "tools/scripts/lean-fork-contribute/tests/*.py",
         "tools/scripts/pr.sh",
