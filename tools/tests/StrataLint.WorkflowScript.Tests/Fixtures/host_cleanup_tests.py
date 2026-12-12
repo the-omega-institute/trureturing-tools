@@ -343,19 +343,42 @@ class HostCleanupTests(unittest.TestCase):
         shutil.copy(SCRIPT.parents[2] / "Makefile", repository / "Makefile")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        python = bin_dir / "python3"
-        python.write_text(
-            "#!" + sys.executable + "\nimport os,runpy,shutil,sys\n"
-            "free=int(os.environ['TEST_DISK_FREE'])\n"
-            "shutil.disk_usage=lambda path: shutil._ntuple_diskusage(100,100-free,free)\n"
+        profile = repository / "Meta/worktree-allocator/disk/mise.toml"
+        profile.parent.mkdir(parents=True)
+        profile.write_text('''# Source a6cf988341030b7680b96ab0bf29b1bf8cfeab90
+[tools."http:chrono-worktree"]
+version = "0.1.29-alpha.5"
+bin = "chrono-worktree"
+
+[tools."http:chrono-worktree".platforms.linux-x64]
+url = "https://github.com/chrono-harness/chrono-harness-worktree/releases/download/v0.1.29-alpha.5/chrono-worktree-linux-x86_64"
+checksum = "sha256:e9ace7607752f7919145b51037dfd637943e88fc28a310df557faeb501bb772a"
+
+[tools."http:chrono-worktree".platforms.linux-arm64]
+url = "https://github.com/chrono-harness/chrono-harness-worktree/releases/download/v0.1.29-alpha.5/chrono-worktree-linux-aarch64"
+checksum = "sha256:471efeec16dd3fa42df75dfc7576b20fbebe1f9b1abfd9ee49838bfb0d03b2db"
+
+[tools."http:chrono-worktree".platforms.macos-arm64]
+url = "https://github.com/chrono-harness/chrono-harness-worktree/releases/download/v0.1.29-alpha.5/chrono-worktree-macos-aarch64"
+checksum = "sha256:858491bfbf401b47fa0e9bbbafc92d336dca04875ae4fd6b246e30886280b07b"
+''')
+        # Force low and sufficient space on the real filesystem by changing only
+        # the test threshold. Selection and the actual disk check remain native.
+        resolver = bin_dir / "mise"
+        resolver.write_text(
+            "#!" + sys.executable + "\nimport os,sys\n"
             "args=sys.argv[1:]\n"
-            "if args[0]=='-B': args.pop(0)\n"
-            "sys.argv=args\nrunpy.run_path(args[0],run_name='__main__')\n")
+            "index=args.index('--minimum-available-percent')+1\n"
+            "assert args[index]=='5'\n"
+            "args[index]=os.environ['TEST_THRESHOLD']\n"
+            "cmd=os.environ['TEST_MISE']\nos.execv(cmd,[cmd,*args])\n")
         dotnet = bin_dir / "dotnet"
         dotnet.write_text("#!/bin/sh\nprintf 'DOTNET_INVOKED\\nDISK_CHECK_PENDING=%s\\n' \"${WORKTREE_REQUIRE_DISK_CHECK:-0}\"\n")
-        python.chmod(0o700)
+        resolver.chmod(0o700)
         dotnet.chmod(0o700)
-        env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], TEST_DISK_FREE="4")
+        env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], TEST_THRESHOLD="100",
+                   MISE_TRUSTED_CONFIG_PATHS=str(repository), MISE_CEILING_PATHS=str(repository),
+                   TEST_MISE=shutil.which("mise"))
         arguments = ["make", "-o", "install-tools", "-C", str(repository), "worktree", "KIND=governance", "NAME=test", "DEST=../new tree"]
         blocked = subprocess.run(arguments, cwd=self.root, env=env, capture_output=True, text=True)
         self.assertNotEqual(0, blocked.returncode)
@@ -368,7 +391,7 @@ class HostCleanupTests(unittest.TestCase):
         allowed = subprocess.run(arguments + ["ALLOW_LOW_DISK=1"], cwd=self.root, env=env, capture_output=True, text=True)
         self.assertEqual(0, allowed.returncode, allowed.stderr)
         self.assertIn("DOTNET_INVOKED", allowed.stdout)
-        exact = subprocess.run(arguments, cwd=self.root, env=dict(env, TEST_DISK_FREE="5"), capture_output=True, text=True)
+        exact = subprocess.run(arguments, cwd=self.root, env=dict(env, TEST_THRESHOLD="0"), capture_output=True, text=True)
         self.assertEqual(0, exact.returncode, exact.stderr)
         invalid = subprocess.run(arguments + ["ALLOW_LOW_DISK=2"], cwd=self.root, env=env, capture_output=True, text=True)
         self.assertNotEqual(0, invalid.returncode)

@@ -19,6 +19,24 @@ import worktree_pool as pool
 import worktree_preservation as preservation
 import worktree_maintenance as maintenance
 
+WORKTREE_PROFILE = '''# Source a6cf988341030b7680b96ab0bf29b1bf8cfeab90
+[tools."http:chrono-worktree"]
+version = "0.1.29-alpha.5"
+bin = "chrono-worktree"
+
+[tools."http:chrono-worktree".platforms.linux-x64]
+url = "https://github.com/chrono-harness/chrono-harness-worktree/releases/download/v0.1.29-alpha.5/chrono-worktree-linux-x86_64"
+checksum = "sha256:e9ace7607752f7919145b51037dfd637943e88fc28a310df557faeb501bb772a"
+
+[tools."http:chrono-worktree".platforms.linux-arm64]
+url = "https://github.com/chrono-harness/chrono-harness-worktree/releases/download/v0.1.29-alpha.5/chrono-worktree-linux-aarch64"
+checksum = "sha256:471efeec16dd3fa42df75dfc7576b20fbebe1f9b1abfd9ee49838bfb0d03b2db"
+
+[tools."http:chrono-worktree".platforms.macos-arm64]
+url = "https://github.com/chrono-harness/chrono-harness-worktree/releases/download/v0.1.29-alpha.5/chrono-worktree-macos-aarch64"
+checksum = "sha256:858491bfbf401b47fa0e9bbbafc92d336dca04875ae4fd6b246e30886280b07b"
+'''
+
 
 def run(cwd, *args, env=None, check=True):
     result = subprocess.run(["git", "-C", str(cwd), *map(str, args)],
@@ -38,6 +56,15 @@ class LifecycleTests(unittest.TestCase):
         run(self.root, "init", "--initial-branch=dev", self.main)
         run(self.main, "config", "user.name", "Lifecycle Tests")
         run(self.main, "config", "user.email", "lifecycle@example.invalid")
+        for selected in ("worktree-pending/legacy", "worktree-allocator/disk"):
+            profile = self.main / "Meta" / selected / "mise.toml"
+            profile.parent.mkdir(parents=True)
+            profile.write_text(WORKTREE_PROFILE)
+        trust = patch.dict(os.environ, MISE_TRUSTED_CONFIG_PATHS=str(self.root), MISE_CEILING_PATHS=str(self.root))
+        trust.start()
+        self.addCleanup(trust.stop)
+        subprocess.run(["mise", "-C", profile.parent, "exec", "http:chrono-worktree", "--",
+                        "chrono-worktree", "--help"], stdout=subprocess.DEVNULL, check=True)
         for name in ("lean-toolchain", "lake-manifest.json", "Reg/lakefile.toml",
                      "Reg/lake-manifest.json", "tools/lean-inspector-reg/lakefile.toml",
                      "tools/lean-inspector-reg/lake-manifest.json"):
@@ -737,12 +764,12 @@ raise SystemExit(cleanup.main(arguments[1:]))
 
     def test_cli_fresh_fallback_refusals_report_completed_expiry(self):
         self.prepare_make()
-        python = self.bin / "python3"
-        python.write_text('#!/bin/bash\nfor arg in "$@"; do\n'
+        resolver = self.bin / "mise"
+        resolver.write_text('#!/bin/bash\nfor arg in "$@"; do\n'
             '  if [[ "$arg" == check-disk ]]; then\n'
             '    echo "injected disk refusal" >&2\n    exit 78\n  fi\ndone\n'
-            'exec "$EXPIRY_TEST_PYTHON" "$@"\n')
-        python.chmod(0o755)
+            'exec "$EXPIRY_TEST_MISE" "$@"\n')
+        resolver.chmod(0o755)
         for reason in ("branch", "disk"):
             with self.subTest(reason=reason):
                 expired = self.root / ("expired before " + reason)
@@ -755,7 +782,7 @@ raise SystemExit(cleanup.main(arguments[1:]))
                 env = None if reason == "branch" else {
                     "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
                     "FRONTDOOR_DOTNET": self.env["FRONTDOOR_DOTNET"],
-                    "EXPIRY_TEST_PYTHON": shutil.which("python3"), "WORKTREE_REQUIRE_DISK_CHECK": "1"}
+                    "EXPIRY_TEST_MISE": shutil.which("mise"), "WORKTREE_REQUIRE_DISK_CHECK": "1"}
                 failed = self.cli("worktree", "--kind", "governance", "--name", name,
                                   "--path", destination, "--base", self.base, "--skip-restore",
                                   check=False, env=env)
