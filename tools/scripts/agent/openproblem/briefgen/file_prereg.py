@@ -1,4 +1,18 @@
 #!/usr/bin/env python3
+if __name__ == "__main__":
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    repository = Path(__file__).resolve().parents[5]
+    profile = repository / "Meta/prereg-filing"
+    if sys.argv[1:] != ["--selftest"] and (profile / "mise.toml").is_file():
+        sys.exit(subprocess.call(
+            ["mise", "-C", str(profile), "exec", "http:trureturing-file-prereg", "--",
+             "/usr/bin/env", "-C", os.getcwd(), "trureturing-file-prereg", *sys.argv[1:]],
+            env={**os.environ, "TRURETURING_RESEARCH_REPOSITORY": str(repository)}))
+
 """Usage: file_prereg.py KEY:DRAFT [KEY:DRAFT ...]; OP_PENDING supplies drafts."""
 import json
 import os
