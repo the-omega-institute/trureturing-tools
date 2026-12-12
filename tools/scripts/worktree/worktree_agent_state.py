@@ -156,7 +156,7 @@ def record(source, path, *, created=False, branch=None):
 
 def component_summary(source, profile):
     backend = "http:chrono-worktree"
-    if (platform.system(), platform.machine()) not in {("Darwin", "arm64"), ("Linux", "x86_64")}:
+    if (platform.system(), platform.machine()) not in {("Darwin", "arm64"), ("Linux", "x86_64"), ("Linux", "aarch64")}:
         profile = profile / "source"
         backend = "cargo:chrono-harness/chrono-harness-worktree"
     if not (profile / "mise.toml").is_file():
@@ -180,7 +180,11 @@ def component_summary(source, profile):
     if (view.get("event") != "worktree_agent_pending" or type(view.get("complete")) is not bool
             or not isinstance(view.get("pending"), list) or not isinstance(view.get("unknown"), list)):
         raise ValueError("invalid Worktree pending response")
-    print(result.stderr.decode(errors="replace"), end="", file=sys.stderr, flush=True)
+    for line in result.stderr.decode(errors="replace").splitlines():
+        if line.startswith(("WORKTREE_AGENT_PENDING ", "WORKTREE_AGENT_TREE ")):
+            prefix, payload = line.split(" ", 1)
+            line = prefix + " " + json.dumps(json.loads(payload))
+        print(line, file=sys.stderr, flush=True)
     return view
 
 

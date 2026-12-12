@@ -3,6 +3,8 @@ from contextlib import contextmanager, redirect_stderr
 import io
 import json
 import os
+import shlex
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -49,6 +51,17 @@ class AgentStateTests(unittest.TestCase):
             result = state.report(self.main)
         self.assertEqual(output.getvalue().count("WORKTREE_AGENT_PENDING "), 1)
         return result
+
+    @contextmanager
+    def fail_native_git(self, arguments, reason):
+        launcher = self.root / "git"
+        launcher.write_text("#!/bin/sh\n"
+                            f'if [ "$*" = {shlex.quote("--no-replace-objects " + arguments)} ]; then '
+                            f'echo {shlex.quote(reason)} >&2; exit 42; fi\n'
+                            f'exec {shlex.quote(shutil.which("git"))} "$@"\n')
+        launcher.chmod(0o755)
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
+            yield
 
     def test_exact_identity_precedence_no_fallback_and_environment_propagation(self):
         self.assertEqual(state.caller({}), (None, "identity_absent"))
@@ -152,7 +165,7 @@ class AgentStateTests(unittest.TestCase):
             view = self.view()
             self.assertEqual(view["pending"][0]["reason"], "no_stale_marker")
             self.assertEqual(view["pending"][0]["matched_by"], ["creator"])
-            with patch.object(protocol, "inventory", side_effect=TimeoutError("agent_state_budget_exhausted")):
+            with self.fail_native_git("worktree list --porcelain -z", "agent_state_budget_exhausted"):
                 view = self.view()
             self.assertFalse(view["complete"])
             self.assertIn("agent_state_budget_exhausted", view["unknown"][0]["reason"])
@@ -243,7 +256,7 @@ class AgentStateTests(unittest.TestCase):
             finally:
                 admin.chmod(0o700)
             state.record(self.main, tree, created=False)
-            with patch.object(protocol, "stale_head", side_effect=protocol.GitFailure("marker_unreadable")):
+            with self.fail_native_git("rev-parse --verify HEAD^{commit}", "head_unreadable"):
                 view = self.view()
             self.assertFalse(view["complete"])
             self.assertEqual(view["pending"][0]["status"], "unavailable")
