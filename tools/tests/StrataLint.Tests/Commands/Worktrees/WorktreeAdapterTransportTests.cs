@@ -11,11 +11,14 @@ public sealed class WorktreeAdapterTransportTests
     private const int LaunchStringBound = 8192;
     private const int LinuxArgumentLimit = 131072;
 
-    [Fact]
-    public void MissingPendingProfileWarnsBothReadersWithoutOverridingTheOperation()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MissingPendingProfileWarnsBothReadersWithoutOverridingTheOperation(bool profileExists)
     {
         using var directory = new TemporaryDirectory();
-        Directory.CreateDirectory(Path.Combine(directory.Path, "Meta", "worktree-pending", "legacy"));
+        if (profileExists)
+            Directory.CreateDirectory(Path.Combine(directory.Path, "Meta", "worktree-pending", "legacy"));
         var runner = new ProductionWorktreeProcessRunner();
         var query = WorktreeCommand.Run(directory.Path, ["pending"], runner);
         Assert.True(query.Success, query.Error);
