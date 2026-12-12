@@ -7,8 +7,9 @@ except ImportError:
 import json
 import os
 from pathlib import Path
+import platform
 import re
-import shlex
+import subprocess
 import sys
 import time
 import uuid
@@ -153,86 +154,47 @@ def record(source, path, *, created=False, branch=None):
         warning(error)
 
 
-def _observe(source, path, snapshot):
-    with registration(source, path, snapshot) as (fd, stamp, item, verify):
-        state = read(fd, stamp)
-        if state is None:
-            # Unattributed legacy trees cannot enter the caller's filtered list.
-            # Report the missing data without spending native status reads on it.
-            return dict(path=str(path), branch=item.get("branch"), creator=None, allocation=None,
-                        metadata="missing", status="unavailable", reason="creator_unknown")
-        branch = native.branch_name(path)
-        if state and state["allocation"] and state["allocation"]["branch"] != branch:
-            state["allocation"] = None
-            publish(fd, state, verify, branch)
-        row = dict(path=str(path), branch=branch, creator=state["creator"] if state else None,
-                   allocation=state["allocation"] if state else None,
-                   metadata="known" if state else "missing", status="unavailable", reason="native_read_failed")
-        try:
-            head = native.head_oid(path)
-            marker = native.stale_head(source, branch) if branch else None
-            if verify().get("branch") != branch or native.head_oid(path) != head:
-                raise ValueError("native_state_changed")
-            row.update(head=head, status="released" if branch and marker == head else "pending",
-                       reason="matching_stale_head" if branch and marker == head else
-                              "detached_head" if not branch else
-                              "stale_head_mismatch" if marker else "no_stale_marker")
-        except Exception as error:
-            row["reason"] = str(error)[:256]
-        return row
-
-
-def summary(source):
-    """One bounded, filtered view; incomplete data never establishes zero pending."""
-    agent, reason = caller()
-    result = dict(event="worktree_agent_pending", agent=agent, identity_reason=reason,
-                  complete=agent is not None, pending=[], unknown=[])
-    if agent is not None:
-        try:
-            with budget():
-                rows = native.inventory(source)
-                source = Path(rows[0]["worktree"]).resolve()
-                snapshot = (rows, native.common(source))
-                for item in rows[1:]:
-                    path = Path(item["worktree"]).resolve()
-                    try:
-                        row = _observe(source, path, snapshot)
-                        allocation = row["allocation"]
-                        matches = (["creator"] if row["creator"] == agent else []) + (
-                            ["allocation"] if allocation and allocation["agent"] == agent
-                            and allocation["branch"] == row["branch"] else [])
-                        if matches and row["status"] != "released":
-                            result["pending"].append(row | {"matched_by": matches})
-                        if row["creator"] is None or row["status"] == "unavailable":
-                            result["unknown"].append(dict(path=str(path), branch=row["branch"], reason="creator_unknown" if
-                                row["creator"] is None else row["reason"]))
-                    except Exception as error:
-                        result["unknown"].append(dict(path=str(path), branch=item.get("branch"), reason=str(error)[:256]))
-        except Exception as error:
-            result["unknown"].append(dict(reason=str(error)[:256]))
-    result["complete"] &= not result["unknown"]
-    print("WORKTREE_AGENT_PENDING " + json.dumps({key: value for key, value in result.items()
-          if key not in ("pending", "unknown")} | {"pending": len(result["pending"]),
-          "unknown": result["unknown"]}), file=sys.stderr, flush=True)
-    for row in result["pending"]:
-        print("WORKTREE_AGENT_TREE " + json.dumps(row), file=sys.stderr, flush=True)
-        path = shlex.quote(row["path"])
-        print("  maintain: cd " + path + "; make worktree-checkpoint MESSAGE=FILE; "
-              "release: make worktree-stale WORKTREE_PATH=" + path + "; "
-              "remove: make worktree-remove NAMES=" + shlex.quote(Path(row["path"]).name),
-              file=sys.stderr, flush=True)
-    if not result["complete"]:
-        print("  incomplete view: inspect unknown paths; maintain in the selected tree with "
-              "make worktree-checkpoint MESSAGE=FILE; release with make worktree-stale WORKTREE_PATH=DIR; "
-              'remove with make worktree-remove NAMES="DIR". Supply a supported session identity when unknown.',
-              file=sys.stderr, flush=True)
-    return result
+def component_summary(source, profile):
+    backend = "http:chrono-worktree"
+    if (platform.system(), platform.machine()) not in {("Darwin", "arm64"), ("Linux", "x86_64"), ("Linux", "aarch64")}:
+        profile = profile / "source"
+        backend = "cargo:chrono-harness/chrono-harness-worktree"
+    if not (profile / "mise.toml").is_file():
+        raise ValueError(f"missing Worktree pending profile: {profile}")
+    result = subprocess.run(
+        ["mise", "-C", profile, "exec", backend, "--", "chrono-worktree", "agent-pending",
+         "--host-root", str(source), "--stale-key", "worktreeStaleHead",
+         "--identity-env", "WORKTREE_AGENT_ID", "--identity-env", "CODEX_THREAD_ID=codex",
+         "--identity-env", "CODEX_SESSION_ID=codex", "--identity-env", "CLAUDE_CODE_SESSION_ID=claude",
+         "--tree-hint", "maintain: cd {path}; make worktree-checkpoint MESSAGE=FILE; "
+         "release: make worktree-stale WORKTREE_PATH={path}; remove: make worktree-remove NAMES={name}",
+         "--incomplete-hint", "incomplete view: inspect unknown paths; maintain in the selected tree with "
+         "make worktree-checkpoint MESSAGE=FILE; release with make worktree-stale WORKTREE_PATH=DIR; "
+         'remove with make worktree-remove NAMES="DIR". Supply a supported session identity when unknown.'],
+        capture_output=True, env=native.git_environment({"MISE_ACTIVATE_AGGRESSIVE": "1"}),
+        timeout=BUDGET_SECONDS)
+    if result.returncode:
+        detail = result.stderr.decode(errors="replace").strip()
+        raise ValueError(f"Worktree pending exited {result.returncode}: {detail}")
+    view = json.loads(result.stdout)
+    if (view.get("event") != "worktree_agent_pending" or type(view.get("complete")) is not bool
+            or not isinstance(view.get("pending"), list) or not isinstance(view.get("unknown"), list)):
+        raise ValueError("invalid Worktree pending response")
+    for line in result.stderr.decode(errors="replace").splitlines():
+        if line.startswith(("WORKTREE_AGENT_PENDING ", "WORKTREE_AGENT_TREE ")):
+            prefix, payload = line.split(" ", 1)
+            line = prefix + " " + json.dumps(json.loads(payload))
+        print(line, file=sys.stderr, flush=True)
+    return view
 
 
 def report(source):
     try:
-        return summary(source)
+        source = Path(source).resolve()
+        return component_summary(source, source / "Meta/worktree-pending/legacy")
     except Exception as error:
         warning("pending_unavailable:" + str(error))
-        return dict(event="worktree_agent_pending", complete=False, agent=None, pending=[],
+        view = dict(event="worktree_agent_pending", complete=False, agent=None, pending=[],
                     unknown=[dict(reason="pending_unavailable")])
+        print("WORKTREE_AGENT_PENDING " + json.dumps(view | {"pending": 0}), file=sys.stderr, flush=True)
+        return view

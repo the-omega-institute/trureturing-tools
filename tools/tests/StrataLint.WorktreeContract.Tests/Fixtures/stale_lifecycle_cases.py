@@ -19,6 +19,24 @@ import worktree_pool as pool
 import worktree_preservation as preservation
 import worktree_maintenance as maintenance
 
+WORKTREE_PROFILE = '''# Source a6cf988341030b7680b96ab0bf29b1bf8cfeab90
+[tools."http:chrono-worktree"]
+version = "0.1.29-alpha.5"
+bin = "chrono-worktree"
+
+[tools."http:chrono-worktree".platforms.linux-x64]
+url = "https://github.com/chrono-harness/chrono-harness-worktree/releases/download/v0.1.29-alpha.5/chrono-worktree-linux-x86_64"
+checksum = "sha256:e9ace7607752f7919145b51037dfd637943e88fc28a310df557faeb501bb772a"
+
+[tools."http:chrono-worktree".platforms.linux-arm64]
+url = "https://github.com/chrono-harness/chrono-harness-worktree/releases/download/v0.1.29-alpha.5/chrono-worktree-linux-aarch64"
+checksum = "sha256:471efeec16dd3fa42df75dfc7576b20fbebe1f9b1abfd9ee49838bfb0d03b2db"
+
+[tools."http:chrono-worktree".platforms.macos-arm64]
+url = "https://github.com/chrono-harness/chrono-harness-worktree/releases/download/v0.1.29-alpha.5/chrono-worktree-macos-aarch64"
+checksum = "sha256:858491bfbf401b47fa0e9bbbafc92d336dca04875ae4fd6b246e30886280b07b"
+'''
+
 
 def run(cwd, *args, env=None, check=True):
     result = subprocess.run(["git", "-C", str(cwd), *map(str, args)],
@@ -38,6 +56,15 @@ class LifecycleTests(unittest.TestCase):
         run(self.root, "init", "--initial-branch=dev", self.main)
         run(self.main, "config", "user.name", "Lifecycle Tests")
         run(self.main, "config", "user.email", "lifecycle@example.invalid")
+        for selected in ("worktree-pending/legacy", "worktree-allocator/disk"):
+            profile = self.main / "Meta" / selected / "mise.toml"
+            profile.parent.mkdir(parents=True)
+            profile.write_text(WORKTREE_PROFILE)
+        trust = patch.dict(os.environ, MISE_TRUSTED_CONFIG_PATHS=str(self.root), MISE_CEILING_PATHS=str(self.root))
+        trust.start()
+        self.addCleanup(trust.stop)
+        subprocess.run(["mise", "-C", profile.parent, "exec", "http:chrono-worktree", "--",
+                        "chrono-worktree", "--help"], stdout=subprocess.DEVNULL, check=True)
         for name in ("lean-toolchain", "lake-manifest.json", "Reg/lakefile.toml",
                      "Reg/lake-manifest.json", "tools/lean-inspector-reg/lakefile.toml",
                      "tools/lean-inspector-reg/lake-manifest.json"):
