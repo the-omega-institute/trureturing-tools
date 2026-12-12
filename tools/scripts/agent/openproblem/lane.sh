@@ -157,7 +157,7 @@ case "$cmd" in
       # Each seat gets its own worktree; sharing one is a known failure (seats must not share a build tree).
       swt="${LANE_REV_WORKTREE_PREFIX:-$HOME/trureturing-rev-$lane}-$seat"
       [ -d "$swt" ] || die "review worktree missing: $swt (create it detached at the delivered head first)" 4
-      dispatch_seat "$LANE_FLIGHT_PREFIX-rev-$lane-$seat" review "$b" "$swt"
+      dispatch_seat "$LANE_FLIGHT_PREFIX-rev-$lane-$seat" review "$b" "$swt" || exit $?
     done
     ;;
   verdicts)
