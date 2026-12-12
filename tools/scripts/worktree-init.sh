@@ -18,32 +18,24 @@ ALLOW_LOW_DISK="${5-0}"
 cd "$ROOT"
 check_creation_disk() {
   local profile="$ROOT/Meta/worktree-allocator/disk" backend=http:chrono-worktree
-  if [[ -e "$profile" || -L "$profile" ]]; then
-    case "$(uname -s)/$(uname -m)" in
-      Darwin/arm64|Linux/aarch64|Linux/x86_64) ;;
-      *) profile="$profile/source"; backend=cargo:chrono-harness/chrono-harness-worktree ;;
-    esac
-    [[ -f "$profile/mise.toml" ]] || { echo "HOST_CLEANUP_FAILED missing disk profile $profile" >&2; return 1; }
-    MISE_ACTIVATE_AGGRESSIVE=1 mise -C "$profile" exec "$backend" -- /usr/bin/env -C "$ROOT" \
-      chrono-worktree check-disk --minimum-available-percent 5 \
-      --low-disk-remedy 'run make clean-all FORCE=1 or explicitly pass ALLOW_LOW_DISK=1' \
-      --allow-low-disk "$ALLOW_LOW_DISK" --path "$ROOT" --path "$TARGET"
-  else
-    local disk_arguments=(check-disk --path "$ROOT" --path "$TARGET")
-    if [[ "$ALLOW_LOW_DISK" == 1 ]]; then disk_arguments+=(--allow-low-disk); fi
-    python3 -B "$ROOT/tools/scripts/host-cleanup.py" "${disk_arguments[@]}"
-  fi
+  case "$(uname -s)/$(uname -m)" in
+    Darwin/arm64|Linux/aarch64|Linux/x86_64) ;;
+    *) profile="$profile/source"; backend=cargo:chrono-harness/chrono-harness-worktree ;;
+  esac
+  [[ -f "$profile/mise.toml" ]] || { echo "HOST_CLEANUP_FAILED missing disk profile $profile" >&2; return 1; }
+  MISE_ACTIVATE_AGGRESSIVE=1 mise -C "$profile" exec "$backend" -- /usr/bin/env -C "$ROOT" \
+    chrono-worktree check-disk --minimum-available-percent 5 \
+    --low-disk-remedy 'run make clean-all FORCE=1 or explicitly pass ALLOW_LOW_DISK=1' \
+    --allow-low-disk "$ALLOW_LOW_DISK" --reuse-any "${WORKTREE_REUSE_ANY:-0}" --path "$ROOT" --path "$TARGET"
 }
 unset WORKTREE_REQUIRE_DISK_CHECK
-if [[ "$ALLOW_LOW_DISK" == 0 && ( "${WORKTREE_REUSE_ANY:-0}" == 1 || -d "$TARGET" ) ]]; then
-  # Reusing an existing directory needs no new checkout allocation.
-  # The creator checks disk space after the reuse and recovery paths.
-  export WORKTREE_REQUIRE_DISK_CHECK=1
+if check_creation_disk; then
+  :
 else
-  if check_creation_disk; then
-    :
+  disk_status=$?
+  if [[ "$disk_status" == 78 ]]; then
+    export WORKTREE_REQUIRE_DISK_CHECK=1
   else
-    disk_status=$?
     python3 -B "$ROOT/tools/scripts/worktree/worktree_maintenance.py" --source "$ROOT" notify >/dev/null || true
     exit "$disk_status"
   fi

@@ -17,34 +17,25 @@ internal static class WorktreeProtocolCommand
         IWorktreeProcessRunner runner)
     {
         var profile = Path.Combine(root, "Meta", "worktree-allocator", "disk");
-        if (Path.Exists(profile) || new DirectoryInfo(profile).LinkTarget is not null)
+        var architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture;
+        var backend = "http:chrono-worktree";
+        if (!(OperatingSystem.IsMacOS() && architecture == System.Runtime.InteropServices.Architecture.Arm64)
+            && !(OperatingSystem.IsLinux() && architecture is System.Runtime.InteropServices.Architecture.Arm64
+                or System.Runtime.InteropServices.Architecture.X64))
         {
-            var architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture;
-            var backend = "http:chrono-worktree";
-            if (!(OperatingSystem.IsMacOS() && architecture == System.Runtime.InteropServices.Architecture.Arm64)
-                && !(OperatingSystem.IsLinux() && architecture is System.Runtime.InteropServices.Architecture.Arm64
-                    or System.Runtime.InteropServices.Architecture.X64))
-            {
-                profile = Path.Combine(profile, "source");
-                backend = "cargo:chrono-harness/chrono-harness-worktree";
-            }
-            if (!File.Exists(Path.Combine(profile, "mise.toml")))
-                return new CommandResult(false, "", $"HOST_CLEANUP_FAILED missing disk profile {profile}\n", 1);
-            var sample = runner.Run("/usr/bin/env", ["MISE_ACTIVATE_AGGRESSIVE=1", "mise", "-C", profile, "exec",
-                backend, "--", "/usr/bin/env", "-C", root, "chrono-worktree", "check-disk",
-                "--minimum-available-percent", "5", "--low-disk-remedy",
-                "run make clean-all FORCE=1 or explicitly pass ALLOW_LOW_DISK=1",
-                "--allow-low-disk", "0", "--path", root, "--path", destination],
-                root, BoundedProcessRunner.HangDetectionBudget);
-            return new CommandResult(sample.ExitCode == 0, Encoding.UTF8.GetString(sample.StandardOutput),
-                Encoding.UTF8.GetString(sample.StandardError), sample.ExitCode);
+            profile = Path.Combine(profile, "source");
+            backend = "cargo:chrono-harness/chrono-harness-worktree";
         }
-        using var program = new EmbeddedProgramFile(Program.Value
-            + "sys.exit(sys.modules['worktree_host_cleanup'].main())\n");
-        var result = runner.Run("python3", ["-I", "-B", program.FilePath, "check-disk",
-            "--path", root, "--path", destination], root, BoundedProcessRunner.HangDetectionBudget);
-        return new CommandResult(result.ExitCode == 0, Encoding.UTF8.GetString(result.StandardOutput),
-            Encoding.UTF8.GetString(result.StandardError), result.ExitCode);
+        if (!File.Exists(Path.Combine(profile, "mise.toml")))
+            return new CommandResult(false, "", $"HOST_CLEANUP_FAILED missing disk profile {profile}\n", 1);
+        var sample = runner.Run("/usr/bin/env", ["MISE_ACTIVATE_AGGRESSIVE=1", "mise", "-C", profile, "exec",
+            backend, "--", "/usr/bin/env", "-C", root, "chrono-worktree", "check-disk",
+            "--minimum-available-percent", "5", "--low-disk-remedy",
+            "run make clean-all FORCE=1 or explicitly pass ALLOW_LOW_DISK=1",
+            "--allow-low-disk", "0", "--path", root, "--path", destination],
+            root, BoundedProcessRunner.HangDetectionBudget);
+        return new CommandResult(sample.ExitCode == 0, Encoding.UTF8.GetString(sample.StandardOutput),
+            Encoding.UTF8.GetString(sample.StandardError), sample.ExitCode);
     }
 
     internal static CommandResult Run(string root, IReadOnlyList<string> arguments,
@@ -160,7 +151,7 @@ internal static class WorktreeProtocolCommand
         // Dependency order: protocol imports the publication and preservation
         // adapters. These modules use only
         // host Python standard-library modules and native Git beyond this set.
-        foreach (var name in new[] { "maintenance_log", "worktree_protocol", "worktree_maintenance", "worktree_agent_state", "worktree_publication", "worktree_preservation", "worktree_host_cleanup", "worktree_pool" })
+        foreach (var name in new[] { "maintenance_log", "worktree_protocol", "worktree_maintenance", "worktree_agent_state", "worktree_publication", "worktree_preservation", "worktree_pool" })
         {
             using var stream = assembly.GetManifestResourceStream($"WorktreeProtocol.{name}.py")
                 ?? throw new InvalidOperationException($"worktree adapter module is unavailable: {name}");

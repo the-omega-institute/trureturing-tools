@@ -117,9 +117,10 @@ public sealed class WorktreeMakeWorkflowTests
         File.Copy(
             Path.Combine(root, WorktreeInitScriptPath),
             Path.Combine(fixtureRoot, WorktreeInitScriptPath));
-        File.Copy(
-            Path.Combine(root, "tools", "scripts", "host-cleanup.py"),
-            Path.Combine(scriptDirectory, "host-cleanup.py"));
+        var profile = Path.Combine(fixtureRoot, "Meta", "worktree-allocator", "disk");
+        Directory.CreateDirectory(Path.Combine(profile, "source"));
+        File.WriteAllText(Path.Combine(profile, "mise.toml"), "");
+        File.WriteAllText(Path.Combine(profile, "source", "mise.toml"), "");
         var dotnet = Path.Combine(binDirectory, "dotnet");
         File.WriteAllText(
             dotnet,
@@ -127,10 +128,10 @@ public sealed class WorktreeMakeWorkflowTests
         File.SetUnixFileMode(
             dotnet,
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var python = Path.Combine(binDirectory, "python3");
-        File.WriteAllText(python,
-            "#!/usr/bin/env bash\n[[ \"${2:-}\" == */host-cleanup.py && \"${3:-}\" == check-disk ]] || exit 64\nexit 0\n");
-        File.SetUnixFileMode(python,
+        var mise = Path.Combine(binDirectory, "mise");
+        File.WriteAllText(mise,
+            "#!/usr/bin/env bash\n[[ \"$*\" == *'chrono-worktree check-disk '* && \"$*\" == *' --reuse-any '* ]] || exit 64\nexit 0\n");
+        File.SetUnixFileMode(mise,
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         TestGit.Run(fixtureRoot, "init", "--initial-branch=dev");
         return Path.Combine(fixtureRoot, "dotnet-called");
