@@ -5,11 +5,29 @@
 set -uo pipefail
 W="${1:?worktree}"; MOD="${2:?module dotted}"
 SP="$(cd "$(dirname "$0")" && pwd)"
+owner="$(cd "$SP/../../../.." && pwd)"
+if [ -f "$W/Meta/deposit-evidence-table/mise.toml" ]; then owner="$(cd "$W" && pwd)"; fi
+if [ -f "$owner/Meta/deposit-evidence-table/mise.toml" ]; then
+  worktree="$(cd "$W" && pwd)" || { echo "(内核判形不可用:边提取失败,本表退化为仅事件字段)"; exit 0; }
+  table=$(mise -C "$owner/Meta/deposit-evidence-table" exec http:trureturing-deposit-table -- /usr/bin/which trureturing-deposit-table) || exit $?
+  exec mise -C "$owner/Meta/deposit-proof-edges" exec http:trureturing-proof-edges -- /usr/bin/env -C "$PWD" "$table" "$worktree" "$MOD"
+fi
 # Intermediates go to a scratch dir. This tool lives in the repository now, so writing beside itself
 # would dirty the working tree; WORK can be overridden by the caller.
 WORK="${WORK:-${TMPDIR:-/tmp}/deposit-evidence}"; mkdir -p "$WORK"
 OUT="$WORK/edges-$(echo "$MOD" | tr '.' '_').json"
-bash "$SP/proof-edges.sh" "$W" "$MOD" "$OUT" >&2 || { echo "(内核判形不可用:边提取失败,本表退化为仅事件字段)"; exit 0; }
+extract_edges() {
+  local owner worktree
+  owner="$(cd "$SP/../../../.." && pwd)" || return
+  if [ -f "$W/Meta/deposit-proof-edges/mise.toml" ]; then owner="$W"; fi
+  if [ -f "$owner/Meta/deposit-proof-edges/mise.toml" ]; then
+    worktree="$(cd "$W" && pwd)" || return
+    mise -C "$owner/Meta/deposit-proof-edges" exec http:trureturing-proof-edges -- /usr/bin/env -C "$PWD" trureturing-proof-edges "$worktree" "$MOD" "$OUT"
+  else
+    bash "$SP/proof-edges.sh" "$W" "$MOD" "$OUT"
+  fi
+}
+extract_edges >&2 || { echo "(内核判形不可用:边提取失败,本表退化为仅事件字段)"; exit 0; }
 python3 - "$W" "$OUT" "$SP" "$MOD" <<'PY'
 import json, os, re, subprocess, sys
 

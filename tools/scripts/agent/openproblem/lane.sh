@@ -150,6 +150,11 @@ case "$cmd" in
     ;;
   verdicts)
     lane="${1:-}"; [ -n "$lane" ] || die "usage: lane.sh verdicts LANE"
+
+    if [ -f "$REPO/Meta/research-seat-attempt/mise.toml" ]; then
+      exec mise --quiet -C "$REPO/Meta/research-seat-attempt" exec http:trureturing-seat-attempt -- \
+        trureturing-seat-attempt --lane-verdicts "$lane"
+    fi
     for f in "$LANE_FLIGHT_PREFIX-probe-$lane" "$LANE_FLIGHT_PREFIX-b-$lane" \
              "$LANE_FLIGHT_PREFIX-rev-$lane-arch" "$LANE_FLIGHT_PREFIX-rev-$lane-qual" \
              "$LANE_FLIGHT_PREFIX-rev-$lane-tests"; do
@@ -158,6 +163,10 @@ case "$cmd" in
     ;;
   status)
     lane="${1:-}"; [ -n "$lane" ] || die "usage: lane.sh status LANE"
+    if [ -f "$REPO/Meta/research-deposit/mise.toml" ]; then
+      exec mise --quiet -C "$REPO/Meta/research-deposit" exec http:trureturing-research-deposit -- \
+        /usr/bin/env -C "$PWD" trureturing-research-deposit --lane-status "$REPO" "$lane"
+    fi
     wt="$(lane_worktree "$lane")"; br="$(lane_branch "$lane")"
     printf 'lane           %s\nbranch         %s\nworktree       %s\n' "$lane" "$br" "$wt"
     if [ -d "$wt" ]; then
