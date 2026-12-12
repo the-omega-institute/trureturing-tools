@@ -36,7 +36,7 @@ else
   if [[ "$disk_status" == 78 ]]; then
     export WORKTREE_REQUIRE_DISK_CHECK=1
   else
-    python3 -B "$ROOT/tools/scripts/worktree/worktree_maintenance.py" --source "$ROOT" notify >/dev/null || true
+    make --no-print-directory -C "$ROOT" worktree-maintenance-notify >/dev/null || true
     exit "$disk_status"
   fi
 fi
