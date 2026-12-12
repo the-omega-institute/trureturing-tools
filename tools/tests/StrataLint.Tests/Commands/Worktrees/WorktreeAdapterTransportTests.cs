@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using StrataLint.Cli;
 using StrataLint.Runtime;
 
@@ -9,6 +10,28 @@ public sealed class WorktreeAdapterTransportTests
 {
     private const int LaunchStringBound = 8192;
     private const int LinuxArgumentLimit = 131072;
+
+    [Fact]
+    public void MissingPendingProfileWarnsBothReadersWithoutOverridingTheOperation()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, "Meta", "worktree-pending", "legacy"));
+        var runner = new ProductionWorktreeProcessRunner();
+        var query = WorktreeCommand.Run(directory.Path, ["pending"], runner);
+        Assert.True(query.Success, query.Error);
+        Assert.Contains("missing Worktree pending profile", query.Error, StringComparison.Ordinal);
+        using var document = JsonDocument.Parse(query.Output);
+        Assert.False(document.RootElement.GetProperty("complete").GetBoolean());
+        Assert.Equal("pending_unavailable", document.RootElement.GetProperty("unknown")[0].GetProperty("reason").GetString());
+
+        var after = WorktreeAgentStateCommand.After(directory.Path, runner,
+            () => new(false, "operation output", "retained\n", 73));
+        Assert.False(after.Success);
+        Assert.Equal(73, after.ExitCode);
+        Assert.Equal("operation output", after.Output);
+        Assert.StartsWith("retained\nWORKTREE_AGENT_WARNING ", after.Error, StringComparison.Ordinal);
+        Assert.Contains("missing Worktree pending profile", after.Error, StringComparison.Ordinal);
+    }
 
     [Theory]
     [InlineData("run")]

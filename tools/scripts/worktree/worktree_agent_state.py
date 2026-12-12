@@ -7,8 +7,10 @@ except ImportError:
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shlex
+import subprocess
 import sys
 import time
 import uuid
@@ -229,8 +231,44 @@ def summary(source):
     return result
 
 
+def component_summary(source, profile):
+    backend = "http:chrono-worktree"
+    if (platform.system(), platform.machine()) not in {("Darwin", "arm64"), ("Linux", "x86_64")}:
+        profile = profile / "source"
+        backend = "cargo:chrono-harness/chrono-harness-worktree"
+    if not (profile / "mise.toml").is_file():
+        raise ValueError(f"missing Worktree pending profile: {profile}")
+    result = subprocess.run(
+        ["mise", "-C", profile, "exec", backend, "--", "chrono-worktree", "agent-pending",
+         "--host-root", str(source), "--stale-key", "worktreeStaleHead",
+         "--identity-env", "WORKTREE_AGENT_ID", "--identity-env", "CODEX_THREAD_ID=codex",
+         "--identity-env", "CODEX_SESSION_ID=codex", "--identity-env", "CLAUDE_CODE_SESSION_ID=claude",
+         "--tree-hint", "maintain: cd {path}; make worktree-checkpoint MESSAGE=FILE; "
+         "release: make worktree-stale WORKTREE_PATH={path}; remove: make worktree-remove NAMES={name}",
+         "--incomplete-hint", "incomplete view: inspect unknown paths; maintain in the selected tree with "
+         "make worktree-checkpoint MESSAGE=FILE; release with make worktree-stale WORKTREE_PATH=DIR; "
+         'remove with make worktree-remove NAMES="DIR". Supply a supported session identity when unknown.'],
+        capture_output=True, env=native.git_environment({"MISE_ACTIVATE_AGGRESSIVE": "1"}),
+        timeout=BUDGET_SECONDS)
+    if result.returncode:
+        detail = result.stderr.decode(errors="replace").strip()
+        raise ValueError(f"Worktree pending exited {result.returncode}: {detail}")
+    view = json.loads(result.stdout)
+    if (view.get("event") != "worktree_agent_pending" or type(view.get("complete")) is not bool
+            or not isinstance(view.get("pending"), list) or not isinstance(view.get("unknown"), list)):
+        raise ValueError("invalid Worktree pending response")
+    print(result.stderr.decode(errors="replace"), end="", file=sys.stderr, flush=True)
+    return view
+
+
 def report(source):
     try:
+        # Historical checkouts predate the pending component. A broken installed
+        # profile must report an incomplete view instead of changing providers.
+        source = Path(source).resolve()
+        profile = source / "Meta/worktree-pending/legacy"
+        if profile.exists() or profile.is_symlink():
+            return component_summary(source, profile)
         return summary(source)
     except Exception as error:
         warning("pending_unavailable:" + str(error))
