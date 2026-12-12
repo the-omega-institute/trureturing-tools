@@ -80,10 +80,18 @@ jobs:
         with:
           path: ~/.elan
           key: tools-lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('fixture/lean-toolchain') }}
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        if: contains(fromJSON('["0","1","2","3"]'), matrix.shard)
+        with:
+          version: '2026.11.12'
+          cache: false
+          env: false
+          install: false
       - name: Exercise candidate tools against the consumer fixture
         working-directory: fixture
         env:
           SHARD: ${{ matrix.shard }}
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/fixture/Meta/cache-publish-contracts
         run: python3 ../candidate/.github/scripts/test-suites.py contract "$SHARD"
 
   package:
