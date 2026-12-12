@@ -2,6 +2,8 @@
 
 You are the single `implementation_worker` (codex-cli). Return exactly one result envelope (contract appended). Follow `skills/codex-formalize/SKILL.md` (state machine 0→8; Step 6 fidelity gate; Step 7–8 doors; 5⁗ report fields) and `CLAUDE.md` 5⁗. Long commands in the foreground; judge by bare exit codes; never pipe a judgment command.
 
+Before assigning this mathematical lane, check the current remote-tracking branches for modules already in flight. In the dispatch checkout run `mise -C Meta/inflight-modules exec http:trureturing-inflight-modules -- /usr/bin/env -C "$PWD" trureturing-inflight-modules "$PWD"` when `Meta/inflight-modules/mise.toml` exists. Otherwise run `bash tools/scripts/agent/inflight_mods.sh "$PWD"`. Check the open PRs alongside the module list.
+
 ## GoalArtifact (complete; cite in visible_inputs)
 ```yaml
 raw_user_input: |
