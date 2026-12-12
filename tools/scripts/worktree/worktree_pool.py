@@ -1,5 +1,6 @@
 """Age/stale worktree allocation and release."""
 from contextlib import contextmanager
+from functools import partial
 import errno
 import json
 import os
@@ -120,9 +121,9 @@ def _native_lease(command):
                 os.close(descriptor)
 
 
-def _native_notification(source):
+def _native_notification(binary, source):
     try:
-        result = subprocess.run(worktree_component_command(source, "host-maintenance-notify"),
+        result = subprocess.run([binary, "host-maintenance-notify", "--host-root", source],
                                 capture_output=True, check=False, env=git_environment())
         return json.loads(result.stdout)
     except (OSError, ValueError, Refused) as error:
@@ -133,7 +134,7 @@ def claim(options):
     command = worktree_component_command(options.source, "acquire-maintenance-lease")
     if command is not None:
         transaction = _native_lease(command)
-        notify = _native_notification
+        notify = partial(_native_notification, command[0])
     else:
         from worktree_maintenance import lease, notify
         transaction = lease(options.source, blocking=False)
@@ -149,14 +150,14 @@ def claim(options):
                         "worker": "busy" if isinstance(error, BlockingIOError) else "unavailable",
                         "reason": str(error)})
     try:
-        result = _claim_available(options, command is not None)
+        result = _claim_available(options, command[0] if command else None)
     finally:
         transaction.__exit__(None, None, None)
         maintenance = notify(options.source)
     return result | {"maintenance": maintenance}
 
 
-def _claim_available(options, native_lease=False):
+def _claim_available(options, component=None):
     rows = inventory(options.source)
     main = _main_path(rows)
     # The requested source may itself expire or be reassigned. Shared refs and
@@ -181,9 +182,9 @@ def _claim_available(options, native_lease=False):
             continue
         try:
             if options.path is None and (initializing_path is None or not _same(path, initializing_path)):
-                if native_lease:
-                    probe = worktree_component_command(options.source, "with-initialization-lease",
-                                                       "--path", str(path), "--", "/usr/bin/true")
+                if component:
+                    probe = [component, "with-initialization-lease", "--host-root", main,
+                             "--path", path, "--", "/usr/bin/true"]
                     result = subprocess.run(probe, capture_output=True, check=False, env=git_environment())
                     if result.returncode:
                         raise OSError(result.stderr.decode(errors="replace").strip())
