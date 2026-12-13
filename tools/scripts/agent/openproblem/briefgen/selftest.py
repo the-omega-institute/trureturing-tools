@@ -16,11 +16,12 @@ HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent
 DATA = HERE / 'testdata'
 
+CURRENT_JOB_LOG = '`gh api "repos/the-omega-institute/trureturing/actions/jobs/<current-job-id>/logs"`'
 REGISTRATION_CI_READING = (
-    'Report whether each Reg registration decodes at the delivered head from the scoped report, '
-    'and read its `DTR-*` finding from the required CI `current` job of the pushed head '
-    '(`gh run view <run-id> --log --job <current-job-id>`, the `DTR-` lines; report the run id '
-    'and job id); until that reading exists the registration is pending. '
+    'Report whether each Reg registration decodes at the delivered head from the scoped report. '
+    'Confirm the required CI run matches the pushed delivery SHA and take its `current` job ID. '
+    f'Fetch the full raw job log with {CURRENT_JOB_LOG} and read the `DTR-` lines for each audit target. '
+    'Report each finding with the run id and job id. Until that reading exists the registration is pending. '
     'Never write `declared_validated` without that CI reading.')
 
 
@@ -74,7 +75,7 @@ def assert_scoped_builds(text, *, binding=False, all_commands=False):
 def build_scope_regressions():
     from common import BUILD_SCOPE
     ci_source = ('Read `DTR-Declared` from the pushed delivery head required CI '
-                 '`current` job using `gh run view <run-id> --log --job <current-job-id>`.')
+                 f'`current` job using {CURRENT_JOB_LOG}.')
     assert_dtr_source(ci_source)
     assert_dtr_source(REGISTRATION_CI_READING)
     assert_dtr_source('Run `make lean-report-scoped LEAN_TARGETS="D5.Sample"`.')
@@ -293,6 +294,8 @@ def collect(root, before):
             if before.get(str(path)) == value: continue
             try:
                 assert_dtr_source(value)
+                assert not re.search(r'\bgh run view\b[^`\n]*\s--log(?:-failed)?(?=[\s`]|$)', value), \
+                    'CI job log instructions must use the raw jobs API'
             except AssertionError as exc:
                 raise AssertionError(str(path.relative_to(root)) + ': ' + str(exc)) from exc
             for spelling in sorted({str(root),str(root.resolve())},key=len,reverse=True):
@@ -333,6 +336,7 @@ def case(tool, variant=None):
             assert '#12345 Preregister synthetic question' in compact, 'oracle brief drops an issue without an identifier'
         if tool.stem == 'lane_brief':
             brief = (root / 'scratch/briefs/impl-op-w1-sample.md').read_text()
+            assert f'{CURRENT_JOB_LOG} and read the `DTR-` lines for each audit target.' in brief
             step = brief.split('\n5. **Deposit**', 1)[1].split('\n6.', 1)[0]
             recovery = step.split('ancestor`: ', 1)[1].split('late dedupe,', 1)
             assert 'make lean-report-prepare LEAN_TARGETS="<the same list>"`/`make lean-report-scoped LEAN_TARGETS="<the same list>"' in recovery[0]
@@ -362,13 +366,16 @@ def case(tool, variant=None):
                 audit = (TOOLS / 'templates/blocks/escape-audit-block.md').read_text()
                 assert text.count(audit) == 1, 'missing or repeated escape-audit block'
                 assert '"pending CI reading"; never write `declared_validated` without the CI reading.' in text
-                assert 'required CI `current` job: run `gh run view <run-id> --log --job <current-job-id>`' in text
+                assert f'{CURRENT_JOB_LOG} and read the `DTR-` lines for each audit target.' in text
         if tool.stem in ('stageb_prep', 'rework_brief') or (tool.stem == 'fill_mirror_fixes' and variant == 'defaults'):
             filename = ('rework-sample.md' if tool.stem == 'rework_brief'
                         else 'impl-op-w1-sample.stageB.filled.md')
             text = (root / 'scratch/briefs' / filename).read_text()
             block = (TOOLS / 'templates/blocks/ci-gate-block.md').read_text()
             assert text.count(block) == 1, 'missing or repeated CI gate guidance'
+            assert 'Confirm `headSha` matches the pushed delivery SHA' in block
+            assert f'{CURRENT_JOB_LOG} and read the `check-current` and `check-delta` verdicts' in block
+            assert '`gh api "repos/the-omega-institute/trureturing/actions/jobs/<failing-job-id>/logs"`' in block
             assert 'PR and push CI restore caches read-only under CLAUDE.md §8.3.' in block
             assert 'A separate job on protected pushes builds the complete report and publishes the validated project cache.' in block
             assert 'gh pr edit' not in block, 'generic failures must not prescribe labelling'
