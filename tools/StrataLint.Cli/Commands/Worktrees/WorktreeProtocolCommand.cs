@@ -139,8 +139,9 @@ internal static class WorktreeProtocolCommand
         // host Python standard-library modules and native Git beyond this set.
         foreach (var name in new[] { "maintenance_log", "worktree_protocol", "worktree_maintenance", "worktree_agent_state", "worktree_publication", "worktree_preservation", "worktree_host_cleanup", "worktree_pool" })
         {
-            using var stream = assembly.GetManifestResourceStream($"WorktreeProtocol.{name}.py")
-                ?? throw new InvalidOperationException($"worktree adapter module is unavailable: {name}");
+            using var resource = assembly.GetManifestResourceStream($"WorktreeProtocol.{name}.py");
+            if (resource is null && name == "worktree_maintenance") continue;
+            var stream = resource ?? throw new InvalidOperationException($"worktree adapter module is unavailable: {name}");
             using var bytes = new MemoryStream();
             stream.CopyTo(bytes);
             program.Append($"m = types.ModuleType('{name}')\nm.__file__ = __file__\nsys.modules['{name}'] = m\n");
