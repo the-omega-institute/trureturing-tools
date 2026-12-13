@@ -9,7 +9,7 @@ Each newly authored public D5 `theorem`/`lemma` in the delivery is an audit targ
 - Follow `skills/codex-formalize/SKILL.md` "Escape-audit delivery" and spec A5.5/A5.6.
 - Compile the Reg module through `make lean LEAN_TARGETS="<the delivered modules and every frozen module you re-pin, dotted>"`.
 - Before the push, record the registration as "pending CI reading"; never write `declared_validated` without the CI reading.
-- After pushing the delivery head, read the DTR finding for each audit target from its required CI `current` job: run `gh run view <run-id> --log --job <current-job-id>` and search the `DTR-` lines. Report each finding with the run id and job id; `DTR-Declared` means complete.
+- After pushing the delivery head, confirm the required CI run matches the pushed SHA and take its `current` job ID. Fetch the full raw job log with `gh api "repos/the-omega-institute/trureturing/actions/jobs/<current-job-id>/logs"` and read the `DTR-` lines for each audit target. Report each finding with the run id and job id. `DTR-Declared` means complete.
 
 **If registration is missing, invalid or blocked** (no lawful template, failed E1–E8 or bridge checks, or missing evidence):
 - Open one issue for this delivery, or reuse the lane's existing one: `gh issue create --title "Escape audit unfinished: <module>" --body-file …`.
