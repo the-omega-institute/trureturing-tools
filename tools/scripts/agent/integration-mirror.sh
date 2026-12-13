@@ -101,11 +101,21 @@ read_verdicts() {
   parsed=$(jq -cse 'select(length == 1 and (.[0] | type == "array")) | .[0]' <<<"$output" 2>/dev/null) || return 1
   verdicts=$parsed
 }
+classify_verdicts() {
+  if [[ -f "$root/Meta/final-ci-reading/mise.toml" ]]; then
+    mise --quiet -C "$root/Meta/final-ci-reading" exec http:trureturing-final-ci -- \
+      trureturing-final-ci --mirror-verdict "$integration_required" <<<"$verdicts"
+  else
+    jq -r --argjson required "$integration_required" '
+      if any(.[]; .bucket == "fail" or .bucket == "cancel") then "red"
+      elif ([.[].name] | unique | sort) == ($required | sort) and all(.[]; .bucket == "pass") then "green"
+      else "incomplete" end
+    ' <<<"$verdicts"
+  fi
+}
 terminal_verdict() {
-  jq -e --argjson required "$integration_required" '
-    any(.[]; .bucket == "fail" or .bucket == "cancel") or
-    (([.[].name] | unique | sort) == ($required | sort) and all(.[]; .bucket == "pass"))
-  ' <<<"$verdicts" >/dev/null
+  decision=$(classify_verdicts) || { decision=incomplete; return 1; }
+  [[ "$decision" == red || "$decision" == green ]]
 }
 watch_checks() {
   local attempt=0 runs active run_id failed
@@ -378,15 +388,9 @@ Script version: $VERSION"
   fi
   watch_checks || { record incomplete; die 69 "verdicts not settled for mirror_pr=$mirror_pr after native waits/discovery; PR left open"; }
   log "checks mirror_pr=$mirror_pr verdicts=$verdicts"
-  if jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' <<<"$verdicts" >/dev/null; then
+  if [[ "$decision" == red ]]; then
     record red
     die 66 "red mirror_pr=$mirror_pr left open"
-  fi
-  if ! jq -e --argjson required "$required" '
-    ([.[].name] | unique | sort) == ($required | sort) and all(.[]; .bucket == "pass")
-  ' <<<"$verdicts" >/dev/null; then
-    record incomplete
-    die 69 "required checks incomplete; mirror_pr=$mirror_pr left open"
   fi
   merge_attempt=0
   until run merge-pr gh pr merge "$mirror_pr" --repo "$repo" --merge --delete-branch \
@@ -398,7 +402,7 @@ Script version: $VERSION"
     log "merge-pr retry=$merge_attempt: re-entering the watcher"
     sleep "$RETRY_INTERVAL"
     watch_checks || { record incomplete; die 69 "verdicts not settled for mirror_pr=$mirror_pr after native waits/discovery; PR left open"; }
-    if jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' <<<"$verdicts" >/dev/null; then
+    if [[ "$decision" == red ]]; then
       record red
       die 66 "red mirror_pr=$mirror_pr left open"
     fi
