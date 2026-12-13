@@ -26,6 +26,7 @@ for retired in (
         "tools/ARCHITECTURE.md",
         "tools/scripts/**/*.c",
         "tools/scripts/**/*.metal",
+        "tools/scripts/**/*.txt",
         "tools/Architecture/HARDCODE-LEDGER.md",
         "tools/consumer/tests/*.py",
         "tools/lean-inspector/README.md",
