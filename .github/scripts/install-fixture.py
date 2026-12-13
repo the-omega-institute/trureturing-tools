@@ -27,6 +27,10 @@ for retired in (
         "tools/scripts/**/*.c",
         "tools/scripts/**/*.metal",
         "tools/scripts/**/*.txt",
+        "tools/tests/StrataLint.HeaderScript.Tests/**/*.cs",
+        "tools/tests/StrataLint.HeaderScript.Tests/**/*.csproj",
+        "tools/tests/StrataLint.HeaderScript.Tests/**/*.json",
+        "tools/tests/StrataLint.ScriptTests/Fixtures/contribution_queue_contract.py",
         "tools/Architecture/HARDCODE-LEDGER.md",
         "tools/consumer/tests/*.py",
         "tools/lean-inspector/README.md",
@@ -85,7 +89,10 @@ filemap.write_text("".join(lines))
 projects = fixture / "Meta/engineering-projects.json"
 registry = json.loads(projects.read_bytes())
 registry["projects"] = [entry for entry in registry["projects"]
-                        if entry["path"] != "tools/tests/StrataLint.PrScript.Tests/StrataLint.PrScript.Tests.csproj"]
+                        if entry["path"] not in {
+                            "tools/tests/StrataLint.PrScript.Tests/StrataLint.PrScript.Tests.csproj",
+                            "tools/tests/StrataLint.HeaderScript.Tests/StrataLint.HeaderScript.Tests.csproj",
+                        }]
 projects.write_text(json.dumps(registry, indent=2, ensure_ascii=False) + "\n")
 subprocess.run(["git", "add", "--", lock, filemap, projects], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
