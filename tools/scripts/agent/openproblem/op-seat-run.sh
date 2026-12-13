@@ -29,6 +29,8 @@
 # fails the whole run with invalid_json_schema, exit 1, and no result. Catching that here costs
 # milliseconds and saves a seat lifetime.
 set -u
+OP_BASE_MISE=$(command -v mise) || OP_BASE_MISE=
+case "$OP_BASE_MISE" in /*) export OP_BASE_MISE ;; *) unset OP_BASE_MISE ;; esac
 export PATH="$HOME/.local/bin:$HOME/.elan/bin:$HOME/.dotnet:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export LC_ALL=C
 

@@ -11,6 +11,8 @@
 # The commit trailer is read from <trailer-file> when given, so no session identifier is
 # baked into this script.
 set -u
+OP_BASE_MISE=$(command -v mise) || OP_BASE_MISE=
+case "$OP_BASE_MISE" in /*) export OP_BASE_MISE ;; *) unset OP_BASE_MISE ;; esac
 export PATH="$HOME/.elan/bin:$HOME/.dotnet:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 WT="${1:?worktree path}"; MOD="${2:?module path without .lean}"; BR="${3:?branch}"
