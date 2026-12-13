@@ -4,7 +4,8 @@
 # Usage: bash .github/scripts/standalone-git-tests/integration-mirror-test.sh
 set -euo pipefail
 
-SUBJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/tools/scripts/agent/integration-mirror.sh"
+export TRURETURING_AGENT_HOST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+SUBJECT="${TRURETURING_AGENT_SCRIPTS_ROOT:-$TRURETURING_AGENT_HOST_ROOT/build/agent-scripts}/tools/scripts/agent/integration-mirror.sh"
 [[ -f "$SUBJECT" ]] || { echo "missing $SUBJECT" >&2; exit 2; }
 for tool in git jq; do command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 2; }; done
 WORK="$(mktemp -d)"
@@ -91,7 +92,7 @@ run_mirror "$(protection)" --required-checks-under-test '#5'; check empty-integr
 
 
 # Each lifecycle case has an independent remote and JSONL state.
-PROTOCOL="$(dirname "$SUBJECT")/../worktree/worktree_protocol.py"
+PROTOCOL="$TRURETURING_AGENT_HOST_ROOT/tools/scripts/worktree/worktree_protocol.py"
 git -C "$WORK/src" switch -q -c feature
 printf 'target\n' >"$WORK/src/target"
 git -C "$WORK/src" add target

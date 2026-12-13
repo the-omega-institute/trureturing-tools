@@ -20,22 +20,12 @@ lock.write_text(json.dumps(pin, indent=2) + "\n")
 # Apply the FILEMAP changes that accompany this archive in the consumer.
 filemap = fixture / "Meta/FILEMAP.toml"
 lines = filemap.read_text().splitlines(keepends=True)
+# The entire Agent subtree is now supplied by its own pinned repository.
+lines = [line for line in lines if 'pattern = "tools/scripts/agent/' not in line]
 for retired in (
         "tools/ARCHITECTURE.md",
         "tools/scripts/**/*.c",
         "tools/scripts/**/*.metal",
-        "tools/scripts/agent/await.sh",
-        "tools/scripts/agent/bindonly-probe.sh",
-        "tools/scripts/agent/clean-runlocal.sh",
-        "tools/scripts/agent/collect_lane.sh",
-        "tools/scripts/agent/gpu5040/README.md",
-        "tools/scripts/agent/prime_slab_cpu.py",
-        "tools/scripts/agent/prime_slab_search.py",
-        "tools/scripts/agent/prime_slabs/CPU.md",
-        "tools/scripts/agent/test_prime_slab_search.py",
-        "tools/scripts/agent/test_xi_quantization.py",
-        "tools/scripts/agent/xi_quantization.py",
-        "tools/scripts/agent/germ_jet_certificate.py",
         "tools/Architecture/HARDCODE-LEDGER.md",
         "tools/consumer/tests/*.py",
         "tools/lean-inspector/README.md",
@@ -43,13 +33,6 @@ for retired in (
         "tools/lean-inspector/tests/test_program_inputs.py",
         "tools/lean-inspector/tests/test_report_trace.py",
         "tools/lean-inspector/tests/test_report_workspace.py",
-        "tools/scripts/agent/integration-mirror-test.sh",
-        "tools/scripts/agent/*/**/*.py",
-        "tools/scripts/agent/contribution_queue.py",
-        "tools/scripts/agent/gen-judge-surface-git-options.py",
-        "tools/scripts/agent/oeis-prior-art.py",
-        "tools/scripts/agent/research_readouts/README.md",
-        "tools/scripts/agent/scan-template-check.py",
         "tools/scripts/lean-fork-contribute/tests/*.py",
         "tools/scripts/pr.sh",
         "tools/scripts/workflow/ci-entry-test.sh",
@@ -89,7 +72,6 @@ consumer_pattern = "tools/consumer/*.py"
 consumer_rule, = (line for line in lines if f'pattern = "{consumer_pattern}"' in line)
 pins = (
     "tools/consumer/compiled-dependencies/mise.toml",
-    "tools/consumer/oeis-conjecture-scan/mise.toml",
     "tools/consumer/research-readouts/mise.toml",
 )
 for pin in pins:

@@ -112,7 +112,7 @@ public sealed class WorktreeRoutingInstructionTests
     [Fact]
     public void ReviewSeatsAllowFetchAndAssignedWorktreeBuildsWithoutChangingHeadOrStatus()
     {
-        var instructions = Read("tools/scripts/agent/openproblem/templates/blocks/review-readonly-block.md");
+        var instructions = File.ReadAllText(TestRepositoryLayout.AgentScript("openproblem/templates/blocks/review-readonly-block.md"));
 
         Assert.Contains("git fetch origin dev", instructions, StringComparison.Ordinal);
         Assert.Contains("Do not merge, rebase, commit, reset, stash or switch branches in this worktree, and do not push", instructions, StringComparison.Ordinal);
@@ -126,7 +126,7 @@ public sealed class WorktreeRoutingInstructionTests
     [Fact]
     public void ReviewSeatsUsePinnedReadsAndAskCallerForAnotherWorktree()
     {
-        var instructions = Read("tools/scripts/agent/openproblem/templates/blocks/review-readonly-block.md");
+        var instructions = File.ReadAllText(TestRepositoryLayout.AgentScript("openproblem/templates/blocks/review-readonly-block.md"));
 
         foreach (var command in new[]
         {

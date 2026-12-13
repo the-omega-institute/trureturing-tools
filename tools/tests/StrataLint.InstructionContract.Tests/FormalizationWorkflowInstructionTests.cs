@@ -17,12 +17,7 @@ public sealed class FormalizationWorkflowInstructionTests
     [Fact]
     public void BatchDepositLaneDocumentsFourArtifacts()
     {
-        var script = File.ReadAllText(Path.Combine(
-            TestRepositoryLayout.FindRoot(),
-            "tools",
-            "scripts",
-            "agent",
-            "batch_pr.sh"));
+        var script = File.ReadAllText(TestRepositoryLayout.AgentScript("batch_pr.sh"));
 
         Assert.Contains(
             "每条四件(Lean / scribe.cs / md / 冻结条目)",

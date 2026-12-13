@@ -23,6 +23,13 @@ public readonly record struct RepositoryRelativePath
 
 public static class TestRepositoryLayout
 {
+    public static string AgentScript(string name)
+    {
+        var package = Environment.GetEnvironmentVariable("TRURETURING_AGENT_SCRIPTS_ROOT");
+        if (string.IsNullOrEmpty(package)) package = Path.Combine(FindRoot(), "build/agent-scripts");
+        return Path.Combine(package, "tools/scripts/agent", name);
+    }
+
     public static string ReadAllText(RepositoryRelativePath path) => File.ReadAllText(
         Path.Combine(FindRoot(), path.Value.Replace('/', Path.DirectorySeparatorChar)));
 

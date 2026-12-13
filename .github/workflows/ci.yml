@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  AGENT_SOURCE: 7f4e1eecb4036008f8038655534e45095bb47dc6
+
 concurrency:
   group: tools-ci-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: true
@@ -21,6 +24,13 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install the independent Agent package for header and mirror tests
+        uses: actions/checkout@v5
+        with:
+          repository: the-omega-institute/trureturing-agent-scripts
+          ref: ${{ env.AGENT_SOURCE }}
+          path: build/agent-scripts
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
@@ -64,24 +74,25 @@ jobs:
           ref: 2f227f59cd917eb82b963196bd7fe4e76e8c1015
           path: fixture
           persist-credentials: false
-      - name: Check out the independent Agent Python package for script and frozen tests
+      - name: Check out the independent Agent package for script and frozen tests
         if: contains(fromJSON('["0", "1", "2", "3", "frozen"]'), matrix.shard)
         uses: actions/checkout@v5
         with:
-          repository: the-omega-institute/trureturing-agent-python-tools
-          ref: 2be79f07e03a3cc07bd4f74e32f71d320271e07d
-          path: agent-python-tools
+          repository: the-omega-institute/trureturing-agent-scripts
+          ref: ${{ env.AGENT_SOURCE }}
+          path: agent-scripts
           persist-credentials: false
       - name: Install the candidate archive in the pinned consumer
         run: python3 candidate/.github/scripts/install-fixture.py fixture
-      - name: Exercise the installed queue and search against the independent package
+      - name: Exercise the queue and search with the installed host
         if: matrix.shard == '0'
         working-directory: fixture
         env:
-          TRURETURING_AGENT_PYTHON_ROOT: ${{ github.workspace }}/agent-python-tools
+          TRURETURING_AGENT_SCRIPTS_ROOT: ${{ github.workspace }}/agent-scripts
+          TRURETURING_AGENT_HOST_ROOT: ${{ github.workspace }}/fixture
         run: |
-          bash tools/scripts/agent/openproblem/pipeline/gptpro-queue.sh --selftest
-          bash tools/scripts/agent/openproblem/pipeline/gptpro-search.sh --selftest
+          bash "$TRURETURING_AGENT_SCRIPTS_ROOT/tools/scripts/agent/openproblem/pipeline/gptpro-queue.sh" --selftest
+          bash "$TRURETURING_AGENT_SCRIPTS_ROOT/tools/scripts/agent/openproblem/pipeline/gptpro-search.sh" --selftest
       - name: Test the release bootstrap and pinning
         if: matrix.shard == '0'
         working-directory: fixture
@@ -116,7 +127,8 @@ jobs:
         working-directory: fixture
         env:
           SHARD: ${{ matrix.shard }}
-          TRURETURING_AGENT_PYTHON_ROOT: ${{ github.workspace }}/agent-python-tools
+          TRURETURING_AGENT_HOST_ROOT: ${{ github.workspace }}/fixture
+          TRURETURING_AGENT_SCRIPTS_ROOT: ${{ github.workspace }}/agent-scripts
         run: python3 ../candidate/.github/scripts/test-suites.py contract "$SHARD"
 
   package:

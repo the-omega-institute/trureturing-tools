@@ -32,11 +32,10 @@ public sealed class HeaderCheckScriptTests
             def probe : Nat := 0
             """ + "\n",
             new UTF8Encoding(false));
-        var script = Path.Combine(
-            TestRepositoryLayout.FindRoot(),
-            "tools", "scripts", "agent", "header-check.sh");
+        var script = TestRepositoryLayout.AgentScript("header-check.sh");
 
-        var result = EngineeringProcess.Capture(repository.Path, "/bin/bash", [script, modulePath],
+        var result = EngineeringProcess.Capture(repository.Path, "/usr/bin/env",
+            ["TRURETURING_AGENT_HOST_ROOT=" + TestRepositoryLayout.FindRoot(), "/bin/bash", script, modulePath],
             hangGuard: TestBudgets.ReportSupervisorHangGuard, maximumOutputBytes: 64 * 1024);
 
         Assert.Equal(1, result.Exit);
@@ -148,7 +147,7 @@ public sealed class HeaderCheckScriptTests
             Directory.CreateDirectory(Path.GetDirectoryName(OwnerPath)!);
             Directory.CreateDirectory(Path.GetDirectoryName(ModulePath)!);
             File.Copy(
-                Path.Combine(sourceRoot, "tools", "scripts", "agent", "header-check.sh"),
+                TestRepositoryLayout.AgentScript("header-check.sh"),
                 ScriptPath);
             File.Copy(
                 Path.Combine(
@@ -234,7 +233,8 @@ public sealed class HeaderCheckScriptTests
             }
         }
 
-        internal (int Exit, string StandardOutput, string StandardError) Run() => EngineeringProcess.Capture(repository.Path, "/bin/bash", [ScriptPath, ModulePath],
+        internal (int Exit, string StandardOutput, string StandardError) Run() => EngineeringProcess.Capture(
+            repository.Path, "/usr/bin/env", ["TRURETURING_AGENT_HOST_ROOT=" + repository.Path, "/bin/bash", ScriptPath, ModulePath],
             hangGuard: TestBudgets.ReportSupervisorHangGuard, maximumOutputBytes: 64 * 1024);
 
         internal string StandardOutput((int Exit, string StandardOutput, string StandardError) result) =>

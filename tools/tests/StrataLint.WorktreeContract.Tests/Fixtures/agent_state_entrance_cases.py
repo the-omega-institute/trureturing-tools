@@ -44,7 +44,9 @@ class AgentEntranceTests(unittest.TestCase):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         (bin_dir / "dotnet").symlink_to(shutil.which("true"))
-        environment = {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}
+        package = Path(os.getenv("TRURETURING_AGENT_SCRIPTS_ROOT") or cases.ROOT / "build/agent-scripts")
+        environment = {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+                       "TRURETURING_AGENT_HOST_ROOT": str(cases.ROOT)}
         for tag, options, status in (
             ("scoped", {}, 94),
             ("full", {"FULL_BUILD": "1", "LAND_LOG_DIR": "build/custom logs"}, 94),
@@ -53,7 +55,7 @@ class AgentEntranceTests(unittest.TestCase):
             with self.subTest(tag=tag):
                 message = self.root / (tag + ".msg")
                 message.write_text("Landing fixture\n")
-                result = subprocess.run(["/bin/bash", cases.ROOT / "tools/scripts/agent/land.sh",
+                result = subprocess.run(["/bin/bash", package / "tools/scripts/agent/land.sh",
                     lane, branch, message], cwd=self.main, env=environment | options,
                     text=True, capture_output=True, timeout=30)
                 self.assertEqual(result.returncode, status, result.stderr)
