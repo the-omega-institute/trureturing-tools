@@ -6,7 +6,7 @@ set -uo pipefail
 [ "$#" -eq 0 ] || op_fail 10 USAGE gptpro-queue.sh
 op_init; op_scratch
 Q=${OP_GPTPRO_QUEUE:-$OP_SCRATCH/gptpro-queue.txt}
-op_file "$Q"; op_file "$OP_REPO/tools/scripts/agent/nyx/nyx.py"
+op_file "$Q"; op_file "$OP_AGENT_PYTHON/nyx/nyx.py"
 if [ -n "${OP_REVIEW_PREPARE:-}" ]; then
   op_file "$OP_REVIEW_PREPARE"
   [ -x "$OP_REVIEW_PREPARE" ] || op_fail 11 NOT_EXECUTABLE "$OP_REVIEW_PREPARE"

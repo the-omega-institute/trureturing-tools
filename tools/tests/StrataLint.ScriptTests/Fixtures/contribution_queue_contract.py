@@ -4,6 +4,7 @@ import hashlib
 import io
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,8 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-ROOT_PATH = Path(__file__).resolve().parents[4]
+HOST = Path(__file__).resolve().parents[4]
+ROOT_PATH = Path(os.getenv("TRURETURING_AGENT_PYTHON_ROOT") or HOST / "build/agent-python-tools")
 SCRIPT = ROOT_PATH / "tools/scripts/agent/contribution_queue.py"
 spec = importlib.util.spec_from_file_location("contribution_queue", SCRIPT)
 q = importlib.util.module_from_spec(spec)

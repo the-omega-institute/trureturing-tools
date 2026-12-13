@@ -44,7 +44,12 @@ for retired in (
         "tools/lean-inspector/tests/test_report_trace.py",
         "tools/lean-inspector/tests/test_report_workspace.py",
         "tools/scripts/agent/integration-mirror-test.sh",
+        "tools/scripts/agent/*/**/*.py",
+        "tools/scripts/agent/contribution_queue.py",
+        "tools/scripts/agent/gen-judge-surface-git-options.py",
+        "tools/scripts/agent/oeis-prior-art.py",
         "tools/scripts/agent/research_readouts/README.md",
+        "tools/scripts/agent/scan-template-check.py",
         "tools/scripts/lean-fork-contribute/tests/*.py",
         "tools/scripts/pr.sh",
         "tools/scripts/workflow/ci-entry-test.sh",
@@ -80,6 +85,19 @@ if required not in lines:
     index = next(i for i, line in enumerate(lines)
                  if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
     lines.insert(index, required)
+consumer_pattern = "tools/consumer/*.py"
+consumer_rule, = (line for line in lines if f'pattern = "{consumer_pattern}"' in line)
+pins = (
+    "tools/consumer/compiled-dependencies/mise.toml",
+    "tools/consumer/oeis-conjecture-scan/mise.toml",
+    "tools/consumer/research-readouts/mise.toml",
+)
+for pin in pins:
+    entry = consumer_rule.replace(consumer_pattern, pin).replace('"GitHub-Actions"', '"developer"')
+    if entry not in lines:
+        index = next(i for i, line in enumerate(lines)
+                     if line.startswith('  { pattern = "') and line.split('"', 2)[1] > pin)
+        lines.insert(index, entry)
 filemap.write_text("".join(lines))
 projects = fixture / "Meta/engineering-projects.json"
 registry = json.loads(projects.read_bytes())

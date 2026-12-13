@@ -3,8 +3,9 @@
 set -euo pipefail
 BRIEF_ENTRY_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 if [ "${1:-}" = --selftest ]; then
-  python3 "$BRIEF_ENTRY_DIR/selftest.py" "${BASH_SOURCE[0]}"
-  python3 "$BRIEF_ENTRY_DIR/../chains/selftest.py" stageb-go
+  . "$BRIEF_ENTRY_DIR/../pipeline/common.sh"
+  python3 "$OP_PYTHON/briefgen/selftest.py" "${BASH_SOURCE[0]}"
+  python3 "$OP_PYTHON/chains/selftest.py" stageb-go
   exit $?
 fi
 dispatch=0
@@ -60,7 +61,7 @@ if [ -f "$OP_REPO/Meta/mirror-findings/mise.toml" ]; then
   mise -C "$OP_REPO/Meta/mirror-findings" exec http:trureturing-scribe-mirror-findings -- \
     /usr/bin/env -C "$PWD" trureturing-scribe fill-mirror-fixes "$S" "$L" "$R" || exit 3
 else
-  python3 "$OP_OPENPROBLEM_DIR/fill_mirror_fixes.py" "$S" "$L" "$R" || exit 3
+  python3 "$OP_PYTHON/fill_mirror_fixes.py" "$S" "$L" "$R" || exit 3
 fi
 f="$S/briefs/impl-op-w1-$L.stageB.filled.md"
 grep -q 'One lean-report producer per machine' "$f" || { printf '\n' >> "$f"; cat "$(op_block lean-report-block.md)" >> "$f"; }

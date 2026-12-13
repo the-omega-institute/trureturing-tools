@@ -174,11 +174,22 @@ defaultFacets = ["static"]
             name='trureturing', lakeDir='.lake', fixedToolchain=False)))
         # Admission runs during compiler staging, before any per-case setup.
         # Even root-selected tests need the mandatory, valid empty Reg package.
-        self.copy('Reg/lakefile.toml')
+        # The fixture owns its reduced interface. Keep both Lake inputs local
+        # even when the checkout's Reg package uses the released Git dependency.
+        reg_config = (ROOT / 'Reg/lakefile.toml').read_text()
+        reg_config, count = re.subn(
+            r'(?m)^name = "leanInspectorInterface"\n(?:[^\n]+\n)+',
+            'name = "leanInspectorInterface"\npath = "../tools/lean-inspector-interface"\n',
+            reg_config)
+        self.assertEqual(count, 1)
+        self.write('Reg/lakefile.toml', reg_config)
         reg = json.loads((ROOT / 'Reg/lake-manifest.json').read_text())
         # The fixture root requires the Impl package, so it reaches Reg through
         # `trureturing` as an inherited path entry (the real root requires none).
-        reg['packages'] = [p for p in reg['packages'] if p['type'] == 'path'] + [
+        reg['packages'] = [p for p in reg['packages'] if p['type'] == 'path'
+                           and p['name'] != 'leanInspectorInterface'] + [
+            dict(type='path', scope='', name='leanInspectorInterface', manifestFile='lake-manifest.json',
+                 inherited=False, dir='../tools/lean-inspector-interface', configFile='lakefile.toml'),
             dict(type='path', scope='', name='leanInspector', manifestFile='lake-manifest.json',
                  inherited=True, dir='../tools/lean-inspector', configFile='lakefile.lean'),
             dict(git, inherited=True)]
@@ -557,7 +568,12 @@ defaultFacets = ["static"]
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, target)
         if name == "Makefile":
-            self.write(".github/scripts/install-tools.py", "# The fixture supplies its own tools.\n")
+            # Both the direct cache request and the reader's recursive Make
+            # invocation use the private project, without a release installer.
+            source = re.sub(r'^(install-tools|install-reg-interface):$',
+                            r'unused-\1:', target.read_text(), flags=re.MULTILINE)
+            target.write_text(source + '\ninstall-tools: tools/scripts/worktree/lean-cache-ensure.sh\n'
+                              'install-reg-interface: tools/lean-inspector-interface/lakefile.toml\n')
         if name == "tools/lean-inspector/Inspector.lean":
             target.write_text(transport_inspector(target.read_text()))
         shutil.copymode(ROOT / name, target)

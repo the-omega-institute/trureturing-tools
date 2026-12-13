@@ -30,7 +30,8 @@ note() { printf 'lane: %s\n' "$*" >&2; }
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(git -C "$HERE" rev-parse --show-toplevel)" || die "not inside a git repository"
 DISPATCH="$REPO/tools/scripts/agent/seat/dispatch.sh"
-GENREVIEW="$HERE/gen_review.py"
+. "$HERE/pipeline/common.sh"
+GENREVIEW="$OP_PYTHON/gen_review.py"
 [ -x "$DISPATCH" ] || [ -f "$DISPATCH" ] || die "seat dispatcher not found at $DISPATCH"
 
 # The flight prefix must be unique per session or run directories collide silently.

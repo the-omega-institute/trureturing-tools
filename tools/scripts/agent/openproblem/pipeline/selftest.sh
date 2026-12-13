@@ -7,8 +7,12 @@ t=$(mktemp -d "${TMPDIR:-/tmp}/op-pipeline-test.XXXXXX") || exit 16
 trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/repo/tools/scripts/agent/openproblem/pipeline" "$t/repo/tools/scripts/agent/seat" "$t/bin" "$t/scratch/briefs" "$t/scratch/preset" "$t/state/spool" "$t/state/running" "$t/state/joblogs" "$t/tree with space" "$t/sshx"
 cp "$HERE/"*.sh "$t/repo/tools/scripts/agent/openproblem/pipeline/"
-mkdir -p "$t/repo/tools/scripts/agent/openproblem/briefgen"
-cp "$HERE/../briefgen/common.py" "$t/repo/tools/scripts/agent/openproblem/briefgen/"
+. "$HERE/common.sh"
+export TRURETURING_AGENT_HOST_ROOT="$t/repo"
+export TRURETURING_AGENT_PYTHON_ROOT="$t/python package"
+fixture_agent="$TRURETURING_AGENT_PYTHON_ROOT/tools/scripts/agent"
+mkdir -p "$fixture_agent/openproblem/briefgen"
+cp "$OP_PYTHON/briefgen/common.py" "$fixture_agent/openproblem/briefgen/" || exit 16
 export OP_TEST_ROOT="$t" OP_SCRATCH="$t/scratch" OP_STATE="$t/state" SSHX_HOME="$t/sshx"
 export OP_POLL_SECONDS=0 OP_GATE_ROUNDS=2 OP_LOCK_ROUNDS=2 OP_RUNNER_POLL_SECONDS=0 OP_WATCH_MAX_SECONDS=0 OP_REFRESH_LOCK_ROUNDS=2
 export OP_NAME_PREFIX=test- OP_WAIT_SINCE=$(date +%s) OP_MAX_SEATS=16
@@ -272,8 +276,8 @@ case "$tool" in
     check 'only chain shell receives TERM' grep -qx -- '-TERM 50' "$t/kill-calls"
     check 'migrated command preserved' grep -qx 'echo resumed' "$OP_STATE/spool/chain.job";;
   gptpro-search|gptpro-queue)
-    mkdir -p "$t/repo/tools/scripts/agent/nyx"
-    cat > "$t/repo/tools/scripts/agent/nyx/nyx.py" <<'STUB'
+    mkdir -p "$fixture_agent/nyx"
+    cat > "$fixture_agent/nyx/nyx.py" <<'STUB'
 import os, pathlib, sys
 root = pathlib.Path(os.environ['OP_TEST_ROOT'])
 if not (pathlib.Path(os.environ['OP_STATE']) / 'gptpro.lock').is_dir():

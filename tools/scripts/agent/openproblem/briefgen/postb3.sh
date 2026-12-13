@@ -3,7 +3,8 @@
 set -euo pipefail
 BRIEF_ENTRY_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 if [ "${1:-}" = --selftest ]; then
-  python3 "$BRIEF_ENTRY_DIR/selftest.py" "${BASH_SOURCE[0]}"
+  . "$BRIEF_ENTRY_DIR/../pipeline/common.sh"
+  python3 "$OP_PYTHON/briefgen/selftest.py" "${BASH_SOURCE[0]}"
   exit $?
 fi
 POSTB_REPOSITORY=$(cd "$BRIEF_ENTRY_DIR/../../../../.." && pwd -P)
@@ -40,7 +41,7 @@ RJ=$(op_latest_result "$F")
 [ "$RJ" != NO_RESULT ] || op_fail 11 INPUT_MISSING "$F"
 WT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["worktree"])' "$OP_SCRATCH/lanes/$L.json")
 BR=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["branch"])' "$OP_SCRATCH/lanes/$L.json")
-python3 "$OP_OPENPROBLEM_DIR/gen_review.py" --codex3 "$L" "$PR" "$BR" "$WT" "$RJ" "$OP_SCRATCH/lanes/$L.target.md" 1 > "$OP_SCRATCH/logs/genreview-$L.log" 2>&1
+python3 "$OP_PYTHON/gen_review.py" --codex3 "$L" "$PR" "$BR" "$WT" "$RJ" "$OP_SCRATCH/lanes/$L.target.md" 1 > "$OP_SCRATCH/logs/genreview-$L.log" 2>&1
 cat "$OP_SCRATCH/logs/genreview-$L.log"
 for role in architecture quality tests; do
   file="$OP_SCRATCH/briefs/review-$L-$role-r1.md"

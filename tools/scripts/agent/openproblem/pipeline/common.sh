@@ -2,6 +2,10 @@
 # Shared input, locking, process-table and state operations. Source from pipeline tools.
 OP_PIPELINE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 OP_REPO=$(cd "$OP_PIPELINE_DIR/../../../../.." && pwd -P)
+export TRURETURING_AGENT_HOST_ROOT="${TRURETURING_AGENT_HOST_ROOT:-$OP_REPO}"
+export TRURETURING_AGENT_PYTHON_ROOT="${TRURETURING_AGENT_PYTHON_ROOT:-$TRURETURING_AGENT_HOST_ROOT/build/agent-python-tools}"
+OP_AGENT_PYTHON="$TRURETURING_AGENT_PYTHON_ROOT/tools/scripts/agent"
+OP_PYTHON="$OP_AGENT_PYTHON/openproblem"
 op_fail() { printf 'PIPELINE_%s %s\n' "$2" "$3" >&2; exit "$1"; }
 op_need() { local c; for c in "$@"; do command -v "$c" >/dev/null 2>&1 || op_fail 12 TOOL_MISSING "$c"; done; }
 op_uint() { case "$2" in ''|*[!0-9]*) op_fail 13 INVALID_INPUT "$1 must be a nonnegative integer";; esac; }
@@ -10,9 +14,9 @@ op_file() { [ -f "$1" ] && [ -r "$1" ] || op_fail 11 INPUT_MISSING "$1"; }
 op_init() {
   op_need python3 git
   python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || op_fail 12 TOOL_VERSION 'Python 3.9 or newer required'
-  OP_STATE=$(python3 "$OP_PIPELINE_DIR/../briefgen/common.py" state-dir) || op_fail 16 IO_ERROR OP_STATE
+  OP_STATE=$(python3 "$OP_PYTHON/briefgen/common.py" state-dir) || op_fail 16 IO_ERROR OP_STATE
   export OP_STATE
-  OP_REFRESH_LOCK=$(python3 "$OP_PIPELINE_DIR/../briefgen/common.py" main-lean-lock) || op_fail 16 IO_ERROR OP_REFRESH_LOCK
+  OP_REFRESH_LOCK=$(python3 "$OP_PYTHON/briefgen/common.py" main-lean-lock) || op_fail 16 IO_ERROR OP_REFRESH_LOCK
   SSHX_HOME=${SSHX_HOME:-${HOME:?HOME or SSHX_HOME required}/.sshx}
   OP_NAME_PREFIX=${OP_NAME_PREFIX:-}
   SSHX_HOME=$(python3 -c 'import os,sys;print(os.path.abspath(sys.argv[1]))' "$SSHX_HOME")
@@ -48,7 +52,7 @@ op_latest_result() { op_data result "$1"; }
 op_selftest() { bash "$OP_PIPELINE_DIR/selftest.sh" "$1"; }
 op_data() {
   # Preserve stdin separately: Python source occupies the heredoc descriptor.
-  python3 -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); exec(sys.argv.pop(1))' "$OP_PIPELINE_DIR/../briefgen" "$(cat <<'PY'
+  python3 -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); exec(sys.argv.pop(1))' "$OP_PYTHON/briefgen" "$(cat <<'PY'
 import datetime, json, os, pathlib, re, shlex, sys, time
 from common import main_warm_stamp
 args = sys.argv[1:]
@@ -286,7 +290,7 @@ op_gptpro_ask() (
   local brief=$1 out=$2 rc lock=$OP_STATE/gptpro.lock n=0
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  op_file "$brief"; op_file "$OP_REPO/tools/scripts/agent/nyx/nyx.py"
+  op_file "$brief"; op_file "$OP_AGENT_PYTHON/nyx/nyx.py"
   mkdir -p "$OP_STATE" || op_fail 16 IO_ERROR OP_STATE
   op_lock "$lock" || op_fail 15 LOCK_TIMEOUT gptpro.lock
   trap 'rmdir "$lock"' EXIT
@@ -301,6 +305,6 @@ op_gptpro_ask() (
       break
     fi
   done
-  python3 "$OP_REPO/tools/scripts/agent/nyx/nyx.py" ask "$brief" "$out"; rc=$?
+  python3 "$OP_AGENT_PYTHON/nyx/nyx.py" ask "$brief" "$out"; rc=$?
   exit "$rc"
 )

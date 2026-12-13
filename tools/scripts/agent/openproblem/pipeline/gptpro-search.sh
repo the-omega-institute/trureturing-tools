@@ -14,7 +14,7 @@ selection=${OP_SEARCH_SELECTION:-$OP_SCRATCH/briefs/search-selection-block.md}
 exclusions=${OP_SEARCH_EXCLUSIONS:-$OP_SCRATCH/briefs/search-exclusions-compact.md}
 op_file "$selection"; op_file "$exclusions"
 op_file "$OP_REPO/tools/scripts/agent/openproblem/render-search-brief.sh"
-op_file "$OP_REPO/tools/scripts/agent/nyx/nyx.py"
+op_file "$OP_AGENT_PYTHON/nyx/nyx.py"
 B=$OP_SCRATCH/briefs/gptpro-search-$ID.md
 O=$OP_SCRATCH/results/gptpro-search-$ID.out
 G=$OP_SCRATCH/logs/gptpro-search-$ID

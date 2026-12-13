@@ -28,7 +28,8 @@ extract_edges() {
   fi
 }
 extract_edges >&2 || { echo "(内核判形不可用:边提取失败,本表退化为仅事件字段)"; exit 0; }
-python3 - "$W" "$OUT" "$SP" "$MOD" <<'PY'
+package=${TRURETURING_AGENT_PYTHON_ROOT:-$owner/build/agent-python-tools}
+python3 - "$W" "$OUT" "$package/tools/scripts/agent/deposit-evidence" "$MOD" <<'PY'
 import json, os, re, subprocess, sys
 
 w, edges_path, tooldir, mod = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]

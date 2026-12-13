@@ -1,5 +1,9 @@
 # openproblem — 开放问题线的两阶段落地管线(器律⑨:器住仓库)
 
+Python 入口由 [trureturing-agent-python-tools](https://github.com/the-omega-institute/trureturing-agent-python-tools) 独立发行。
+将宿主 `Meta/agent-python-tools` 固定的发行解压到 `build/agent-python-tools`，或设置 `TRURETURING_AGENT_PYTHON_ROOT` 指向其他绝对安装路径。
+下列 Python 文件名相对于该发行的 `tools/scripts/agent/openproblem`。Shell 脚本仍从宿主调用。
+
 CLAUDE.md §3.6 的操作面。长任务使用宿主作业句柄，检查结果以实际退出码为准；席位交付另须符合 result.json 与完成哨兵契约。
 运行目录由 `OP_SCRATCH` 显式提供；生成器可从任意工作目录调用。项目和主 checkout 路径由仓库与 Git worktree 注册信息定位。
 

@@ -2,7 +2,8 @@
 # Usage: postb-reviews.sh LANE PR WORKTREE
 set -uo pipefail
 command -v python3 >/dev/null 2>&1 || { printf 'CHAIN_TOOL_MISSING python3\n' >&2; exit 12; }
-chain_dir=$(cd "$(dirname "$0")" && pwd -P)
+. "$(dirname "$0")/../pipeline/common.sh" || exit 12
+chain_dir="$OP_PYTHON/chains"
 if [ "${1:-}" = --selftest ]; then
   exec python3 "$chain_dir/selftest.py" postb-reviews
 fi

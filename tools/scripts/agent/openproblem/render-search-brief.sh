@@ -12,12 +12,13 @@
 # Requires git, gh and python3.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$script_dir/pipeline/common.sh"
 if [[ "${1:-}" == --selftest ]]; then
-  exec python3 "$script_dir/briefgen/selftest.py" "${BASH_SOURCE[0]}"
+  exec python3 "$OP_PYTHON/briefgen/selftest.py" "${BASH_SOURCE[0]}"
 fi
 if [[ "${1:-}" == --codex ]]; then
   shift
-  exec python3 "$script_dir/briefgen/codex_search.py" "$@"
+  exec python3 "$OP_PYTHON/briefgen/codex_search.py" "$@"
 fi
 if [[ $# -lt 2 || $# -gt 4 || -z "$1" || -z "$2" ]]; then
   echo "usage: render-search-brief.sh SEAT_ID OUT [deep|quick] [WINDOW]" >&2

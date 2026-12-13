@@ -3,7 +3,8 @@
 set -euo pipefail
 BRIEF_ENTRY_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 if [ "${1:-}" = --selftest ]; then
-  python3 "$BRIEF_ENTRY_DIR/selftest.py" "${BASH_SOURCE[0]}"
+  . "$BRIEF_ENTRY_DIR/../pipeline/common.sh"
+  python3 "$OP_PYTHON/briefgen/selftest.py" "${BASH_SOURCE[0]}"
   exit $?
 fi
 BRIEF_STAGE_ROOT=$(cd "$BRIEF_ENTRY_DIR/../../../../.." && pwd -P)
@@ -25,7 +26,7 @@ if [ -f "$OP_REPO/Meta/lane-brief/mise.toml" ]; then
   mise -C "$OP_REPO/Meta/lane-brief" exec http:trureturing-scribe-lane-brief -- \
     /usr/bin/env -C "$PWD" trureturing-scribe lane-brief "$S" "$S/lanes/$L.json"
 else
-  python3 "$OP_BRIEF_DIR/lane_brief.py" "$S" "$S/lanes/$L.json"
+  python3 "$OP_PYTHON/briefgen/lane_brief.py" "$S" "$S/lanes/$L.json"
 fi
 WT=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["worktree"])' "$S/lanes/$L.json")
 BR=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["branch"])' "$S/lanes/$L.json")
@@ -34,7 +35,7 @@ if [ -f "$OP_REPO/Meta/stage-brief-split/mise.toml" ]; then
   mise -C "$OP_REPO/Meta/stage-brief-split" exec http:trureturing-scribe-stage-split -- \
     /usr/bin/env -C "$PWD" trureturing-scribe split-stage-brief "$S" "$L" "$WT" "$BR" "$MOD" "$NYX"
 else
-  python3 "$OP_OPENPROBLEM_DIR/gen_stage_briefs.py" "$S" "$L" "$WT" "$BR" "$MOD" "$NYX"
+  python3 "$OP_PYTHON/gen_stage_briefs.py" "$S" "$L" "$WT" "$BR" "$MOD" "$NYX"
 fi
 python3 - "$S/briefs/impl-op-w1-$L.stageB.md" <<'PY'
 from common import Context
@@ -67,7 +68,7 @@ Round 1 seat layout at `HEAD`: architecture codex-cli, quality codex-cli, tests 
 
 Write no other sentence about review rounds anywhere in the body (no plan or promise about later rounds, no "review standing" line); the tally line and the layout line above are the whole standing section.
 
-After `make pr-open`, run `python3 tools/scripts/agent/openproblem/standing-check.py <PR> --round 1` and report its last line; it must be `STANDING_CHECK findings=0` (edit the body and rerun until it is).
+After `make pr-open`, run `python3 "${{TRURETURING_AGENT_PYTHON_ROOT:-$PWD/build/agent-python-tools}}/tools/scripts/agent/openproblem/standing-check.py" <PR> --round 1` and report its last line; it must be `STANDING_CHECK findings=0` (edit the body and rerun until it is).
 """
         t=t[:i]+blk+t[j:]
 blk=Context().block("compile-cost-block.md").read_text()

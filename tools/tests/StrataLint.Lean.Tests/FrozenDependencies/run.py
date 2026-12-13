@@ -42,7 +42,8 @@ def check_independent_reader(directory, states, count):
     shutil.copyfile(MODULE, source)
     state = checkout / RECORD
     state.parent.mkdir(parents=True)
-    reader = "tools/scripts/agent/deposit-evidence/facts.py"
+    package = Path(os.getenv("TRURETURING_AGENT_PYTHON_ROOT") or "build/agent-python-tools")
+    reader = package / "tools/scripts/agent/deposit-evidence/facts.py"
     for record in states:
         state.write_bytes(record)
         run(*git, "add", ".")

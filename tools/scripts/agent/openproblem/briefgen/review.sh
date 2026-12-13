@@ -3,7 +3,8 @@
 set -euo pipefail
 BRIEF_ENTRY_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 if [ "${1:-}" = --selftest ]; then
-  python3 "$BRIEF_ENTRY_DIR/selftest.py" "${BASH_SOURCE[0]}"
+  . "$BRIEF_ENTRY_DIR/../pipeline/common.sh"
+  python3 "$OP_PYTHON/briefgen/selftest.py" "${BASH_SOURCE[0]}"
   exit $?
 fi
 BRIEF_REVIEW_ROOT=$(cd "$BRIEF_ENTRY_DIR/../../../../.." && pwd -P)
@@ -31,7 +32,7 @@ if [ "$PH" != "$WH" ]; then
   else echo "HEAD_MISMATCH worktree=$WH pr=$PH"; exit 4; fi
 fi
 cd "$S"
-python3 "$OP_OPENPROBLEM_DIR/gen_review.py" "$L" "$PR" "$BR" "$WT" "$ENV" "$TG" "$NYX"
+python3 "$OP_PYTHON/gen_review.py" "$L" "$PR" "$BR" "$WT" "$ENV" "$TG" "$NYX"
 for r in architecture quality tests; do
   cat "$(op_block review-oprc-clarification.md)" >> "$S/briefs/review-$L-$r.md"
   cat "$(op_block review-verdict-use-block.md)" >> "$S/briefs/review-$L-$r.md"
@@ -45,5 +46,5 @@ if [ -f "$OP_REPO/Meta/review-revisions/mise.toml" ]; then
     /usr/bin/env -C "$PWD" trureturing-scribe apply-review-revisions \
     "$S/briefs/review-$L-architecture.md" "$S/briefs/review-$L-quality.md" "$S/briefs/review-$L-tests.md"
 else
-  python3 "$OP_BRIEF_DIR/fix_review.py" "$S/briefs/review-$L-architecture.md" "$S/briefs/review-$L-quality.md" "$S/briefs/review-$L-tests.md"
+  python3 "$OP_PYTHON/briefgen/fix_review.py" "$S/briefs/review-$L-architecture.md" "$S/briefs/review-$L-quality.md" "$S/briefs/review-$L-tests.md"
 fi
