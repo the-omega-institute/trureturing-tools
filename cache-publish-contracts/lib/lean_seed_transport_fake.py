@@ -71,6 +71,8 @@ if args[:2] == ["release", "list"]:
                       for p in root.glob("*/release.json")]))
 elif args[0] == "api":
     directory = root / args[1].split("/")[-1]
+    if args[1].endswith("/releases/latest") and (root / "latest").is_file():
+        directory = root / (root / "latest").read_text()
     if args[1].rsplit("/", 2)[-2] == "releases" and directory.name.isdigit():
         directory = next((p.parent for p in root.glob("*/release.json")
                           if p.stat().st_ino == int(directory.name)), directory)
@@ -94,7 +96,12 @@ else:
             if pathlib.Path(value).is_file(): shutil.copyfile(value, directory / pathlib.Path(value).name)
         if os.environ.get("FAKE_FAIL") == "upload": fail()
     elif verb == "edit":
-        value = json.loads((directory / "release.json").read_text()); value["draft"] = False
+        value = json.loads((directory / "release.json").read_text())
+        if value["draft"] and "--draft=false" in args:
+            value["draft"] = False
+            latest = root / "latest"
+            if latest.is_file() and "--latest=false" not in args:
+                latest.write_text(tag)
         (directory / "release.json").write_text(json.dumps(value))
         (root.parent / ("gh-edited-" + str(os.getppid()))).touch()
         if "FAKE_MANIFEST_AFTER_EDIT" in os.environ:

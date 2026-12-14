@@ -9,6 +9,7 @@ import unittest
 
 
 SUITES = {
+    "runner-diagnostics": "runner_diagnostics_contract.RunnerDiagnosticsTests",
     "build-lock": "lean_build_lock_contract.LeanBuildLockTests",
     "build-work": "build_work_contract.BuildWorkContracts",
     "material": "cache_material_contract.CacheMaterialContracts",
@@ -23,10 +24,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", choices=[*SUITES, "release"])
     parser.add_argument("--repository", type=Path, required=True)
-    parser.add_argument("--case", help="run one named build-lock case")
+    parser.add_argument("--case", help="run one named build-lock or runner-diagnostics case")
     args, remaining = parser.parse_known_args()
-    if args.case and (args.suite != "build-lock" or not args.case.startswith("test_")):
-        parser.error("--case requires a named build-lock test")
+    if args.case and (args.suite not in ("build-lock", "runner-diagnostics") or not args.case.startswith("test_")):
+        parser.error("--case requires a named build-lock or runner-diagnostics test")
     if remaining and args.suite != "release":
         parser.error("unrecognized arguments: " + " ".join(remaining))
     os.chdir(args.repository)

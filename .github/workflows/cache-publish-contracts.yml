@@ -45,6 +45,9 @@ jobs:
           cache: false
           env: false
           install: false
+      - name: Prepare Linux observer prerequisites
+        if: runner.os == 'Linux'
+        run: command -v strace || sudo apt-get install -y strace
       - name: Install the consumer's published tools
         working-directory: host
         env:
