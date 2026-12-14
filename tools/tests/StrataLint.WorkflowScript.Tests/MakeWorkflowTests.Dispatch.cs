@@ -56,14 +56,25 @@ public sealed partial class MakeWorkflowTests
                 "worktree-maintenance-run", "worktree-maintenance-install", "worktree-maintenance-notify",
                 "worktree-maintenance-uninstall", "worktree-historical", "contribution-queue",
                 "clean-all", "clean-lanes", "research-deposit"];
+            if (makefile.Contains("trureturing-research-amend", StringComparison.Ordinal))
+                expectedTargets = expectedTargets.Append("research-amend");
+            if (makefile.Contains("research-ledger-repin: export", StringComparison.Ordinal))
+                expectedTargets = expectedTargets.Append("research-ledger-repin");
             Assert.Equal(expectedTargets.Concat(componentTargets).Order(StringComparer.Ordinal),
                 declared[".PHONY:".Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries)
                     .Order(StringComparer.Ordinal));
             var database = Encoding.UTF8.GetString(targets.StandardOutput);
+            // Older dual-pin hosts intentionally selected the bundled script when Tools was installed.
+            var bundledEnsure = makefile.Contains("ifneq ($(lean_cache_ensure_workspace),)", StringComparison.Ordinal)
+                && File.Exists(Path.Combine(root, "Meta", "tools-release.json"));
+            var installedEnsure = !bundledEnsure && File.Exists(Path.Combine(root, "Meta", "lean-cache-ensure", "mise.toml"));
+            var ensureCommand = installedEnsure
+                ? "trureturing-compiled-judge-runtime --host-root \"$(CURDIR)\" ensure-cache"
+                : LeanCacheEnsureScriptPath;
             foreach (var (target, command) in new (string, string)[]
             {
                 ("test", "trureturing-ci-check read-lean-plan"), ("build", "build: lean"),
-                ("lean-cache-ensure", LeanCacheEnsureScriptPath), ("warm-donor", "trureturing-lean-warm-donor --repository"),
+                ("lean-cache-ensure", ensureCommand), ("warm-donor", "trureturing-lean-warm-donor --repository"),
                 ("lean", "build $(LEAN_TARGETS)"), ("lean-cache-prepare", "prepare-cache"),
                 ("emit", "trureturing-scribe emit"), ("scribe-release", "trureturing-scribe release"),
                 ("scribe-release-publish", "trureturing-scribe-publish --release-page"),
@@ -78,6 +89,11 @@ public sealed partial class MakeWorkflowTests
                 var body = Regex.Match(database, $"(?m)^{Regex.Escape(target)}:.*(?:\\n[^\\n]+)*").Value;
                 Assert.Contains(command, body, StringComparison.Ordinal);
                 Assert.DoesNotContain("dotnet test", body, StringComparison.Ordinal);
+                if (target == "lean-cache-ensure" && installedEnsure)
+                {
+                    Assert.Contains("mise -C Meta/lean-cache-ensure exec http:trureturing-compiled-judge-runtime", body, StringComparison.Ordinal);
+                    Assert.DoesNotContain(LeanCacheEnsureScriptPath, body, StringComparison.Ordinal);
+                }
                 if (target == "worktree")
                     Assert.DoesNotContain("worktree-clean", body, StringComparison.Ordinal);
             }
