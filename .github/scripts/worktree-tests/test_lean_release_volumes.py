@@ -76,6 +76,71 @@ class InterfaceInventory(unittest.TestCase):
                         invoke.assert_called_once_with([binary, str(root)], cwd=root)
 
 
+class SnapshotPublication(unittest.TestCase):
+    def test_snapshot_publication_preserves_latest(self):
+        import lean_artifact_inventory as inventory
+        import lean_cache_release as release
+        import lean_release_index as indexed_release
+
+        fixture = Path("tools/tests/StrataLint.ScriptTests/Fixtures").resolve()
+        sys.path.insert(0, str(fixture))
+        self.addCleanup(sys.path.remove, str(fixture))
+        from lean_seed_support import write
+        from lean_seed_transport_fake import FAKE_GH
+
+        for indexed in (False, True):
+            with self.subTest(indexed=indexed), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+                area = Path(temp)
+                source = area / "source"
+                remote = area / "releases"
+                gh = area / "gh"
+                gh.write_text(FAKE_GH)
+                gh.chmod(0o755)
+                truth = remote / "truth"
+                write(truth / "release.json", json.dumps({"tag_name": "truth", "draft": False}))
+                write(truth / "verified.zip", "verified download")
+                write(remote / "latest", "truth")
+                modules = {}
+                for name in ("A", "B"):
+                    lean = Path(f"D5/{name}.lean")
+                    module = f"D5.{name}"
+                    modules[module] = inventory.Module("fixture", lean, Path("."))
+                    write(source / lean, f"def value{name} := 1\n")
+                    build = source / ".lake/build"
+                    write(build / f"lib/lean/D5/{name}.olean", f"fixture {name}")
+                    write(build / f"lib/lean/D5/{name}.ilean", f"interfaces {name}")
+                    write(build / f"lib/lean/D5/{name}.trace",
+                          '{"outputs":{"m":false,"o":["fixture.olean"],"i":"fixture.ilean","c":"fixture.c"}}')
+                    write(build / f"ir/D5/{name}.c", f"/* {name} */")
+
+                partition = "fixture/linux-arm64"
+                key = {"report_format": "fixture", "execution_sha256": "e" * 64}
+                identity = {"producer_commit_sha": "b" * 40, "publication_id": "ci-123-1",
+                            "workflow_run_id": "123", "workflow_run_attempt": "1", "source_ref": "refs/heads/dev"}
+                stack.enter_context(patch.dict(os.environ, PATH=str(area) + os.pathsep + os.environ["PATH"],
+                    FAKE_REMOTE=str(remote), LEAN_CACHE_RELEASE_VOLUMES="0"))
+                stack.enter_context(patch.object(release, "REPO", "fixture/private"))
+                stack.enter_context(patch.object(release, "partition_path", return_value=partition))
+                stack.enter_context(patch.object(release, "release_key", return_value=key))
+                stack.enter_context(patch.object(release, "publication_identity", return_value=identity))
+                selection = stack.enter_context(patch.object(release.report_selection, "Selection"))
+                selection.return_value.modules.return_value = {name: info.source for name, info in modules.items()}
+                stack.enter_context(patch.object(indexed_release, "workspace_modules", return_value=modules))
+                stack.enter_context(patch.object(indexed_release, "project_imports",
+                                                return_value={name: set() for name in modules}))
+                stack.enter_context(patch.object(release, "VERIFICATION_TARGETS", ("D5.A",)))
+
+                with redirect_stdout(io.StringIO()) as output:
+                    code = release.publish(source, partition, identity, build_cache=False, indexed=indexed)
+                self.assertEqual(0, code, output.getvalue())
+                tag = release.prefix(partition, key, True, indexed=indexed) + identity["publication_id"]
+                self.assertFalse(release.existing_release(tag, release.operation_deadline())["draft"])
+                self.assertEqual("fixture A", (build / "lib/lean/D5/A.olean").read_text())
+                latest = json.loads(release.gh(release.operation_deadline(), "api", "repos/fixture/private/releases/latest"))
+                self.assertEqual("truth", latest["tag_name"])
+                self.assertEqual(["verified.zip"], [asset["name"] for asset in latest["assets"]])
+
+
 class VolumeDownloads(unittest.TestCase):
     def test_prepare_only_prepares_cache_without_publishing(self):
         import lean_cache_release as release
