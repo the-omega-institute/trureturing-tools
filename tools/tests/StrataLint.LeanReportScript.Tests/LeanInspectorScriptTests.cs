@@ -10,8 +10,9 @@ public sealed class LeanInspectorScriptTests
     {
         if (OperatingSystem.IsWindows()) return;
         var root = TestRepositoryLayout.FindRoot();
-        var result = TestProcessRunner.Run("python3", ["-B",
-            Path.Combine(root, "tools/tests/StrataLint.ScriptTests/Fixtures/build_work_contract.py")], root,
+        var result = TestProcessRunner.Run("mise",
+            ["-C", Path.Combine(root, "Meta/cache-publish-contracts"), "exec", "http:trureturing-cache-publish-contracts", "--",
+             "trureturing-cache-publish-contracts", "build-work", "--repository", root], root,
             BoundedProcessRunner.HangDetectionBudget, 1024 * 1024);
         Assert.True(result.ExitCode == 0, System.Text.Encoding.UTF8.GetString(result.StandardOutput) +
             System.Text.Encoding.UTF8.GetString(result.StandardError));
@@ -22,8 +23,9 @@ public sealed class LeanInspectorScriptTests
     {
         if (OperatingSystem.IsWindows()) return;
         var root = TestRepositoryLayout.FindRoot();
-        var result = TestProcessRunner.Run("python3", ["-B",
-            Path.Combine(root, "tools/tests/StrataLint.ScriptTests/Fixtures/judge_producer_contract.py")], root,
+        var result = TestProcessRunner.Run("mise",
+            ["-C", Path.Combine(root, "Meta/cache-publish-contracts"), "exec", "http:trureturing-cache-publish-contracts", "--",
+             "trureturing-cache-publish-contracts", "judge-producer", "--repository", root], root,
             BoundedProcessRunner.HangDetectionBudget, 1024 * 1024);
         Assert.True(result.ExitCode == 0, System.Text.Encoding.UTF8.GetString(result.StandardOutput) +
             System.Text.Encoding.UTF8.GetString(result.StandardError));

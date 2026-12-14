@@ -16,6 +16,17 @@ CONTRACT = {"verify": {}, "contract": {"name": "Consumer fixture ${{ matrix.shar
 JOBS = ["verify", "package", *(f"Consumer fixture {shard}" for shard in SHARDS)]
 
 
+class MainContract(unittest.TestCase):
+    def test_reads_the_fixed_workflow_and_includes_indirect_jobs(self):
+        sha = "e" * 40
+        blob = {"type": "file", "encoding": "base64", "content": "aGVs\nbG8=\n"}
+        jobs = {"package": {"needs": "contract"}, "contract": {"needs": ["verify"]}, "verify": {}, "other": {}}
+        with patch.object(preview, "api", return_value=blob) as api, patch.object(preview, "ci_jobs", return_value=jobs) as parse:
+            self.assertEqual(set(preview.ci_contract(sha)), {"package", "contract", "verify"})
+        api.assert_called_once_with(f"contents/.github/workflows/ci.yml?ref={sha}")
+        parse.assert_called_once_with(b"hello")
+
+
 class DevPublication(unittest.TestCase):
     def setUp(self):
         self.run = dict(id=30, workflow_id=12, status="completed", conclusion="success", event="push",
@@ -103,6 +114,30 @@ class DevPublication(unittest.TestCase):
             with self.subTest(assets=assets), patch.object(preview, "api", side_effect=entries.__getitem__):
                 with self.assertRaises(SystemExit):
                     preview.completed_dev_ci(self.event, 2)
+
+    def test_main_uses_the_landed_commit_contract_and_requires_a_main_run(self):
+        sha = self.run["head_sha"]
+        self.run.update(head_branch="main")
+        stable = {"verify": {}, "contract": {"name": "Stable fixture"}, "package": {}}
+        with patch.object(preview, "ci_contract", side_effect=lambda revision=None: stable if revision == sha else CONTRACT):
+            entries = self.metadata(jobs=["verify", "Stable fixture", "package"])
+            with patch.object(preview, "api", side_effect=entries.__getitem__):
+                self.assertEqual(preview.tested_archive(sha, "main", 2), 99)
+                self.run["event"] = "pull_request"
+                with self.assertRaisesRegex(SystemExit, "No successful"):
+                    preview.tested_archive(sha, "main", 2)
+                self.run["event"] = "workflow_dispatch"
+                entries["actions/runs/30/attempts/2/jobs?per_page=100"]["jobs"][1]["head_sha"] = "f" * 40
+                with self.assertRaisesRegex(SystemExit, "No successful"):
+                    preview.tested_archive(sha, "main", 2)
+
+    def test_fork_pr_named_main_still_uses_dev_contract(self):
+        sha = self.run["head_sha"]
+        self.run.update(event="pull_request", head_branch="main", head_repository={"id": 5}, pull_requests=[])
+        entries = self.metadata()
+        with patch.object(preview, "ci_contract", return_value=CONTRACT) as contract, patch.object(preview, "api", side_effect=entries.__getitem__):
+            self.assertEqual(preview.tested_archive(sha, "main", 5, 45), 99)
+            self.assertNotIn(sha, contract.call_args.args)
 
     def test_every_expected_fixture_and_package_job_must_pass_at_this_sha(self):
         wrong_head = self.metadata()

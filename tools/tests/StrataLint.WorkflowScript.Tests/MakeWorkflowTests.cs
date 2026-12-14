@@ -167,7 +167,8 @@ public sealed partial class MakeWorkflowTests
     private static IReadOnlyList<string> RecipeLines(string makefile, string target)
     {
         var lines = makefile.Split('\n');
-        var start = Array.FindIndex(lines, line => line.StartsWith(target + ":", StringComparison.Ordinal));
+        var start = Array.FindIndex(lines, line => line.StartsWith(target + ":", StringComparison.Ordinal)
+            && !line.Contains(":=", StringComparison.Ordinal) && !line.Contains(" ?=", StringComparison.Ordinal));
         Assert.True(start >= 0, $"target is absent: {target}");
         return lines
             .Skip(start + 1)

@@ -17,7 +17,8 @@ internal static class DagLedgerAlignWriter
             var truth = selected.Length > 0
                 ? DagLedgerCommandPreparation.BuildTruthScoped(repository,
                     new DagLedgerCommandPreparation.FileLeanReportSource(options.ReportPath!), selected,
-                    requireAllSources: !options.Retirements.IsEmpty)
+                    requireAllSources: !options.Retirements.IsEmpty,
+                    frozenRoot: options.RefreshAnnotations || !options.Adds.IsEmpty ? root : null)
                 : null;
             var snapshot = truth?.Snapshot ?? DagLedgerCommandPreparation.ReadRetirementSources(repository);
             var states = truth is null ? null : LeanTruthStates.Resolve(snapshot, truth.Lean);
@@ -89,8 +90,7 @@ internal static class DagLedgerAlignWriter
                         throw new InvalidOperationException($"module {file.Path.Value} still imports retired registration {retired.Value}");
             }
             var mathlibOnly = measure is not null ? measure(root, measurementReports, planned)
-                : FrozenDependencyMeasurement.Attach(root, measurementReports, planned, options.RefreshAnnotations
-                    ? Environment.GetEnvironmentVariable("STRATALINT_FROZEN_REFRESH_MEASURER") : null);
+                : AttachMeasurements(root, options, measurementReports, planned);
             foreach (var (path, record) in planned)
             {
                 FrozenStateRecord.ValidateDeclarations(record.Declarations);
@@ -136,6 +136,23 @@ internal static class DagLedgerAlignWriter
             return new(false, Summary(0, 0, 0, 0, 1), "LEDGER_ALIGN_FAILED " + exception.Message
                 + (exception.InnerException is null ? string.Empty : " Cause: " + exception.InnerException.Message) + "\n");
         }
+    }
+
+    private static IReadOnlySet<RepoPath> AttachMeasurements(string root, AlignOptions options,
+        IReadOnlyDictionary<RepoPath, LeanFileReport> reports, IDictionary<RepoPath, FrozenStateRecord> records)
+    {
+        if (reports.Count == 0 || options.Selectors.IsEmpty
+            || Environment.GetEnvironmentVariable("STRATALINT_FROZEN_REFRESH_MEASURER") is not { } pinnedMeasurer)
+            return FrozenDependencyMeasurement.Attach(root, reports, records, null);
+
+        if (options.Adds.IsEmpty)
+            return FrozenDependencyMeasurement.Attach(root, reports, records, pinnedMeasurer);
+
+        var mathlibOnly = new HashSet<RepoPath>();
+        foreach (var group in reports.GroupBy(report => options.Selectors.Contains(report.Key)))
+            mathlibOnly.UnionWith(FrozenDependencyMeasurement.Attach(root, group.ToDictionary(), records,
+                group.Key ? pinnedMeasurer : null));
+        return mathlibOnly;
     }
 
     private static bool HasSharedMeasuredDeclaration(FrozenStateRecord existing, FrozenStateRecord candidate)

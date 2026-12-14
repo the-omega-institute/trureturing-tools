@@ -44,6 +44,24 @@ The consuming repository owns CI for its Lean and Scribe source, FILEMAP,
 frozen statements, cache publication and Scribe resources. Its workflows
 invoke the tools selected by its release lock.
 
+## Compiler keys for paper environments
+
+Mathesis reads a promoted compiler index for its paper's locked Trureturing revision.
+When it compares other releases, it can invoke the reader from a pinned tools package
+in the paper's source image. Use the fixed checkout's Lean header parser and the
+environment recorded by the producer. New indexes expose `compiler_environment`.
+Older compiler releases store it in `compiler-plan-v2.json` under `compiler_dag.environment`.
+
+```sh
+python3 tools/scripts/worktree/lean_module_cache.py --repository "$checkout" paper-inputs \
+  --environment "$producer_environment_json" "$module"
+```
+
+The JSON result maps ordinary Trureturing and Reg modules to compiler keys and
+direct project dependencies. Pass multiple module names to share the traversal.
+The consumer compares keys before staging portable Lake traces. Lake determines
+which outputs it can reuse and builds the remaining modules.
+
 ## Package and release
 
 ```sh
@@ -92,7 +110,7 @@ Use `python3 tools/consumer/source_pr.py --lock /path/to/trureturing/Meta/tools-
 
 To inspect open tools PRs, run `python3 tools/consumer/source_pr.py --list` from a tools Git checkout with Git 2.43 or newer. The command compares each PR's own base-to-head change to the current tools `dev` in a temporary Git repository. It reports ancestry, identical trees, an already-applied change, distinct changes, and conflicts. Ancestry and historical patch matches can survive a later revert. Maintainers assess the present usefulness of each change before closing or merging its PR.
 
-For a stable version, promote the tested source to `main` and run the stable workflow on that branch. Set `preview` to the tested preview tag and `version` to the stable tag.
+For a stable version, promote the tested source to `main` and run the stable workflow on that branch. For a selective backport with a different tools archive, let the complete CI on the landed `main` commit pass. Dispatch `release.yml` from `dev` with `source=main` to validate that commit against its own CI workflow and publish its tested archive as a preview. Set `preview` to the tested preview tag and `version` to the stable tag.
 
 ```sh
 gh workflow run stable.yml --ref main -f preview="$preview" -f version="$version"

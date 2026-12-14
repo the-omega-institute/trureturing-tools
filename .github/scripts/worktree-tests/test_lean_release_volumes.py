@@ -4,6 +4,7 @@ import json
 import os
 import random
 import resource
+import runpy
 import shutil
 import signal
 from pathlib import Path
@@ -74,6 +75,77 @@ class InterfaceInventory(unittest.TestCase):
                     with patch("subprocess.check_output", return_value=b"{}") as invoke:
                         self.assertEqual({}, interface_binding(root))
                         invoke.assert_called_once_with([binary, str(root)], cwd=root)
+
+
+def cache_transport():
+    tool = "trureturing-cache-publish-contracts"
+    entry = run(Path.cwd(), "mise", "-q", "-C", "Meta/cache-publish-contracts", "exec",
+                "http:" + tool, "--", "/usr/bin/which", tool).strip()
+    fixture = Path(entry).resolve().parents[1] / "lib/lean_seed_transport_fake.py"
+    return runpy.run_path(str(fixture))["FAKE_GH"]
+
+
+class SnapshotPublication(unittest.TestCase):
+    def test_snapshot_publication_preserves_latest(self):
+        import lean_artifact_inventory as inventory
+        import lean_cache_release as release
+        import lean_release_index as indexed_release
+
+        support = runpy.run_path("tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_support.py")
+        write = support["write"]
+        transport = cache_transport()
+
+        for indexed in (False, True):
+            with self.subTest(indexed=indexed), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+                area = Path(temp)
+                source = area / "source"
+                remote = area / "releases"
+                gh = area / "gh"
+                gh.write_text(transport)
+                gh.chmod(0o755)
+                truth = remote / "truth"
+                write(truth / "release.json", json.dumps({"tag_name": "truth", "draft": False}))
+                write(truth / "verified.zip", "verified download")
+                write(remote / "latest", "truth")
+                modules = {}
+                for name in ("A", "B"):
+                    lean = Path(f"D5/{name}.lean")
+                    module = f"D5.{name}"
+                    modules[module] = inventory.Module("fixture", lean, Path("."))
+                    write(source / lean, f"def value{name} := 1\n")
+                    build = source / ".lake/build"
+                    write(build / f"lib/lean/D5/{name}.olean", f"fixture {name}")
+                    write(build / f"lib/lean/D5/{name}.ilean", f"interfaces {name}")
+                    write(build / f"lib/lean/D5/{name}.trace",
+                          '{"outputs":{"m":false,"o":["fixture.olean"],"i":"fixture.ilean","c":"fixture.c"}}')
+                    write(build / f"ir/D5/{name}.c", f"/* {name} */")
+
+                partition = "fixture/linux-arm64"
+                key = {"report_format": "fixture", "execution_sha256": "e" * 64}
+                identity = {"producer_commit_sha": "b" * 40, "publication_id": "ci-123-1",
+                            "workflow_run_id": "123", "workflow_run_attempt": "1", "source_ref": "refs/heads/dev"}
+                stack.enter_context(patch.dict(os.environ, PATH=str(area) + os.pathsep + os.environ["PATH"],
+                    FAKE_REMOTE=str(remote), LEAN_CACHE_RELEASE_VOLUMES="0"))
+                stack.enter_context(patch.object(release, "REPO", "fixture/private"))
+                stack.enter_context(patch.object(release, "partition_path", return_value=partition))
+                stack.enter_context(patch.object(release, "release_key", return_value=key))
+                stack.enter_context(patch.object(release, "publication_identity", return_value=identity))
+                selection = stack.enter_context(patch.object(release.report_selection, "Selection"))
+                selection.return_value.modules.return_value = {name: info.source for name, info in modules.items()}
+                stack.enter_context(patch.object(indexed_release, "workspace_modules", return_value=modules))
+                stack.enter_context(patch.object(indexed_release, "project_imports",
+                                                return_value={name: set() for name in modules}))
+                stack.enter_context(patch.object(release, "VERIFICATION_TARGETS", ("D5.A",)))
+
+                with redirect_stdout(io.StringIO()) as output:
+                    code = release.publish(source, partition, identity, build_cache=False, indexed=indexed)
+                self.assertEqual(0, code, output.getvalue())
+                tag = release.prefix(partition, key, True, indexed=indexed) + identity["publication_id"]
+                self.assertFalse(release.existing_release(tag, release.operation_deadline())["draft"])
+                self.assertEqual("fixture A", (build / "lib/lean/D5/A.olean").read_text())
+                latest = json.loads(release.gh(release.operation_deadline(), "api", "repos/fixture/private/releases/latest"))
+                self.assertEqual("truth", latest["tag_name"])
+                self.assertEqual(["verified.zip"], [asset["name"] for asset in latest["assets"]])
 
 
 class VolumeDownloads(unittest.TestCase):
@@ -680,15 +752,10 @@ class VolumeReleases(unittest.TestCase):
     def github_transport(self, stack, chunk_bytes, *, real_report=False):
         import lean_cache_release as release
 
-        fixture = Path("tools/tests/StrataLint.ScriptTests/Fixtures").resolve()
-        sys.path.insert(0, str(fixture))
-        self.addCleanup(sys.path.remove, str(fixture))
-        from lean_seed_transport_fake import FAKE_GH
-
         binary = self.area / "bin"
         binary.mkdir()
         gh = binary / "gh"
-        gh.write_text(FAKE_GH)
+        gh.write_text(cache_transport())
         gh.chmod(0o755)
         self.pool.mkdir()
         key = {"report_format": "fixture", "execution_sha256": "e" * 64}
@@ -768,9 +835,9 @@ class VolumeReleases(unittest.TestCase):
 
         with ExitStack() as stack:
             _, key, partition, identity = self.github_transport(stack, 16384, real_report=True)
-            from lean_seed_support import prepare_release_report
+            support = runpy.run_path("tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_support.py")
             self.write("Trureturing.lean", "def rootValue : Nat := 0\n")
-            prepare_release_report(self.project)
+            support["prepare_release_report"](self.project)
             self.write("lakefile.toml", 'name="fixture"\ndefaultTargets=["D5","Trureturing"]\n'
                        '[[lean_lib]]\nname="D5"\nglobs=["D5.+"]\n[[lean_lib]]\nname="Trureturing"\n')
             for directory in ("Reg", "tools/lean-inspector-interface", "tools/lean-inspector-reg"):

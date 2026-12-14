@@ -10,6 +10,10 @@ using static StrataLint.TestSupport.FrozenLedgerTestData;
 
 namespace StrataLint.Tests;
 
+[CollectionDefinition("Frozen measurement environment", DisableParallelization = true)]
+public sealed class FrozenMeasurementEnvironmentCollection;
+
+[Collection("Frozen measurement environment")]
 public sealed class LedgerAlignWriterTests
 {
     [Theory]
@@ -389,6 +393,51 @@ public sealed class LedgerAlignWriterTests
             Assert.Single(current.Declarations).StrictOmega!.OfficialStatementTypeAddress);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ChangedSelectorUsesPinnedMeasurerWithOrWithoutAdd(bool includeAdd)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var baseline = Module("A");
+        using var first = new AlignFixture(baseline);
+        var initial = first.AlignWithMeasurement(["--add", PathFor("A")]);
+        Assert.True(initial.Success, initial.Error);
+
+        using var fixture = new AlignFixture(baseline with { StatementMaterial = "True = True" }, Module("B"));
+        Directory.CreateDirectory(Path.GetDirectoryName(fixture.StateFile("A"))!);
+        File.Copy(first.StateFile("A"), fixture.StateFile("A"));
+        fixture.WriteMeasurementResponse("pinned-response.json", ["--selector", PathFor("A")]);
+        fixture.WriteMeasurementResponse("fallback-response.json", ["--add", PathFor("B")]);
+        var pinned = Path.Combine(fixture.Root, "pinned measurer");
+        File.WriteAllText(pinned, "#!/bin/bash\n[ \"$1\" = measure-dependencies ] && cp pinned-response.json \"$3\"\n");
+        File.SetUnixFileMode(pinned, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var fallback = Path.Combine(fixture.Root, "tools/scripts/agent/frozen-dependencies.sh");
+        Directory.CreateDirectory(Path.GetDirectoryName(fallback)!);
+        File.WriteAllText(fallback, "cp fallback-response.json \"$2\"\n");
+
+        const string measurerVariable = "STRATALINT_FROZEN_REFRESH_MEASURER";
+        const string agentRootVariable = "TRURETURING_AGENT_SCRIPTS_ROOT";
+        var previousMeasurer = Environment.GetEnvironmentVariable(measurerVariable);
+        var previousAgentRoot = Environment.GetEnvironmentVariable(agentRootVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(measurerVariable, pinned);
+            Environment.SetEnvironmentVariable(agentRootVariable, fixture.Root);
+            string[] options = includeAdd ? ["--selector", PathFor("A"), "--add", PathFor("B")] : ["--selector", PathFor("A")];
+            var result = DagLedgerAlignWriter.Align(fixture.Root, fixture.Repository,
+                [.. options, "--candidate-lean-report", fixture.ReportPath(scoped: true, options)]);
+            Assert.True(result.Success, result.Error);
+            Assert.Contains(includeAdd ? "changed=1 added=1" : "changed=1 added=0", result.Output, StringComparison.Ordinal);
+            Assert.NotEqual(first.Load("A").StatementId, fixture.Load("A").StatementId);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(measurerVariable, previousMeasurer);
+            Environment.SetEnvironmentVariable(agentRootVariable, previousAgentRoot);
+        }
+    }
+
     [Fact]
     public void RefreshRejectsMissingMembershipAndChangedPinBeforeWriting()
     {
@@ -500,6 +549,7 @@ public sealed class LedgerAlignWriterTests
         private readonly RepositorySnapshot snapshot;
         private readonly LeanAxiomReport report;
         private readonly string fullReport;
+        internal string Root => temporary.Path;
         internal FakeRepositoryGateway Repository { get; }
         internal RepoPath[] LastMeasurementPaths { get; private set; } = [];
         internal AlignFixture(params ModuleSpec[] modules)
@@ -543,6 +593,17 @@ public sealed class LedgerAlignWriterTests
                 ? [.. options, "--candidate-lean-report", ReportPath(scoped: true, options)] : options);
         internal CommandResult AlignWithMeasurement(string[] options, Action<JsonArray>? modify = null)
         {
+            WriteMeasurementResponse("measurement-response.json", options, modify);
+            var package = Path.Combine(temporary.Path, "agent package");
+            var script = Path.Combine(package, "tools/scripts/agent/frozen-dependencies.sh");
+            Directory.CreateDirectory(Path.GetDirectoryName(script)!);
+            File.WriteAllText(script, "cp measurement-response.json \"$2\"\n");
+            return DagLedgerAlignWriter.Align(temporary.Path, Repository,
+                [.. options, "--candidate-lean-report", ReportPath(scoped: true, options)],
+                (root, reports, records) => FrozenDependencyMeasurement.Attach(root, reports, records, null, package));
+        }
+        internal void WriteMeasurementResponse(string fileName, string[] options, Action<JsonArray>? modify = null)
+        {
             var selected = options.Select((option, index) => (option, index))
                 .Where(static item => item.option is "--selector" or "--add")
                 .Select(item => RepoPath.CreateKnown(options[item.index + 1]));
@@ -564,12 +625,7 @@ public sealed class LedgerAlignWriterTests
                 }),
             }))!.AsArray();
             modify?.Invoke(response);
-            File.WriteAllText(Path.Combine(temporary.Path, "measurement-response.json"), response.ToJsonString());
-            var script = Path.Combine(temporary.Path, "tools/scripts/agent/frozen-dependencies.sh");
-            Directory.CreateDirectory(Path.GetDirectoryName(script)!);
-            File.WriteAllText(script, "cp measurement-response.json \"$2\"\n");
-            return DagLedgerAlignWriter.Align(temporary.Path, Repository,
-                [.. options, "--candidate-lean-report", ReportPath(scoped: true, options)]);
+            File.WriteAllText(Path.Combine(temporary.Path, fileName), response.ToJsonString());
         }
         internal FrozenStateRecord Load(string name)
         {

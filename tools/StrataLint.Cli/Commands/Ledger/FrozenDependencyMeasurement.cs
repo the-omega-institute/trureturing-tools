@@ -13,10 +13,15 @@ internal static class FrozenDependencyMeasurement
         IDictionary<RepoPath, FrozenStateRecord> records);
 
     internal static IReadOnlySet<RepoPath> Attach(string root, IReadOnlyDictionary<RepoPath, LeanFileReport> reports,
-        IDictionary<RepoPath, FrozenStateRecord> records, string? refreshMeasurer)
+        IDictionary<RepoPath, FrozenStateRecord> records, string? refreshMeasurer, string? agentRoot = null)
     {
         var mathlibOnly = new HashSet<RepoPath>();
         if (reports.Count == 0) return mathlibOnly;
+        agentRoot ??= Environment.GetEnvironmentVariable("TRURETURING_AGENT_SCRIPTS_ROOT");
+        var command = refreshMeasurer is null
+            ? Path.Combine(string.IsNullOrEmpty(agentRoot) ? Path.Combine(root, "build/agent-scripts") : agentRoot,
+                "tools/scripts/agent/frozen-dependencies.sh")
+            : "measure-dependencies";
         var temporary = Directory.CreateTempSubdirectory("frozen-dependencies-");
         var updated = new Dictionary<RepoPath, FrozenStateRecord>();
         try
@@ -29,7 +34,7 @@ internal static class FrozenDependencyMeasurement
                 File.WriteAllBytes(request, JsonSerializer.SerializeToUtf8Bytes(expected.Keys));
                 File.Delete(output);
                 var result = BoundedProcessRunner.Run(refreshMeasurer ?? "/bin/bash",
-                    [refreshMeasurer is null ? "tools/scripts/agent/frozen-dependencies.sh" : "measure-dependencies", request, output],
+                    [command, request, output],
                     root, TimeSpan.FromMinutes(20), 1024 * 1024);
                 if (result.ExitCode != 0)
                     throw new InvalidOperationException($"compiled declaration measurement exited {result.ExitCode}\n"

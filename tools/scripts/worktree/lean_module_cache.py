@@ -20,7 +20,7 @@ import tomllib
 
 import lean_artifact_inventory as inventory
 import lean_compile_layers as compiler
-from lean_cache import binary_platform, publication_mathlib, seed_partitions
+from lean_cache import binary_platform, publication_mathlib, resolved_mathlib, seed_partitions
 from lean_generation_plan import digest, file_digest, module_settings, write
 from lean_module_shards import DEFAULT_CAPACITY, NAME, lake_seed_module, pack_shard, plan_shards, restore_shard
 
@@ -297,6 +297,11 @@ def dependency_inputs(root, directory, config):
     return PackageInputs(plain, mathlib, complete)
 
 
+MATHLIB_LIBRARIES = {'Mathlib', 'Archive', 'Counterexamples', 'Batteries', 'Qq', 'Aesop',
+                     'ProofWidgets', 'ImportGraph', 'LeanSearchClient', 'Plausible', 'Cli'}
+PAPER_EXTERNAL_LIBRARIES = MATHLIB_LIBRARIES | {'Init', 'Lean', 'Std', 'Lake'}
+
+
 def module_dependency_key(settings, imports, pins, *, native):
     # Compiler flags, custom dependencies and native plugins may load package
     # code without an import. Preserve the whole resolved environment for them.
@@ -311,9 +316,7 @@ def module_dependency_key(settings, imports, pins, *, native):
     # Mathlib publishes Archive and Counterexamples from its own Lake package.
     # Its other upstream libraries retain all non-Omega requirements, including
     # inherited dependencies and any configuration overrides in this workspace.
-    mathlib_libraries = {'Mathlib', 'Archive', 'Counterexamples', 'Batteries', 'Qq', 'Aesop',
-                         'ProofWidgets', 'ImportGraph', 'LeanSearchClient', 'Plausible', 'Cli'}
-    return pins.mathlib if families <= mathlib_libraries else pins.complete
+    return pins.mathlib if families <= MATHLIB_LIBRARIES else pins.complete
 
 
 def checkout_targets(root, *, kind='compiler', requested=None, restore_only=False, scope_roots=None):
@@ -324,6 +327,10 @@ def checkout_targets(root, *, kind='compiler', requested=None, restore_only=Fals
     registry = 'LeanInformationAudit.TemplateEnrollment'
     if registry in modules:
         roots.add(registry)
+    # A declared release root is eligible without consulting the other roots.
+    # Omega overlays depend on the full graph, including reverse dependencies.
+    if kind == 'compiler' and requested and roots.issuperset(requested) and not omega_enabled(root):
+        roots = set(requested)
     external = {}
     graph = compiler.scoped_imports(root, modules, roots, external=external)
     modules, graph, omega_inputs = omega_build_plan(root, modules, graph)
@@ -365,10 +372,24 @@ def checkout_targets(root, *, kind='compiler', requested=None, restore_only=Fals
                     raise ValueError('report dependency is outside the compiler publication: ' + min(missing))
                 selected = {n: path for n, path in selected.items()
                             if utilities.get(path, {}).get('claimModule') not in missing}
-    configs = {}
-    pins = {}
     directories = {'trureturing': Path('.'), 'reg': Path('Reg'), 'leanInspectorInterface': inventory.interface_config_dir(root),
                    'leanInspector': inventory.INSPECTOR, 'regInspector': inventory.REG_INSPECTOR}
+    targets = compiler_rows(root, modules, graph, external, omega_inputs, directories, compiler_environment(root))
+    if reported:
+        modules = dict(modules)
+        reports = module_report_targets(targets, selected, utilities) if selected else {}
+        for name, path in reported.items():
+            row = targets[name]
+            report = reports.get(name)
+            targets[name] = dict(row, key=report['key'] if report else None, compiler_input=row['key'],
+                                 report_inputs=report['deps'] if report else [])
+            modules[name] = replace(modules[name], report=True, report_utility=utilities.get(path))
+    return modules, {name: targets[name] for name in sorted(scope)}
+
+
+def compiler_rows(root, modules, graph, external, omega_inputs, directories, environment):
+    configs = {}
+    pins = {}
     for package in {modules[n].package for n in graph}:
         directory = directories[package]
         path = root / directory
@@ -379,7 +400,6 @@ def checkout_targets(root, *, kind='compiler', requested=None, restore_only=Fals
             config = tomllib.loads((path / 'lakefile.toml').read_text())
         pins[package] = dependency_inputs(root, directory, config)
         configs[package] = {k: v for k, v in config.items() if k != 'require'}
-    environment = compiler_environment(root)
 
     targets = {}
     for name in TopologicalSorter(graph).static_order():
@@ -400,16 +420,34 @@ def checkout_targets(root, *, kind='compiler', requested=None, restore_only=Fals
             inputs.extend(omega_inputs[name])
         key = digest(inputs)
         targets[name] = {'key': key, 'deps': dependencies}
-    if reported:
-        modules = dict(modules)
-        reports = module_report_targets(targets, selected, utilities) if selected else {}
-        for name, path in reported.items():
-            row = targets[name]
-            report = reports.get(name)
-            targets[name] = dict(row, key=report['key'] if report else None, compiler_input=row['key'],
-                                 report_inputs=report['deps'] if report else [])
-            modules[name] = replace(modules[name], report=True, report_utility=utilities.get(path))
-    return modules, {name: targets[name] for name in sorted(scope)}
+    return targets
+
+
+def paper_compiler_inputs(root, requested, environment):
+    """Return lookup keys for portable Lake outputs in a publisher's environment.
+
+    Only ordinary source packages participate. An unknown external import
+    or an Omega overlay leaves that branch to the paper's actual Lake build.
+    This query neither installs artifacts nor changes the publishing platform.
+    """
+    local = compiler_environment(root)
+    revision = resolved_mathlib(root)
+    if (not isinstance(environment, (list, tuple)) or len(environment) != 3
+            or environment[0] != local[0] or environment[2] != local[2]
+            or not isinstance(environment[1], list) or not environment[1]
+            or not all(isinstance(part, str) and part.startswith(revision + "/")
+                       for part in environment[1]) or omega_enabled(root)):
+        return {}
+    modules = inventory.ordinary_workspace_modules(root)
+    external = {}
+    graph = compiler.scoped_imports(root, modules, set(requested) & modules.keys(), external=external)
+    ordinary = {}
+    for name in TopologicalSorter(graph).static_order():
+        if (graph[name] <= ordinary.keys()
+                and all(namespace(dep) in PAPER_EXTERNAL_LIBRARIES for dep in external[name])):
+            ordinary[name] = graph[name]
+    directories = {"trureturing": Path("."), "reg": Path("Reg")}
+    return compiler_rows(root, modules, ordinary, external, {}, directories, environment)
 
 
 def matching(plan, rows):
@@ -1094,6 +1132,8 @@ def finish(plan, remote, *, stage_only=False):
         raise ValueError(f'{len(missing)} planned shards unavailable, including {min(missing)}')
     index = {k: plan[k] for k in ('schema', 'source', 'version', 'mathlib', 'targets')}
     index.update((k, plan[k]) for k in ('kind', 'compiler_version', 'combined_report_version') if k in plan)
+    if plan.get('kind') == 'compiler' and 'environment' in plan.get('compiler_dag', {}):
+        index['compiler_environment'] = plan['compiler_dag']['environment']
     index['shards'] = rows
     if coherent:
         index['compiler_imports_verified'] = 1
@@ -1344,6 +1384,9 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repository', type=Path, default=Path.cwd())
     commands = parser.add_subparsers(dest='command', required=True)
+    paper = commands.add_parser('paper-inputs', help='compute ordinary Lake lookup keys from the fixed source')
+    paper.add_argument('--environment', type=json.loads, required=True)
+    paper.add_argument('modules', nargs='+')
     plan = commands.add_parser('plan')
     plan.add_argument('--base', type=Path)
     plan.add_argument('--kind', choices=('compiler', 'report'), default='compiler')
@@ -1386,6 +1429,9 @@ def run():
     get.add_argument('--destination', type=Path)
     args = parser.parse_args()
     root = args.repository.resolve()
+    if args.command == 'paper-inputs':
+        print(json.dumps(paper_compiler_inputs(root, args.modules, args.environment), sort_keys=True))
+        return 0
     from lean_generation_index import read
     if args.command in ('compiler-units', 'compiler-receipts', 'compiler-pending-shards'):
         from lean_module_dag import assigned_units, worker_modules

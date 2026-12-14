@@ -25,10 +25,11 @@ public sealed partial class MakeWorkflowTests
     public void ThinDispatchCountsAnIndependentCommandAfterTheCurrentHelpContinuation()
     {
         var makefile = File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(), "Makefile"));
-        Assert.Equal(1, RecipeCount(makefile, "help"));
+        var count = makefile.Contains("make tools-help", StringComparison.Ordinal) ? 3 : 1;
+        Assert.Equal(count, RecipeCount(makefile, "help"));
         Assert.Contains("\\\n\t\t", makefile, StringComparison.Ordinal);
 
-        Assert.Equal(2, RecipeCount(makefile.Replace("\\\n\t\t", "\n\t\t", StringComparison.Ordinal), "help"));
+        Assert.Equal(count + 1, RecipeCount(makefile.Replace("\\\n\t\t", "\n\t\t", StringComparison.Ordinal), "help"));
     }
 
     [Fact(DisplayName = "Makefile remains a thin complete dispatch table")]
@@ -46,6 +47,58 @@ public sealed partial class MakeWorkflowTests
         var expectedTargets = File.Exists(Path.Combine(root, "Meta", "tools-release.json"))
             ? RootTargets.Append("install-tools")
             : RootTargets;
+        if (makefile.Contains("chrono-worktree remove-named", StringComparison.Ordinal))
+        {
+            string[] componentTargets = ["scribe-release-verify-publish", "research-readouts",
+                "verify-omegamath-release", "install-reg-interface", "formalization-setup", "tools-help",
+                "selftest", "compile-proof", "check-fast", "test-project", "research-ledger-add",
+                "deposit-evidence-table", "deposit-proof-edges", "worktree-maintenance-status",
+                "worktree-maintenance-run", "worktree-maintenance-install", "worktree-maintenance-notify",
+                "worktree-maintenance-uninstall", "worktree-historical", "contribution-queue",
+                "clean-all", "clean-lanes", "research-deposit"];
+            if (makefile.Contains("trureturing-research-amend", StringComparison.Ordinal))
+                expectedTargets = expectedTargets.Append("research-amend");
+            if (makefile.Contains("research-ledger-repin: export", StringComparison.Ordinal))
+                expectedTargets = expectedTargets.Append("research-ledger-repin");
+            Assert.Equal(expectedTargets.Concat(componentTargets).Order(StringComparer.Ordinal),
+                declared[".PHONY:".Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .Order(StringComparer.Ordinal));
+            var database = Encoding.UTF8.GetString(targets.StandardOutput);
+            // Older dual-pin hosts intentionally selected the bundled script when Tools was installed.
+            var bundledEnsure = makefile.Contains("ifneq ($(lean_cache_ensure_workspace),)", StringComparison.Ordinal)
+                && File.Exists(Path.Combine(root, "Meta", "tools-release.json"));
+            var installedEnsure = !bundledEnsure && File.Exists(Path.Combine(root, "Meta", "lean-cache-ensure", "mise.toml"));
+            var ensureCommand = installedEnsure
+                ? "trureturing-compiled-judge-runtime --host-root \"$(CURDIR)\" ensure-cache"
+                : LeanCacheEnsureScriptPath;
+            foreach (var (target, command) in new (string, string)[]
+            {
+                ("test", "trureturing-ci-check read-lean-plan"), ("build", "build: lean"),
+                ("lean-cache-ensure", ensureCommand), ("warm-donor", "trureturing-lean-warm-donor --repository"),
+                ("lean", "build $(LEAN_TARGETS)"), ("lean-cache-prepare", "prepare-cache"),
+                ("emit", "trureturing-scribe emit"), ("scribe-release", "trureturing-scribe release"),
+                ("scribe-release-publish", "trureturing-scribe-publish --release-page"),
+                ("scribe-release-fetch", "trureturing-scribe-fetch \"$$DIGEST\""),
+                ("worktree", "chrono-worktree allocate --host-root ."), ("worktree-clean", "$(worktree_sweep)"),
+                ("worktree-remove", "$(worktree_remove)"), ("gate", "trureturing-ci-check local-gate"),
+                ("filemap-conform", "trureturing-ci-check filemap-conform"),
+                ("compiled-judge-test", "trureturing-compiled-judge-runtime"),
+                ("research-readouts", "trureturing-research-readouts --as-of \"$$READOUT_AS_OF\"")
+            })
+            {
+                var body = Regex.Match(database, $"(?m)^{Regex.Escape(target)}:.*(?:\\n[^\\n]+)*").Value;
+                Assert.Contains(command, body, StringComparison.Ordinal);
+                Assert.DoesNotContain("dotnet test", body, StringComparison.Ordinal);
+                if (target == "lean-cache-ensure" && installedEnsure)
+                {
+                    Assert.Contains("mise -C Meta/lean-cache-ensure exec http:trureturing-compiled-judge-runtime", body, StringComparison.Ordinal);
+                    Assert.DoesNotContain(LeanCacheEnsureScriptPath, body, StringComparison.Ordinal);
+                }
+                if (target == "worktree")
+                    Assert.DoesNotContain("worktree-clean", body, StringComparison.Ordinal);
+            }
+            return;
+        }
         Assert.Equal(expectedTargets.Order(StringComparer.Ordinal),
             declared[".PHONY:".Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries)
                 .Order(StringComparer.Ordinal));
@@ -74,22 +127,9 @@ public sealed partial class MakeWorkflowTests
         Assert.Contains("make -C \"$ROOT\" lean", warmDonor, StringComparison.Ordinal);
         Assert.DoesNotContain("lsof", warmDonor, StringComparison.Ordinal);
         Assert.DoesNotContain("LeanCacheBusyProbe", warmDonor, StringComparison.Ordinal);
-        foreach (var excludedCaller in new[]
-        {
-            WorktreeInitScriptPath,
-            LeanCacheEnsureScriptPath,
-        })
-        {
-            var excludedText = File.ReadAllText(Path.Combine(root, excludedCaller));
-            Assert.DoesNotContain(
-                WarmDonorScriptPath,
-                excludedText,
-                StringComparison.Ordinal);
-            Assert.DoesNotContain(
-                "warm-donor",
-                excludedText,
-                StringComparison.Ordinal);
-        }
+        var worktreeInit = File.ReadAllText(Path.Combine(root, WorktreeInitScriptPath));
+        Assert.DoesNotContain(WarmDonorScriptPath, worktreeInit, StringComparison.Ordinal);
+        Assert.DoesNotContain("warm-donor", worktreeInit, StringComparison.Ordinal);
         var leanRecipe = Recipe(makefile, "lean");
         Assert.Equal($"\t@/bin/bash {LeanCacheRunScriptPath} --build $(LEAN_TARGETS)", leanRecipe);
         Assert.Contains("build_inputs.py prepare-cache", Recipe(makefile, "lean-cache-prepare"), StringComparison.Ordinal);
@@ -114,9 +154,6 @@ public sealed partial class MakeWorkflowTests
         Assert.Equal(1, leanCommands);
         Assert.Equal(1, leanEnsures);
         Assert.Equal(1, buildEnsures);
-        var cacheEnsure = File.ReadAllText(Path.Combine(root, LeanCacheEnsureScriptPath));
-        Assert.DoesNotContain("[[ -L", cacheEnsure, StringComparison.Ordinal);
-        Assert.DoesNotContain("[[ -d", cacheEnsure, StringComparison.Ordinal);
         Assert.Contains(ScribeScriptPath + " emit", Recipe(makefile, "emit"), StringComparison.Ordinal);
         Assert.Equal($"\t@/bin/bash {ScribeReleaseScriptPath}", Recipe(makefile, "scribe-release"));
         Assert.Equal(
@@ -166,6 +203,30 @@ public sealed partial class MakeWorkflowTests
     public void RootMakefileExposesOnlyThinPrOpenAndPrWatchDispatch()
     {
         var makefile = File.ReadAllText(Path.Combine(TestRepositoryLayout.FindRoot(), "Makefile"));
+        if (makefile.Contains("chrono-pr pr-open", StringComparison.Ordinal))
+        {
+            var expanded = makefile.Replace("\\\n", " ", StringComparison.Ordinal);
+            var open = Recipe(expanded, "pr-open");
+            Assert.Contains("AUTO_MERGE ?= 1", makefile, StringComparison.Ordinal);
+            Assert.Contains("pr: pr-open", makefile, StringComparison.Ordinal);
+            Assert.Contains("chrono-pr pr-open --config", open, StringComparison.Ordinal);
+            Assert.Contains("$(if $(filter 1,$(DRAFT)),--draft,$(if $(filter 1,$(AUTO_MERGE)),--auto-merge))", open, StringComparison.Ordinal);
+            Assert.Contains("--head \"$$HEAD\" --message-file \"$$MESSAGE\"", open, StringComparison.Ordinal);
+            var watches = expanded.Split('\n').Where(line => line.StartsWith('\t')
+                && line.Contains("chrono-pr pr-watch ", StringComparison.Ordinal)).ToArray();
+            Assert.Equal(2, watches.Length);
+            foreach (var watch in watches)
+                Assert.Contains("--pr \"$$WATCH_PR_NUMBER\" --head-sha \"$$WATCH_EXPECTED_HEAD\"", watch, StringComparison.Ordinal);
+            foreach (var command in watches.Append(open))
+            {
+                Assert.Contains("--timeout-seconds", command, StringComparison.Ordinal);
+                Assert.Contains("--interval-seconds", command, StringComparison.Ordinal);
+                Assert.DoesNotContain("gh ", command, StringComparison.Ordinal);
+                Assert.DoesNotContain("while", command, StringComparison.Ordinal);
+                Assert.DoesNotContain("sleep", command, StringComparison.Ordinal);
+            }
+            return;
+        }
         var openRecipe = Recipe(makefile, "pr-open");
         var watchRecipe = Recipe(makefile, "pr-watch");
 
@@ -435,7 +496,7 @@ public sealed partial class MakeWorkflowTests
         var makefile = File.ReadAllText(Path.Combine(root, "Makefile"));
         Assert.DoesNotContain("DIGEST", Recipe(makefile, "filemap"), StringComparison.Ordinal);
         Assert.DoesNotContain("scribe-release-fetch", Recipe(makefile, "filemap"), StringComparison.Ordinal);
-        Assert.Contains("-- filemap", Recipe(makefile, "filemap"), StringComparison.Ordinal);
+        Assert.Matches(@"-- (?:trureturing-scribe )?filemap(?: |$)", Recipe(makefile, "filemap"));
 
         Assert.Equal(0, toolsResult.ExitCode);
         var toolsOutput = System.Text.Encoding.UTF8.GetString(toolsResult.StandardOutput);

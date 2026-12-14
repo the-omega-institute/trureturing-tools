@@ -21,25 +21,34 @@ lock.write_text(json.dumps(pin, indent=2) + "\n")
 filemap = fixture / "Meta/FILEMAP.toml"
 lines = filemap.read_text().splitlines(keepends=True)
 retired_contracts = {
+    "tools/tests/StrataLint.LeanCacheScript.Tests/Fixtures/lean_build_lock_contract.py",
+    "tools/tests/StrataLint.ReportSupervisor.Tests/Fixtures/runner_diagnostics_contract.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/build_work_contract.py",
     "tools/tests/StrataLint.ScriptTests/Fixtures/cache_fixture.py",
     "tools/tests/StrataLint.ScriptTests/Fixtures/cache_publication_contract.py",
     "tools/tests/StrataLint.ScriptTests/Fixtures/cache_snapshot_contract.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/judge_producer_contract.py",
     "tools/tests/StrataLint.ScriptTests/Fixtures/lean_input_contract.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/lean_release_legacy.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/lean_release_verification.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_contract.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_transport.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_transport_fake.py",
     "tools/tests/StrataLint.ScriptTests/Fixtures/pr_cache_contract.py",
+    "tools/tests/StrataLint.WorkflowScript.Tests/Fixtures/cache_material_contract.py",
 }
 lines = [line for line in lines if not any(f'pattern = "{path}"' in line for path in retired_contracts)]
+# The entire Agent subtree is now supplied by its own pinned repository.
+lines = [line for line in lines if 'pattern = "tools/scripts/agent/' not in line]
 for retired in (
         "tools/ARCHITECTURE.md",
         "tools/scripts/**/*.c",
         "tools/scripts/**/*.metal",
-        "tools/scripts/agent/gpu5040/README.md",
-        "tools/scripts/agent/prime_slab_cpu.py",
-        "tools/scripts/agent/prime_slab_search.py",
-        "tools/scripts/agent/prime_slabs/CPU.md",
-        "tools/scripts/agent/test_prime_slab_search.py",
-        "tools/scripts/agent/test_xi_quantization.py",
-        "tools/scripts/agent/xi_quantization.py",
-        "tools/scripts/agent/germ_jet_certificate.py",
+        "tools/scripts/**/*.txt",
+        "tools/tests/StrataLint.HeaderScript.Tests/**/*.cs",
+        "tools/tests/StrataLint.HeaderScript.Tests/**/*.csproj",
+        "tools/tests/StrataLint.HeaderScript.Tests/**/*.json",
+        "tools/tests/StrataLint.ScriptTests/Fixtures/contribution_queue_contract.py",
         "tools/Architecture/HARDCODE-LEDGER.md",
         "tools/consumer/tests/*.py",
         "tools/lean-inspector/README.md",
@@ -47,8 +56,6 @@ for retired in (
         "tools/lean-inspector/tests/test_program_inputs.py",
         "tools/lean-inspector/tests/test_report_trace.py",
         "tools/lean-inspector/tests/test_report_workspace.py",
-        "tools/scripts/agent/integration-mirror-test.sh",
-        "tools/scripts/agent/research_readouts/README.md",
         "tools/scripts/lean-fork-contribute/tests/*.py",
         "tools/scripts/pr.sh",
         "tools/scripts/workflow/ci-entry-test.sh",
@@ -59,6 +66,7 @@ for retired in (
         "tools/scripts/workflow/test_ci_contract.py",
         "tools/scripts/workflow/test_ci_detect.py",
         "tools/scripts/workflow/test_ci_required.py",
+        "tools/scripts/worktree/lean-cache-ensure.sh",
         "tools/scripts/worktree/test_lean_cache_generation.py",
         "tools/scripts/worktree/test_lean_compile_layers.py",
         "tools/scripts/worktree/test_lean_generation_plan.py",
@@ -84,6 +92,18 @@ if required not in lines:
     index = next(i for i, line in enumerate(lines)
                  if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
     lines.insert(index, required)
+consumer_pattern = "tools/consumer/*.py"
+consumer_rule, = (line for line in lines if f'pattern = "{consumer_pattern}"' in line)
+pins = (
+    "tools/consumer/compiled-dependencies/mise.toml",
+    "tools/consumer/research-readouts/mise.toml",
+)
+for pin in pins:
+    entry = consumer_rule.replace(consumer_pattern, pin).replace('"GitHub-Actions"', '"developer"')
+    if entry not in lines:
+        index = next(i for i, line in enumerate(lines)
+                     if line.startswith('  { pattern = "') and line.split('"', 2)[1] > pin)
+        lines.insert(index, entry)
 # Register the independent contract component used by the installed xUnit project.
 contract_pin = Path("Meta/cache-publish-contracts/mise.toml")
 installed_pin = fixture / contract_pin
@@ -97,9 +117,17 @@ filemap.write_text("".join(lines))
 projects = fixture / "Meta/engineering-projects.json"
 registry = json.loads(projects.read_bytes())
 registry["projects"] = [entry for entry in registry["projects"]
-                        if entry["path"] != "tools/tests/StrataLint.PrScript.Tests/StrataLint.PrScript.Tests.csproj"]
+                        if entry["path"] not in {
+                            "tools/tests/StrataLint.PrScript.Tests/StrataLint.PrScript.Tests.csproj",
+                            "tools/tests/StrataLint.HeaderScript.Tests/StrataLint.HeaderScript.Tests.csproj",
+                        }]
 projects.write_text(json.dumps(registry, indent=2, ensure_ascii=False) + "\n")
-subprocess.run(["git", "add", "--", lock, filemap, installed_pin, projects], cwd=fixture, check=True)
+inputs = fixture / "lean-report-inputs.json"
+scope = json.loads(inputs.read_bytes())
+registered = scope["producer_scopes"]["lean-report"]["include"]
+registered.remove({"pattern": "tools/scripts/worktree/lean-cache-ensure.sh", "optional": False})
+inputs.write_text(json.dumps(scope, ensure_ascii=False) + "\n")
+subprocess.run(["git", "add", "--", lock, filemap, installed_pin, projects, inputs], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
                 "commit", "--allow-empty", "-qm", "Test the candidate release"], cwd=fixture, check=True)
 subprocess.run([sys.executable, "-I", "-B", ".github/scripts/install-tools.py", "--archive",

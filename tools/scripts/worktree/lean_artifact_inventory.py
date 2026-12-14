@@ -114,6 +114,27 @@ def inspector_release_sources(root: Path, pin: Path, *, bundled_interface=True):
                 yield member.name
 
 
+def cache_runtime_host(root: Path) -> bool:
+    return os.environ.get("TRURETURING_CACHE_RUNTIME_HOST") == str(root.resolve())
+
+
+def runtime_inspector_sources(root: Path, *, bundled_interface: bool):
+    # The native launcher supplies its embedded manifest after staging these
+    # exact files and holds the shared installation lock through the fetch.
+    root = root.resolve()
+    for name in os.environ["TRURETURING_CACHE_RUNTIME_FILES"].splitlines():
+        source = Path(name)
+        if source.suffix != ".lean" or source.name == "lakefile.lean":
+            continue
+        if not (source.is_relative_to(INSPECTOR) or (bundled_interface and source.is_relative_to(INTERFACE))):
+            continue
+        installed = root / source
+        if (".." in source.parts or installed.resolve() != installed
+                or not installed.is_file()):
+            raise ValueError(f"invalid runtime Inspector source: {source}")
+        yield name
+
+
 def library_roots(library):
     return library["roots"] if "roots" in library else [library["name"]]
 
@@ -127,6 +148,20 @@ def matches_module_glob(name, glob):
         prefix = glob[:-2]
         return name.startswith(prefix + ".") or (glob.endswith(".*") and name == prefix)
     return name == glob
+
+
+PROJECT_SOURCE_ROOTS = ("D5", "Reg", "src", "Trureturing.lean")
+
+
+def package_build(root, directory):
+    config = tomllib.loads((root / directory / "lakefile.toml").read_text())
+    build = Path(os.path.normpath(directory / config.get("buildDir", ".lake/build")))
+    return config["name"], build.relative_to(PROJECT_BUILD)
+
+
+def ordinary_workspace_modules(root: Path) -> dict[str, Module]:
+    packages = {directory: package_build(root, directory) for directory in (Path("."), Path("Reg"))}
+    return source_modules(root, packages, PROJECT_SOURCE_ROOTS, (), INTERFACE, ())
 
 
 def workspace_modules(root: Path) -> dict[str, Module]:
@@ -146,26 +181,33 @@ def workspace_modules(root: Path) -> dict[str, Module]:
     else:
         directories.append(INTERFACE)
     for directory in directories:
-        config = tomllib.loads((root / directory / "lakefile.toml").read_text())
-        build = Path(os.path.normpath(directory / config.get("buildDir", ".lake/build")))
-        packages[directory] = (config["name"], build.relative_to(PROJECT_BUILD))
+        packages[directory] = package_build(root, directory)
     packages[INSPECTOR] = ("leanInspector", Path("lean-inspector/producer"))
     pin = root / "Meta/tools-release.json"
-    roots = ["D5", "Reg", "src", "Trureturing.lean"]
+    roots = list(PROJECT_SOURCE_ROOTS)
     packaged = pin.is_file()
-    if not packaged:
+    runtime = not packaged and cache_runtime_host(root)
+    if not packaged and not runtime:
         roots.append(INSPECTOR)
         if not binding:
             roots.append(INTERFACE)
+    extra_sources = set()
+    if packaged:
+        extra_sources.update(inspector_release_sources(root, pin, bundled_interface=not binding))
+    elif runtime:
+        extra_sources.update(runtime_inspector_sources(root, bundled_interface=not binding))
+    if binding:
+        extra_sources.update(binding["sources"])
+    return source_modules(root, packages, roots, extra_sources, interface, reg_inspector_globs)
+
+
+def source_modules(root, packages, roots, extra_sources, interface, reg_inspector_globs):
     sources = subprocess.run(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
          "--", *roots], cwd=root, stdout=subprocess.PIPE, check=True,
     ).stdout
     names = set(os.fsdecode(sources).split("\0"))
-    if packaged:
-        names.update(inspector_release_sources(root, pin, bundled_interface=not binding))
-    if binding:
-        names.update(binding["sources"])
+    names.update(extra_sources)
     result = {}
     for name in sorted(names):
         source = Path(name)

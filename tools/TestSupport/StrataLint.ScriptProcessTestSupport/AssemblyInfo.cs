@@ -10,4 +10,3 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("StrataLint.Cache.Tests")]
 [assembly: InternalsVisibleTo("StrataLint.Cache.Native.Tests")]
 [assembly: InternalsVisibleTo("StrataLint.Cache.Release.Tests")]
-[assembly: InternalsVisibleTo("StrataLint.HeaderScript.Tests")]

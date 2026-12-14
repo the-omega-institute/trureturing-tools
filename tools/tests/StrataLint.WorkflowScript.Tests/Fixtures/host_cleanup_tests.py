@@ -355,6 +355,20 @@ class HostCleanupTests(unittest.TestCase):
         dotnet.write_text("#!/bin/sh\nprintf 'DOTNET_INVOKED\\nDISK_CHECK_PENDING=%s\\n' \"${WORKTREE_REQUIRE_DISK_CHECK:-0}\"\n")
         python.chmod(0o700)
         dotnet.chmod(0o700)
+        # Exercise the allocator's Make argument boundary while retaining the
+        # Tools disk preflight against the controlled filesystem readings.
+        if 'chrono-worktree allocate --host-root' in (repository / 'Makefile').read_text():
+            launcher = bin_dir / "mise"
+            launcher.write_text("""#!/bin/bash
+set -eu
+while [[ $# -gt 0 && "$1" != chrono-worktree ]]; do shift; done
+[[ $1 == chrono-worktree && $2 == allocate && $3 == --host-root && $4 == . ]]
+[[ $5 == --kind && $7 == --name && $9 == --path && ${11} == --base ]]
+[[ ${13} == --selection && ${15} == --allow-low-disk ]]
+if [[ ${14} == any ]]; then export WORKTREE_REUSE_ANY=1; fi
+exec bash tools/scripts/worktree-init.sh "$6" "$8" "${10}" "${12}" "${16}"
+""")
+            launcher.chmod(0o700)
         env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], TEST_DISK_FREE="4")
         arguments = ["make", "-o", "install-tools", "-C", str(repository), "worktree", "KIND=governance", "NAME=test", "DEST=../new tree"]
         blocked = subprocess.run(arguments, cwd=self.root, env=env, capture_output=True, text=True)
