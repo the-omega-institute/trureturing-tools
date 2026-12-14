@@ -133,11 +133,11 @@ public sealed partial class MakeWorkflowTests
         var root = TestRepositoryLayout.FindRoot();
         var script = File.ReadAllText(Path.Combine(root, WorktreeInitScriptPath));
         var dirnameIndex = script.IndexOf("dirname", StringComparison.Ordinal);
-        var dotnetIndex = script.IndexOf("exec dotnet run", StringComparison.Ordinal);
+        var allocatorIndex = script.IndexOf("chrono-worktree allocate", StringComparison.Ordinal);
 
         Assert.DoesNotContain("export PATH=", script, StringComparison.Ordinal);
         Assert.True(dirnameIndex >= 0, "worktree adapter must resolve its repository root");
-        Assert.True(dotnetIndex > dirnameIndex, "repository root resolution must precede the CLI invocation");
+        Assert.True(allocatorIndex > dirnameIndex, "repository root resolution must precede the CLI invocation");
     }
 
     [Fact]

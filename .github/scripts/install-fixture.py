@@ -24,6 +24,7 @@ lines = filemap.read_text().splitlines(keepends=True)
 lines = [line for line in lines if 'pattern = "tools/scripts/agent/' not in line]
 for retired in (
         "tools/ARCHITECTURE.md",
+        "tools/StrataLint.Cli/Commands/Worktrees/**/*.cs",
         "tools/scripts/**/*.c",
         "tools/scripts/**/*.metal",
         "tools/scripts/**/*.txt",

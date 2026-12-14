@@ -17,6 +17,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  worktree:
+    name: Chrono worktree compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: the-omega-institute/trureturing
+          ref: aefb93719331fd3338bda99f875a5b0a4eb12778
+          path: build/worktree-host
+          sparse-checkout: |
+            .chrono-harness
+            Meta/clean-lanes
+            Meta/worktree-allocator
+            Meta/worktree-notify
+            Meta/worktree-pending
+            Meta/worktree-status
+            Meta/worktree-run
+            Meta/worktree-install
+            Meta/worktree-uninstall
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        with:
+          version: '2026.11.12'
+          working_directory: build/worktree-host/Meta/clean-lanes
+          cache: false
+          env: false
+      - name: Exercise cleanup in an isolated process namespace as the runner
+        run: |
+          sudo /usr/bin/unshare --mount --pid --fork --mount-proc -- \
+            /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups -- \
+            /usr/bin/env HOME="$HOME" PATH="$PATH" MISE_YES=1 \
+            python3 -B .github/scripts/standalone-git-tests/chrono-worktree.py build/worktree-host
+
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 7
@@ -132,7 +170,7 @@ jobs:
         run: python3 ../candidate/.github/scripts/test-suites.py contract "$SHARD"
 
   package:
-    needs: [verify, contract]
+    needs: [verify, contract, worktree]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
