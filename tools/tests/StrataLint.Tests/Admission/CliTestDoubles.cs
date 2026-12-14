@@ -13,13 +13,11 @@ namespace StrataLint.Tests;
 internal sealed class StubCliEnvironment(
     AdmissionOutcome outcome,
     ExplicitCommandResult? fileMapConform = null,
-    CommandResult? cleanLanes = null,
     ExplicitCommandResult? capacityAudit = null,
     Func<IReadOnlyList<string>, CommandResult>? alignLedger = null,
     ExplicitCommandResult? checkCurrent = null,
     ExplicitCommandResult? checkDelta = null) : ICliEnvironment
 {
-    internal IReadOnlyList<string> CleanLanesArguments { get; private set; } = [];
 
     public ExplicitCommandResult CheckCurrent(IReadOnlyList<string> arguments) =>
         checkCurrent ?? throw new NotSupportedException();
@@ -80,12 +78,6 @@ internal sealed class StubCliEnvironment(
 
     public ExplicitCommandResult TruthRelease(IReadOnlyList<string> arguments) =>
         new(2, string.Empty, "truth release is not configured in this fixture");
-
-    public CommandResult CleanLanes(IReadOnlyList<string> arguments)
-    {
-        CleanLanesArguments = arguments.ToArray();
-        return cleanLanes ?? new(false, string.Empty, "clean lanes is not configured in this fixture");
-    }
 
     public CommandResult Worktree(IReadOnlyList<string> arguments) =>
         new(false, string.Empty, "worktree is not configured in this fixture");

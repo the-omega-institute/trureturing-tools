@@ -22,9 +22,7 @@ public sealed partial class MakeWorkflowTests
         var names = "trureturing-one\tcustom-two $(shell touch make-expanded) `touch shell-expanded` $(touch shell-substitution) \"quoted\" 'literal';\nlast";
         var result = RunRemoveMake(fixture.Path, makefile, names, 0, force is null ? [] : [$"FORCE={force}"]);
         Assert.Equal(0, result.ExitCode);
-        string[] expected = ["run", "--project", "tools/StrataLint.Cli/StrataLint.Cli.csproj", "--configuration", "Release", "--",
-            "worktree", "remove", "--names", names];
-        if (force == "1") expected = [.. expected, "--force"];
+        string[] expected = RemoveArguments(makefile, names, force);
         Assert.Equal([.. expected, ""], Encoding.UTF8.GetString(result.StandardOutput).Split('\0'));
         Assert.False(RemoveMakeMarkerExists(fixture.Path));
     }
@@ -36,8 +34,8 @@ public sealed partial class MakeWorkflowTests
         using var fixture = new TemporaryDirectory();
         var result = RunRemoveMake(fixture.Path, makefile, "wanted", 0, "WORKTREE_REMOVE_NAMES=other");
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(new[] { "run", "--project", "tools/StrataLint.Cli/StrataLint.Cli.csproj", "--configuration", "Release", "--",
-            "worktree", "remove", "--names", "wanted", "" }, Encoding.UTF8.GetString(result.StandardOutput).Split('\0'));
+        Assert.Equal([.. RemoveArguments(makefile, "wanted", null), ""],
+            Encoding.UTF8.GetString(result.StandardOutput).Split('\0'));
     }
 
     [Theory]
@@ -58,6 +56,15 @@ public sealed partial class MakeWorkflowTests
             Encoding.UTF8.GetString(result.StandardOutput), StringComparison.Ordinal);
     }
 
+    private static string[] RemoveArguments(string source, string names, string? force)
+    {
+        if (source.Contains("chrono-worktree remove-named", StringComparison.Ordinal))
+            return ["chrono-worktree", "remove-named", "--host-root", ".", "--names", names, "--summary"];
+        string[] args = ["run", "--project", "tools/StrataLint.Cli/StrataLint.Cli.csproj", "--configuration", "Release", "--",
+            "worktree", "remove", "--names", names];
+        return force == "1" ? [.. args, "--force"] : args;
+    }
+
     // Temporary fixture reads stay in helpers, outside the repository test-map selector.
     private static bool RemoveMakeMarkerExists(string path) =>
         File.Exists(Path.Combine(path, "make-expanded"))
@@ -67,13 +74,16 @@ public sealed partial class MakeWorkflowTests
     private static ProcessOutput RunRemoveMake(string path, string makefile, string names, int cliExit, params string[] makeArguments)
     {
         File.WriteAllText(Path.Combine(path, "Makefile"), makefile);
-        var dotnet = Path.Combine(path, "dotnet");
-        File.WriteAllText(dotnet, "#!/bin/bash\n"
+        bool native = makefile.Contains("chrono-worktree remove-named", StringComparison.Ordinal);
+        var launcher = Path.Combine(path, native ? "mise" : "dotnet");
+        File.WriteAllText(launcher, "#!/bin/bash\n"
+            + (native ? "while (( $# )) && [[ $1 != chrono-worktree ]]; do shift; done\n"
+                + "[[ $2 == remove-named ]] || exit 0\n" : "")
             + (cliExit == 0 ? "printf '%s\\0' \"$@\"\n"
                 : $"printf '%s\\n' 'WORKTREE_REMOVE_RESULT exit={cliExit} removed=0 failed=0 refused=0'\n")
             + $"exit {cliExit}\n");
         if (!OperatingSystem.IsWindows())
-            File.SetUnixFileMode(dotnet, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            File.SetUnixFileMode(launcher, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         // An inherited FORCE must not opt the caller into unlimited deletion.
         return TestProcessRunner.Run("/usr/bin/env", [$"PATH={path}:/usr/bin:/bin", "FORCE=1", "make", "--no-print-directory", "-o", "install-tools", "worktree-remove", $"NAMES={names}", .. makeArguments],
             path, TestBudgets.WorkflowProcessHangGuard, 1024 * 1024);

@@ -35,12 +35,15 @@ internal static class LeanArchiveFetch
 {
     private const string ReceiptPrefix = "LEAN_CACHE_FETCH ";
 
-    internal static string ScriptPath(string worktreeRoot) => Path.Combine(
-        worktreeRoot,
-        "tools",
-        "scripts",
-        "worktree",
-        "lean-cache-publish.sh");
+    internal static string ScriptPath(string worktreeRoot)
+    {
+        var host = Environment.GetEnvironmentVariable("TRURETURING_CACHE_RUNTIME_HOST");
+        var package = Environment.GetEnvironmentVariable("TRURETURING_CACHE_RUNTIME_PACKAGE");
+        var root = host == Path.GetFullPath(worktreeRoot) && package is not null && Path.IsPathFullyQualified(package)
+            ? package
+            : worktreeRoot;
+        return Path.Combine(root, "tools", "scripts", "worktree", "lean-cache-publish.sh");
+    }
 
     internal static LeanArchiveAttempt Run(
         string worktreeRoot,

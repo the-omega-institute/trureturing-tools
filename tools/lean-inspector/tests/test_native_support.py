@@ -176,6 +176,19 @@ defaultFacets = ["static"]
         # Even root-selected tests need the mandatory, valid empty Reg package.
         self.copy('Reg/lakefile.toml')
         reg = json.loads((ROOT / 'Reg/lake-manifest.json').read_text())
+        # The fixture already supplies its own interface sources. Bind both
+        # Lake inputs to that checkout even when the host pins a Git release.
+        for package in reg['packages']:
+            if package['name'] == 'leanInspectorInterface' and package['type'] == 'git':
+                interface = '../tools/lean-inspector-interface'
+                package.clear()
+                package.update(type='path', scope='', name='leanInspectorInterface',
+                               dir=interface, inherited=False, configFile='lakefile.toml',
+                               manifestFile='lake-manifest.json')
+                config = self.root / 'Reg/lakefile.toml'
+                prefix, rule = config.read_text().split('name = "leanInspectorInterface"\n')
+                suffix = rule[rule.index('[['):]
+                config.write_text(prefix + f'name = "leanInspectorInterface"\npath = "{interface}"\n\n' + suffix)
         # The fixture root requires the Impl package, so it reaches Reg through
         # `trureturing` as an inherited path entry (the real root requires none).
         reg['packages'] = [p for p in reg['packages'] if p['type'] == 'path'] + [
@@ -253,7 +266,7 @@ defaultFacets = ["static"]
                      'tools/scripts/worktree/lean_module_shards.py', 'tools/scripts/worktree/lean_compile_layers.py',
                      'tools/scripts/worktree/lean_release_index.py',
                      'lean-toolchain', 'Makefile',
-                     'tools/scripts/worktree/lean-cache-ensure.sh', 'tools/scripts/worktree/lean-cache-run.sh',
+                     'tools/scripts/worktree/lean-cache-run.sh',
                      'tools/scripts/worktree/lean-git/git',
                      'tools/scripts/report/report-supervisor.sh',
                      'tools/scripts/lib/resource-observation-lib.sh',
@@ -451,7 +464,7 @@ defaultFacets = ["static"]
                     suite=self.id() if isinstance(self, unittest.TestCase) else type(self).__name__,
                     sequence=sequence, executable=Path(args[0]).name,
                     operations=[arg for arg in args[1:] if arg in
-                        ('lean-cache-ensure', 'lean-report', 'build', 'cache', 'stage', 'unstage', ':moduleReports')],
+                        ('ensure-cache', 'lean-report', 'build', 'cache', 'stage', 'unstage', ':moduleReports')],
                     elapsed_seconds=observation_delta(started, observation_value(time.perf_counter)),
                     reaped_children_cpu_seconds=observation_delta(cpu, observation_value(reaped_children_cpu)),
                     cpu_scope='process-wide-reaped-children-including-observers',
@@ -546,9 +559,19 @@ defaultFacets = ["static"]
             return subprocess.CompletedProcess(args, process.returncode,
                 stdout.read().decode('utf-8', 'replace'), stderr.read().decode('utf-8', 'replace'))
 
+    def run_ensure(self, *, restore_dependencies=False):
+        # The synthetic checkout has its own Inspector sources and no host runtime profile.
+        command = [self.dotnet, str(self.cli), 'ensure-cache']
+        donor = self.env.get('STRATALINT_LEAN_CACHE_DONOR_REPOSITORY')
+        if donor:
+            command.extend(['--donor-repository', donor])
+        if restore_dependencies:
+            command.append('--restore-dependencies')
+        return self.guarded_command(command, cwd=self.root, env=self.env,
+                                    text=True, capture_output=True, timeout=120)
+
     def ensure(self):
-        result = self.guarded_command(['make', 'lean-cache-ensure', 'FULL_BUILD=1'], cwd=self.root, env=self.env,
-            text=True, capture_output=True, timeout=120)
+        result = self.run_ensure()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(next(line.removeprefix('LEAN_CACHE ') for line in result.stdout.splitlines()
                                if line.startswith('LEAN_CACHE ')))

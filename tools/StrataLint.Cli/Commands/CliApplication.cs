@@ -45,8 +45,6 @@ internal interface ICliEnvironment
 
     ExplicitCommandResult TruthRelease(IReadOnlyList<string> arguments);
 
-    CommandResult CleanLanes(IReadOnlyList<string> arguments);
-
     CommandResult Worktree(IReadOnlyList<string> arguments);
 
 }
@@ -93,8 +91,6 @@ internal static class CliApplication
                 RenderExplicit(environment.CheckSource(tail), console),
             ["compile-proof"] = static (_, tail, console) =>
                 RenderTestEvidence("compile-proof", tail, console),
-            ["clean-lanes"] = static (environment, tail, console) =>
-                RenderCommand(environment.CleanLanes(tail), console),
             ["deposit-header-check"] = static (environment, tail, console) =>
                 RenderExplicit(environment.DepositHeaderCheck(tail), console),
             ["lean-utility-input"] = static (environment, tail, console) =>

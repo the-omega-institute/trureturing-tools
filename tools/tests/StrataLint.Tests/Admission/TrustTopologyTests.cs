@@ -10,7 +10,7 @@ public sealed class TrustTopologyTests
     private const string CliProgramSourcePath = "tools/StrataLint.Cli/Program.cs";
     private const string ThisTestSourcePath =
         "tools/tests/StrataLint.Tests/Admission/TrustTopologyTests.cs";
-    private const string SolutionPath = WorktreeCommand.SolutionPath;
+    private const string SolutionPath = "tools/StrataLint.sln";
     private const string EngineProjectPath =
         "tools/StrataLint.Engine/StrataLint.Engine.csproj";
     private const string EngineLockPath =

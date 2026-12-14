@@ -20,10 +20,11 @@ public sealed class DepositFreezeReplayWorkflowScriptTests
         Assert.True(fixture.StatePinExists());
         Assert.Equal(1, fixture.FreezeCount());
         Assert.NotEqual(historyBefore, fixture.LedgerState());
+        string[] probes = fixture.PackagedMake ? [] : ["dotnet:ledger-frozen"];
         Assert.Equal(
             [
                 "make:lean-report-prepare", "make:lean-report-scoped", "dotnet:deposit-header-check", "make:emit",
-                "dotnet:ledger-frozen", "dotnet:ledger-align", "dotnet:ledger-frozen",
+                .. probes, "dotnet:ledger-align", .. probes,
             ],
             fixture.CallKinds());
         Assert.Contains("coverage: false", fixture.BackfillContents(), StringComparison.Ordinal);

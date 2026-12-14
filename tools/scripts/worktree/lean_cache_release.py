@@ -773,7 +773,7 @@ def publish(root, partition, verification=None, *, build_cache=True, indexed=Fal
                                   verification=verification is not None, metadata=draft,
                                   cache_key=cache_key, expect_draft=True)
             else:
-                gh(deadline, "release", "edit", tag, "--repo", REPO, "--draft=false")
+                gh(deadline, "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest=false")
             if verification is not None:
                 if physical:
                     publish_progress("snapshot_verify_restore", tag=tag)
@@ -832,7 +832,7 @@ def publish(root, partition, verification=None, *, build_cache=True, indexed=Fal
                 deadline = operation_deadline()
                 if physical:
                     publish_progress("snapshot_promote", tag=tag)
-                gh(deadline, "release", "edit", tag, "--repo", REPO, "--draft=false")
+                gh(deadline, "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest=false")
             pruned, prune_error = 0, None
             if indexed or verification is None:
                 if physical:

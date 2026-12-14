@@ -202,328 +202,33 @@ public sealed partial class WorktreeCommandTests
         Assert.Empty(runner.Invocations);
     }
 
-    [Fact]
-    public void ParseUsesCanonicalDefaults()
-    {
-        var parsed = WorktreeCommand.ParseArguments(
-            "/repo",
-            new[] { "--kind", "math", "--name", "worktree-probe", "--path", "/tmp/probe" });
-
-        Assert.Equal(
-            $"{WorktreeCommand.CreationNamespace}/math/worktree-probe",
-            parsed.Branch);
-        Assert.Equal(Path.GetFullPath("/tmp/probe"), parsed.Path);
-        Assert.Equal("origin/dev", parsed.Base);
-        Assert.Equal(Path.GetFullPath("/repo"), parsed.Source);
-        Assert.False(parsed.SkipRestore);
-    }
-
-    [Fact]
-    public void ParseAcceptsEveryFlagInAnyOrder()
-    {
-        var parsed = WorktreeCommand.ParseArguments(
-            "/repo",
-            new[]
-            {
-                "--skip-restore",
-                "--source", "/source",
-                "--base", "HEAD",
-                "--path", "/tmp/probe",
-                "--name", "D5-T0099",
-                "--kind", "math",
-            });
-
-        Assert.Equal($"{WorktreeCommand.CreationNamespace}/math/D5-T0099", parsed.Branch);
-        Assert.Equal("HEAD", parsed.Base);
-        Assert.Equal(Path.GetFullPath("/source"), parsed.Source);
-        Assert.True(parsed.SkipRestore);
-    }
-
-    [Fact]
-    public void UsageForbidsSharedLakeSymlinks()
-    {
-        using var repository = new TemporaryDirectory();
-        var missingArguments = WorktreeCommand.Run(repository.Path, [], new RecordingWorktreeProcessRunner());
-        Assert.False(missingArguments.Success);
-        Assert.Contains("[--restore-dependencies]", missingArguments.Error, StringComparison.Ordinal);
-        Assert.Contains("ensure-cache [--path DIR] [--restore-dependencies]", WorktreeCommand.Usage, StringComparison.Ordinal);
-        Assert.Contains("--skip-restore", WorktreeCommand.Usage, StringComparison.Ordinal);
-        Assert.Contains("symlink", WorktreeCommand.Usage, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains(".lake", WorktreeCommand.Usage, StringComparison.Ordinal);
-    }
-
     [Theory]
-    [InlineData("--branch", "feature/probe")]
-    [InlineData("--kind", "math")]
-    [InlineData("--name", "probe")]
-    [InlineData("--path", "/tmp/probe")]
-    [InlineData("--unknown", "value")]
-    public void ParseRejectsMissingOrUnknownArguments(string flag, string value)
+    [InlineData("--kind")]
+    [InlineData("remove")]
+    [InlineData("pending")]
+    [InlineData("checkpoint")]
+    [InlineData("publish")]
+    [InlineData("finalize")]
+    [InlineData("return")]
+    [InlineData("stale")]
+    [InlineData("with")]
+    [InlineData("validate-branch")]
+    public void RetiredWorktreeOperationsDoNotStartAProcess(string verb)
     {
-        var exception = Assert.Throws<InvalidOperationException>(() =>
-            WorktreeCommand.ParseArguments("/repo", new[] { flag, value }));
-
-        Assert.Contains("USAGE: StrataLint worktree", exception.Message, StringComparison.Ordinal);
+        using var repository = new TemporaryDirectory();
+        var result = WorktreeCommand.Run(repository.Path, [verb]);
+        Assert.False(result.Success);
+        Assert.Equal(64, result.ExitCode);
+        Assert.Contains("Chrono", result.Error, StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(repository.Path));
     }
 
     [Fact]
-    public void WorktreeCreationDoesNotProvisionLeanCache()
+    public void CliDoesNotEmbedTheRetiredWorktreeProtocol()
     {
-        using var repository = new TemporaryDirectory();
-        InitializeRepository(repository.Path);
-        StampCache(repository.Path);
-        var target = Path.Combine(repository.Path, "lazy-cache");
-        var runner = new RecordingWorktreeProcessRunner();
-        var cloner = new RecordingDirectoryCloner();
-
-        var result = WorktreeCommand.Run(
-            repository.Path,
-            [
-                "--kind", "math",
-                "--name", "lazy-cache",
-                "--path", target,
-                "--base", "HEAD",
-                "--source", repository.Path,
-                "--skip-restore",
-            ],
-            runner,
-            cloner);
-
-        Assert.True(result.Success, result.Error);
-        Assert.False(Directory.Exists(Path.Combine(target, ".lake")));
-        Assert.Empty(cloner.Invocations);
-        Assert.DoesNotContain(
-            runner.Invocations,
-            static call => (Path.GetFileName(call.FileName) == "lake"
-                    && call.Arguments.SequenceEqual(["exe", "cache", "get"]))
-                || (call.FileName == "cp" && call.Arguments.FirstOrDefault() == "-pR"));
-    }
-
-    [Fact]
-    public void LargeCheckoutCompletesWithoutEnteringInitializationRecovery()
-    {
-        using var repository = new TemporaryDirectory();
-        InitializeRepository(repository.Path);
-        StampCache(repository.Path);
-        var target = Path.Combine(repository.Path, "large-checkout");
-        var recorder = new RecordingWorktreeProcessRunner();
-        var runner = new SlowCheckoutProcessRunner(recorder);
-
-        var result = WorktreeCommand.Run(repository.Path,
-            ["--kind", "governance", "--name", "large-checkout", "--path", target,
-             "--base", "HEAD", "--source", repository.Path, "--skip-restore"], runner);
-
-        Assert.True(result.Success, result.Error);
-        Assert.DoesNotContain(recorder.Invocations,
-            call => call.Arguments.Contains("recover-init"));
-        Assert.True(File.Exists(Path.Combine(target, "lean-toolchain")));
-    }
-
-    private sealed class SlowCheckoutProcessRunner(IWorktreeProcessRunner inner) : IWorktreeProcessRunner
-    {
-        public ProcessOutput Run(string fileName, IReadOnlyList<string> arguments,
-            string workingDirectory, TimeSpan timeout)
-        {
-            // Model a checkout that needs more than the ordinary five-minute Git budget.
-            if (fileName == "git" && arguments.Take(2).SequenceEqual(["reset", "--hard"])
-                && timeout < TimeSpan.FromSeconds(600))
-                throw new TimeoutException("simulated large checkout exceeds the supplied timeout");
-            return inner.Run(fileName, arguments, workingDirectory, timeout);
-        }
-    }
-
-    [Fact]
-    public void CommandAppendsOnlyMissingReviewScaffoldIgnores()
-    {
-        using var repository = new TemporaryDirectory();
-        InitializeRepository(repository.Path);
-        File.WriteAllText(
-            Path.Combine(repository.Path, ".gitignore"),
-            "existing-output/\r\n.echo-review.md");
-        TestGit.Run(repository.Path, "add", ".gitignore");
-        TestGit.Run(repository.Path, "commit", "-m", "fixture ignore policy");
-        var target = Path.Combine(repository.Path, "provisioned-with-ignore");
-        var console = new BufferedConsole();
-
-        var exitCode = CliApplication.Run(
-            [
-                "worktree",
-                "--kind", "math",
-                "--name", "ignore-probe",
-                "--path", target,
-                "--base", "HEAD",
-                "--source", repository.Path,
-                "--skip-restore",
-            ],
-            new ProductionCliEnvironment(repository.Path),
-            console);
-
-        Assert.Equal(0, exitCode);
-        Assert.Equal(
-            "existing-output/\r\n.echo-review.md\r\n.caller-review-prompt.md\r\n.sshx-*\r\n",
-            File.ReadAllText(Path.Combine(target, ".gitignore")));
-        AssertReviewScaffoldsAreIgnored(target);
-    }
-
-    [Fact]
-    public void CommandLeavesCompleteReviewScaffoldIgnoresByteExactAndClean()
-    {
-        using var repository = new TemporaryDirectory();
-        InitializeRepository(repository.Path);
-        const string expected =
-            "/.lake/\n.caller-review-prompt.md\n.echo-review.md\n.sshx-*\n";
-        File.WriteAllText(Path.Combine(repository.Path, ".gitignore"), expected);
-        TestGit.Run(repository.Path, "add", ".gitignore");
-        TestGit.Run(repository.Path, "commit", "-m", "fixture complete ignore policy");
-        var target = Path.Combine(repository.Path, "provisioned-clean");
-        var console = new BufferedConsole();
-
-        var exitCode = CliApplication.Run(
-            [
-                "worktree",
-                "--kind", "math",
-                "--name", "clean-ignore-probe",
-                "--path", target,
-                "--base", "HEAD",
-                "--source", repository.Path,
-                "--skip-restore",
-            ],
-            new ProductionCliEnvironment(repository.Path),
-            console);
-
-        Assert.Equal(0, exitCode);
-        Assert.Equal(expected, File.ReadAllText(Path.Combine(target, ".gitignore")));
-        Assert.Equal(string.Empty, TestGit.Run(target, "status", "--porcelain"));
-    }
-
-    [Fact]
-    public void IgnoreWriteFailurePreservesWorktreeAndBranch()
-    {
-        using var repository = new TemporaryDirectory();
-        InitializeRepository(repository.Path);
-        var ignoreDirectory = Path.Combine(repository.Path, ".gitignore");
-        Directory.CreateDirectory(ignoreDirectory);
-        File.WriteAllText(Path.Combine(ignoreDirectory, "marker"), "fixture\n");
-        TestGit.Run(repository.Path, "add", ".gitignore/marker");
-        TestGit.Run(repository.Path, "commit", "-m", "fixture invalid ignore path");
-        var branch = $"{WorktreeCommand.CreationNamespace}/math/ignore-write-failure";
-        var target = Path.Combine(repository.Path, "ignore-write-failure");
-        var console = new BufferedConsole();
-
-        var exitCode = CliApplication.Run(
-            [
-                "worktree",
-                "--kind", "math",
-                "--name", "ignore-write-failure",
-                "--path", target,
-                "--base", "HEAD",
-                "--source", repository.Path,
-                "--skip-restore",
-            ],
-            new ProductionCliEnvironment(repository.Path),
-            console);
-
-        Assert.Equal(2, exitCode);
-        Assert.Contains("WORKTREE_FAILED", console.Error, StringComparison.Ordinal);
-        Assert.True(Directory.Exists(target));
-        var branchLookup = TestProcessRunner.Run(
-            "git",
-            ["show-ref", "--verify", "--quiet", $"refs/heads/{branch}"],
-            repository.Path,
-            BoundedProcessRunner.HangDetectionBudget,
-            4096);
-        Assert.Equal(0, branchLookup.ExitCode);
-    }
-
-    [Fact]
-    public void CommandRejectsExistingPathBeforeGitMutation()
-    {
-        using var repository = new TemporaryDirectory();
-        InitializeRepository(repository.Path);
-        var target = Path.Combine(repository.Path, "existing");
-        Directory.CreateDirectory(target);
-        var console = new BufferedConsole();
-
-        var exitCode = CliApplication.Run(
-            new[]
-            {
-                "worktree",
-                "--kind", "math",
-                "--name", "existing-path",
-                "--path", target,
-                "--base", "HEAD",
-                "--source", repository.Path,
-            },
-            new ProductionCliEnvironment(repository.Path),
-            console);
-
-        Assert.Equal(73, exitCode);
-        Assert.Contains("repository_identity", console.Error, StringComparison.Ordinal);
-        Assert.True(Directory.Exists(target));
-    }
-
-    [Fact]
-    public void CommandRejectsUnresolvableBaseBeforeGitMutation()
-    {
-        using var repository = new TemporaryDirectory();
-        InitializeRepository(repository.Path);
-        var target = Path.Combine(repository.Path, "invalid-base");
-        var console = new BufferedConsole();
-
-        var exitCode = CliApplication.Run(
-            new[]
-            {
-                "worktree",
-                "--kind", "math",
-                "--name", "invalid-base",
-                "--path", target,
-                "--base", "missing-revision",
-                "--source", repository.Path,
-            },
-            new ProductionCliEnvironment(repository.Path),
-            console);
-
-        Assert.Equal(2, exitCode);
-        Assert.Contains("WORKTREE_FAILED", console.Error, StringComparison.Ordinal);
-        Assert.False(Directory.Exists(target));
-        var branchLookup = TestProcessRunner.Run(
-            "git",
-            [
-                "show-ref", "--verify", "--quiet",
-                $"refs/heads/{WorktreeCommand.CreationNamespace}/math/invalid-base",
-            ],
-            repository.Path,
-            BoundedProcessRunner.HangDetectionBudget,
-            4096);
-        Assert.Equal(1, branchLookup.ExitCode);
-    }
-
-    [Fact]
-    public void CommandRejectsExistingBranchBeforeGitMutation()
-    {
-        using var repository = new TemporaryDirectory();
-        InitializeRepository(repository.Path);
-        var branch = $"{WorktreeCommand.CreationNamespace}/math/already-present";
-        TestGit.Run(repository.Path, "branch", branch, "HEAD");
-        var target = Path.Combine(repository.Path, "branch-conflict");
-        var console = new BufferedConsole();
-
-        var exitCode = CliApplication.Run(
-            [
-                "worktree",
-                "--kind", "math",
-                "--name", "already-present",
-                "--path", target,
-                "--base", "HEAD",
-                "--source", repository.Path,
-                "--skip-restore",
-            ],
-            new ProductionCliEnvironment(repository.Path),
-            console);
-
-        Assert.Equal(2, exitCode);
-        Assert.Contains("branch already exists", console.Error, StringComparison.Ordinal);
-        Assert.False(Directory.Exists(target));
+        Assert.DoesNotContain("clean-lanes", CliApplication.ImplementedCommands);
+        Assert.DoesNotContain(typeof(WorktreeCommand).Assembly.GetManifestResourceNames(),
+            name => name.StartsWith("WorktreeProtocol.", StringComparison.Ordinal));
     }
 
     private static void InitializeRepository(string root)
@@ -573,18 +278,4 @@ public sealed partial class WorktreeCommandTests
 
     private static System.Text.Json.JsonDocument ParseReceipt(string output) =>
         System.Text.Json.JsonDocument.Parse(output["LEAN_CACHE ".Length..]);
-
-    private static void AssertReviewScaffoldsAreIgnored(string root)
-    {
-        foreach (var path in new[] { ".caller-review-prompt.md", ".echo-review.md", ".sshx-review" })
-        {
-            var result = TestProcessRunner.Run(
-                "git",
-                ["check-ignore", "--quiet", "--no-index", path],
-                root,
-                BoundedProcessRunner.HangDetectionBudget,
-                4096);
-            Assert.Equal(0, result.ExitCode);
-        }
-    }
 }

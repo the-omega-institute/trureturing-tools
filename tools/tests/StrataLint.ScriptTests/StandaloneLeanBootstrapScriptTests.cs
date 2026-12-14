@@ -6,39 +6,35 @@ namespace StrataLint.Tests;
 
 public sealed class StandaloneLeanBootstrapScriptTests
 {
-    [Theory]
-    [InlineData("lean")]
-    [InlineData("lean-cache-ensure")]
-    public void StandaloneTargetBuildsMissingProducerAndRefreshesChangedSource(string target)
+    [Fact]
+    public void StandaloneTargetBuildsMissingProducerAndRefreshesChangedSource()
     {
         if (OperatingSystem.IsWindows()) return;
-        using var fixture = new BootstrapFixture(target);
+        using var fixture = new BootstrapFixture();
 
-        var makeCalls = target == "lean" ? 3 : 1;
-        var lakeCalls = target == "lean" ? new[] { "--log-level=error build", fixture.InspectorBuild, fixture.RegInspectorBuild } : [];
-        fixture.AssertSuccess(fixture.Make(target));
+        const int makeCalls = 3;
+        var lakeCalls = new[] { "--log-level=error build", fixture.InspectorBuild, fixture.RegInspectorBuild };
+        fixture.AssertSuccess(fixture.Make());
         Assert.Equal(Enumerable.Repeat("candidate-first", makeCalls), fixture.CliCalls);
         Assert.Equal(makeCalls, fixture.BuildCalls.Length);
         Assert.Equal(lakeCalls, fixture.LakeCalls);
 
         fixture.ChangeSource("candidate-second");
-        fixture.AssertSuccess(fixture.Make(target));
+        fixture.AssertSuccess(fixture.Make());
         Assert.Equal(Enumerable.Repeat("candidate-first", makeCalls)
             .Concat(Enumerable.Repeat("candidate-second", makeCalls)), fixture.CliCalls);
         Assert.Equal(2 * makeCalls, fixture.BuildCalls.Length);
         Assert.Equal(lakeCalls.Concat(lakeCalls), fixture.LakeCalls);
     }
 
-    [Theory]
-    [InlineData("lean")]
-    [InlineData("lean-cache-ensure")]
-    public void StandaloneTargetPropagatesRealCompilationFailure(string target)
+    [Fact]
+    public void StandaloneTargetPropagatesRealCompilationFailure()
     {
         if (OperatingSystem.IsWindows()) return;
-        using var fixture = new BootstrapFixture(target);
+        using var fixture = new BootstrapFixture();
         fixture.BreakSource();
 
-        var result = fixture.Make(target);
+        var result = fixture.Make();
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("error CS0103", fixture.Text(result), StringComparison.Ordinal);
@@ -47,36 +43,32 @@ public sealed class StandaloneLeanBootstrapScriptTests
     }
 
     [Theory]
-    [InlineData("lean", false)]
-    [InlineData("lean-cache-ensure", false)]
-    [InlineData("lean", true)]
-    [InlineData("lean-cache-ensure", true)]
-    public void WrapperPreservesProducerFailureAndPrebuiltDispatchDoesNotBuild(string target, bool prebuilt)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WrapperPreservesProducerFailureAndPrebuiltDispatchDoesNotBuild(bool prebuilt)
     {
         if (OperatingSystem.IsWindows()) return;
-        using var fixture = new BootstrapFixture(target);
-        if (prebuilt) fixture.AssertSuccess(fixture.Make(target));
+        using var fixture = new BootstrapFixture();
+        if (prebuilt) fixture.AssertSuccess(fixture.Make());
         var builds = fixture.BuildCalls.Length;
 
-        var result = fixture.Wrapper(target, prebuilt, producerExit: 23);
+        var result = fixture.Wrapper(prebuilt, producerExit: 23);
 
         Assert.True(result.ExitCode == 23, fixture.Text(result));
         Assert.Equal(builds + (prebuilt ? 0 : 1), fixture.BuildCalls.Length);
-        Assert.Equal(prebuilt ? (target == "lean" ? 4 : 2) : 1, fixture.CliCalls.Length);
-        Assert.Equal(target == "lean"
-            ? prebuilt ? new[] { "--log-level=error build", fixture.InspectorBuild, fixture.RegInspectorBuild, "build" } : new[] { "build" }
-            : [], fixture.LakeCalls);
+        Assert.Equal(prebuilt ? 4 : 1, fixture.CliCalls.Length);
+        Assert.Equal(prebuilt
+            ? new[] { "--log-level=error build", fixture.InspectorBuild, fixture.RegInspectorBuild, "build" }
+            : new[] { "build" }, fixture.LakeCalls);
     }
 
-    [Theory]
-    [InlineData("lean")]
-    [InlineData("lean-cache-ensure")]
-    public void MissingExplicitPrebuiltProducerFailsWithoutBootstrapping(string target)
+    [Fact]
+    public void MissingExplicitPrebuiltProducerFailsWithoutBootstrapping()
     {
         if (OperatingSystem.IsWindows()) return;
-        using var fixture = new BootstrapFixture(target);
+        using var fixture = new BootstrapFixture();
 
-        var result = fixture.Wrapper(target, prebuilt: true);
+        var result = fixture.Wrapper(prebuilt: true);
 
         Assert.NotEqual(0, result.ExitCode);
         Assert.Empty(fixture.BuildCalls);
@@ -94,7 +86,7 @@ public sealed class StandaloneLeanBootstrapScriptTests
         private readonly string root;
         private readonly string bin;
 
-        internal BootstrapFixture(string target)
+        internal BootstrapFixture()
         {
             const string projectName = "StrataLint.Lean";
             const string assemblyName = projectName;
@@ -104,7 +96,7 @@ public sealed class StandaloneLeanBootstrapScriptTests
             root = Path.Combine(temporary.Path, "candidate with spaces");
             bin = Path.Combine(temporary.Path, "bin");
             ScriptHarnessScratch.EnsureDirectory(bin);
-            foreach (var path in new[] { "Makefile", WrapperPath("lean"), WrapperPath("lean-cache-ensure"),
+            foreach (var path in new[] { "Makefile", WrapperPath,
                 "tools/scripts/worktree/lean-git/git" })
                 ScriptHarnessScratch.CopyScriptInto(Path.Combine(TestRepositoryLayout.FindRoot(), path), Path.Combine(root, path));
             var physicalRoot = TestProcessRunner.Run("/bin/pwd", ["-P"], root,
@@ -146,7 +138,6 @@ public sealed class StandaloneLeanBootstrapScriptTests
             using System.IO;
             var root = Environment.GetEnvironmentVariable("LEAN_BOOTSTRAP_ROOT");
             File.AppendAllText(Path.Combine(root, "cli.log"), "{{marker}}\n");
-            if (args is ["ensure-cache"]) return int.Parse(Environment.GetEnvironmentVariable("LEAN_BOOTSTRAP_PRODUCER_EXIT"));
             if (args.Length < 3 || args[0] != "with-cache-reader" || args[1] != "--") return 92;
             var start = new ProcessStartInfo(args[2]) { UseShellExecute = false };
             foreach (var argument in args[3..]) start.ArgumentList.Add(argument);
@@ -157,11 +148,11 @@ public sealed class StandaloneLeanBootstrapScriptTests
 
         internal void BreakSource() => Write(projectDirectory + "/Program.cs", "return MissingBootstrapSymbol;\n");
 
-        internal ProcessOutput Make(string target) => Run(false, 0, "make", "-o", "install-tools", "-C", root, target, "FULL_BUILD=1");
+        internal ProcessOutput Make() => Run(false, 0, "make", "-o", "install-tools",
+            "-o", "install-reg-interface", "-C", root, "lean", "FULL_BUILD=1");
 
-        internal ProcessOutput Wrapper(string target, bool prebuilt, int producerExit = 0) => Run(prebuilt, producerExit,
-            new[] { "/bin/bash", Path.Combine(root, WrapperPath(target)) }
-                .Concat(target == "lean" ? new[] { "lake", "build" } : []).ToArray());
+        internal ProcessOutput Wrapper(bool prebuilt, int producerExit = 0) => Run(prebuilt, producerExit,
+            "/bin/bash", Path.Combine(root, WrapperPath), "lake", "build");
 
         internal string Text(ProcessOutput result) => Encoding.UTF8.GetString(result.StandardOutput) + Encoding.UTF8.GetString(result.StandardError);
         internal void AssertSuccess(ProcessOutput result) => Assert.True(result.ExitCode == 0, Text(result));
@@ -178,8 +169,7 @@ public sealed class StandaloneLeanBootstrapScriptTests
             }.Concat(command), temporary.Path, TestBudgets.LongWorkflowProcessHangGuard, 1024 * 1024);
 
         private string[] Calls(string name) => ScriptHarnessScratch.ReadRecordedCalls(Path.Combine(root, name));
-        private static string WrapperPath(string target) => target == "lean"
-            ? "tools/scripts/worktree/lean-cache-run.sh" : "tools/scripts/worktree/lean-cache-ensure.sh";
+        private const string WrapperPath = "tools/scripts/worktree/lean-cache-run.sh";
 
         private void Write(string path, string content)
         {

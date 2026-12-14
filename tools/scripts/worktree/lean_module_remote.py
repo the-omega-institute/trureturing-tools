@@ -860,7 +860,11 @@ class Remote:
             legacy_key = plan['mathlib'] + '-' + name
             expected.setdefault(legacy_key + '.tar.gz', (name, dict(row, key=legacy_key, asset=legacy_key + '.tar.gz')))
         result = {}
+        owned_reports = {}
+        conflicting_reports = set()
+        version = plan['version']
         for tag, assets in self.candidates(plan):
+            owned_report = self.kind == 'report' and (tag == version or tag.startswith(version + '-part-'))
             for name in expected.keys() & assets.keys():
                 shard, row = expected[name]
                 asset = assets[name]
@@ -869,8 +873,19 @@ class Remote:
                         or asset['size'] <= 0 or not self.matches_checkpoint(tag, asset, row['fingerprint'])):
                     continue
                 candidate = {**row, 'sha256': digest, 'bytes': asset['size'], 'version': tag}
-                if result.setdefault(shard, candidate)['sha256'] != digest:
+                if owned_report and owned_reports.setdefault(shard, candidate)['sha256'] != digest:
                     raise ValueError('conflicting partials for module shard: ' + shard)
+                if result.setdefault(shard, candidate)['sha256'] != digest:
+                    if self.kind != 'report':
+                        raise ValueError('conflicting partials for module shard: ' + shard)
+                    conflicting_reports.add(shard)
+        # Only an archive bound to this publication resolves a disagreement across sources.
+        for shard in sorted(conflicting_reports):
+            candidate = owned_reports.get(shard)
+            if candidate is None:
+                raise ValueError('conflicting partials for module shard: ' + shard)
+            self.require_source_tag(candidate['version'])
+            result[shard] = candidate
         return result
 
     def save(self, plan, name, path, row):

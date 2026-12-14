@@ -6,6 +6,12 @@ The Lean Inspector guide covers report preparation, scoped reporting and driver 
 
 The [architecture guide](ARCHITECTURE.md) describes the trust boundaries and frozen declaration measurements. The [hard-code ledger](HARDCODE-LEDGER.md) records executable guards and outstanding findings.
 
+The [issue-backed research contract](https://github.com/the-omega-institute/trureturing-harness-ci/blob/a7b3585b75521ca035496a110eb96de9ea3a0f3a/research-readouts/README.md#preregistration-block) describes registration and settlement inputs. The [compiled dependency contract](https://github.com/the-omega-institute/trureturing-harness-lean/blob/bb4d1fdf37d892ad6d3353e8986d3cddb451cc76/compiled-dependencies/README.md#finite-domain-and-reported-paths) describes finite Lean domains, evidence gaps and path counts.
+
+## Research commands
+
+Run the original Python and Metal experiments from a trureturing-experiments checkout. The `tools/Makefile` there provides `xi-quantization`, `xi-quantization-test` and the eight `prime-slab-*` targets. GPU5040 training, conversion, smoke tests and checkpoint recovery use the commands in the experiment operating guide. [Makefile](https://github.com/the-omega-institute/trureturing-experiments/blob/e887712d2341bc586c13b9d74abfe0d7899cf5aa/tools/Makefile) · [Prime-slab commands](https://github.com/the-omega-institute/trureturing-experiments/blob/e887712d2341bc586c13b9d74abfe0d7899cf5aa/tools/prime-slab.mk) · [GPU5040 guide](https://github.com/the-omega-institute/trureturing-experiments/blob/e887712d2341bc586c13b9d74abfe0d7899cf5aa/tools/scripts/agent/gpu5040/README.md)
+
 ## Build and test
 
 Use Git, Python 3.12 or newer, and the .NET SDK selected by `global.json`.
@@ -37,6 +43,24 @@ The tools repository owns the tool build, regression tests and release workflows
 The consuming repository owns CI for its Lean and Scribe source, FILEMAP,
 frozen statements, cache publication and Scribe resources. Its workflows
 invoke the tools selected by its release lock.
+
+## Compiler keys for paper environments
+
+Mathesis reads a promoted compiler index for its paper's locked Trureturing revision.
+When it compares other releases, it can invoke the reader from a pinned tools package
+in the paper's source image. Use the fixed checkout's Lean header parser and the
+environment recorded by the producer. New indexes expose `compiler_environment`.
+Older compiler releases store it in `compiler-plan-v2.json` under `compiler_dag.environment`.
+
+```sh
+python3 tools/scripts/worktree/lean_module_cache.py --repository "$checkout" paper-inputs \
+  --environment "$producer_environment_json" "$module"
+```
+
+The JSON result maps ordinary Trureturing and Reg modules to compiler keys and
+direct project dependencies. Pass multiple module names to share the traversal.
+The consumer compares keys before staging portable Lake traces. Lake determines
+which outputs it can reuse and builds the remaining modules.
 
 ## Package and release
 
@@ -86,7 +110,7 @@ Use `python3 tools/consumer/source_pr.py --lock /path/to/trureturing/Meta/tools-
 
 To inspect open tools PRs, run `python3 tools/consumer/source_pr.py --list` from a tools Git checkout with Git 2.43 or newer. The command compares each PR's own base-to-head change to the current tools `dev` in a temporary Git repository. It reports ancestry, identical trees, an already-applied change, distinct changes, and conflicts. Ancestry and historical patch matches can survive a later revert. Maintainers assess the present usefulness of each change before closing or merging its PR.
 
-For a stable version, promote the tested source to `main` and run the stable workflow on that branch. Set `preview` to the tested preview tag and `version` to the stable tag.
+For a stable version, promote the tested source to `main` and run the stable workflow on that branch. For a selective backport with a different tools archive, let the complete CI on the landed `main` commit pass. Dispatch `release.yml` from `dev` with `source=main` to validate that commit against its own CI workflow and publish its tested archive as a preview. Set `preview` to the tested preview tag and `version` to the stable tag.
 
 ```sh
 gh workflow run stable.yml --ref main -f preview="$preview" -f version="$version"
