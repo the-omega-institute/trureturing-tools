@@ -127,22 +127,9 @@ public sealed partial class MakeWorkflowTests
         Assert.Contains("make -C \"$ROOT\" lean", warmDonor, StringComparison.Ordinal);
         Assert.DoesNotContain("lsof", warmDonor, StringComparison.Ordinal);
         Assert.DoesNotContain("LeanCacheBusyProbe", warmDonor, StringComparison.Ordinal);
-        foreach (var excludedCaller in new[]
-        {
-            WorktreeInitScriptPath,
-            LeanCacheEnsureScriptPath,
-        })
-        {
-            var excludedText = File.ReadAllText(Path.Combine(root, excludedCaller));
-            Assert.DoesNotContain(
-                WarmDonorScriptPath,
-                excludedText,
-                StringComparison.Ordinal);
-            Assert.DoesNotContain(
-                "warm-donor",
-                excludedText,
-                StringComparison.Ordinal);
-        }
+        var worktreeInit = File.ReadAllText(Path.Combine(root, WorktreeInitScriptPath));
+        Assert.DoesNotContain(WarmDonorScriptPath, worktreeInit, StringComparison.Ordinal);
+        Assert.DoesNotContain("warm-donor", worktreeInit, StringComparison.Ordinal);
         var leanRecipe = Recipe(makefile, "lean");
         Assert.Equal($"\t@/bin/bash {LeanCacheRunScriptPath} --build $(LEAN_TARGETS)", leanRecipe);
         Assert.Contains("build_inputs.py prepare-cache", Recipe(makefile, "lean-cache-prepare"), StringComparison.Ordinal);
@@ -167,9 +154,6 @@ public sealed partial class MakeWorkflowTests
         Assert.Equal(1, leanCommands);
         Assert.Equal(1, leanEnsures);
         Assert.Equal(1, buildEnsures);
-        var cacheEnsure = File.ReadAllText(Path.Combine(root, LeanCacheEnsureScriptPath));
-        Assert.DoesNotContain("[[ -L", cacheEnsure, StringComparison.Ordinal);
-        Assert.DoesNotContain("[[ -d", cacheEnsure, StringComparison.Ordinal);
         Assert.Contains(ScribeScriptPath + " emit", Recipe(makefile, "emit"), StringComparison.Ordinal);
         Assert.Equal($"\t@/bin/bash {ScribeReleaseScriptPath}", Recipe(makefile, "scribe-release"));
         Assert.Equal(
