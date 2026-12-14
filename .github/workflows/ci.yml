@@ -136,25 +136,29 @@ jobs:
           repository: the-omega-institute/trureturing
           ref: dab1dc026df84c66762452715b009f748c268854
           path: playbook-host
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            .config/mise/conf.d
-            Meta/admission-test-project
-            Meta/frozen-membership
-            Meta/lean-deposit-standalone
-            Meta/scoped-report-workspace
+            /Makefile
+            /.config/mise/conf.d/reg-interface.toml
+            /Meta/admission-test-project/mise.toml
+            /Meta/frozen-membership/mise.toml
+            /Meta/lean-deposit-standalone/mise.toml
+            /Meta/scoped-report-workspace/mise.toml
           persist-credentials: false
       - name: Install the issued project-test commands
         if: steps.playbook.outputs.required == 'true'
         uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
         with:
           version: '2026.11.12'
-          working_directory: playbook-host/Meta/admission-test-project
+          install: false
           cache: false
           env: false
       - name: Resolve the direct deposit command from Admission
         if: steps.playbook.outputs.required == 'true'
         run: |
           host="$GITHUB_WORKSPACE/playbook-host"
+          export MISE_CEILING_PATHS="$host/Meta" MISE_TRUSTED_CONFIG_PATHS="$host/Meta/admission-test-project"
+          mise -C "$host/Meta/admission-test-project" install http:trureturing-admission
           runner="$(MISE_ACTIVATE_AGGRESSIVE=1 mise --quiet -C "$host/Meta/admission-test-project" exec http:trureturing-admission -- /usr/bin/which trureturing-admission)"
           deposit="${runner%/*}/project-tests/playbook/trureturing-lean-deposit"
           test -x "$deposit"
