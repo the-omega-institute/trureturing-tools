@@ -21,11 +21,21 @@ lock.write_text(json.dumps(pin, indent=2) + "\n")
 filemap = fixture / "Meta/FILEMAP.toml"
 lines = filemap.read_text().splitlines(keepends=True)
 retired_contracts = {
+    "tools/tests/StrataLint.LeanCacheScript.Tests/Fixtures/lean_build_lock_contract.py",
+    "tools/tests/StrataLint.ReportSupervisor.Tests/Fixtures/runner_diagnostics_contract.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/build_work_contract.py",
     "tools/tests/StrataLint.ScriptTests/Fixtures/cache_fixture.py",
     "tools/tests/StrataLint.ScriptTests/Fixtures/cache_publication_contract.py",
     "tools/tests/StrataLint.ScriptTests/Fixtures/cache_snapshot_contract.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/judge_producer_contract.py",
     "tools/tests/StrataLint.ScriptTests/Fixtures/lean_input_contract.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/lean_release_legacy.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/lean_release_verification.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_contract.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_transport.py",
+    "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_transport_fake.py",
     "tools/tests/StrataLint.ScriptTests/Fixtures/pr_cache_contract.py",
+    "tools/tests/StrataLint.WorkflowScript.Tests/Fixtures/cache_material_contract.py",
 }
 lines = [line for line in lines if not any(f'pattern = "{path}"' in line for path in retired_contracts)]
 # The entire Agent subtree is now supplied by its own pinned repository.

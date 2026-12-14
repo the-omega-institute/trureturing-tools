@@ -49,8 +49,24 @@ jobs:
           working_directory: .github/admission-projects
           cache: false
           env: false
+      - name: Verify real Linux observers with the pinned diagnostic contracts
+        env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/.github/consumer-fixture/Meta/cache-publish-contracts
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          command -v strace || sudo apt-get install -y strace
+          sudo -n true
+          for name in test_linux_signal_sender_and_term_join_entire_business_tree \
+                      test_linux_sudo_observer_detaches_without_signalling_worker; do
+            mise -C "$MISE_TRUSTED_CONFIG_PATHS" exec http:trureturing-cache-publish-contracts -- \
+              trureturing-cache-publish-contracts runner-diagnostics --repository "$GITHUB_WORKSPACE" \
+              --case "$name" 2>&1 | tee "$RUNNER_TEMP/$name.log"
+            grep -Fx "$name (runner_diagnostics_contract.RunnerDiagnosticsTests.$name) ... ok" "$RUNNER_TEMP/$name.log"
+          done
       - name: Run standalone suites
         env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/.github/consumer-fixture/Meta/cache-publish-contracts
           CI_DOTNET_PREPARED: '1'
           CI_DOTNET_EVIDENCE_PREPARED: '1'
         run: python3 .github/scripts/test-suites.py standalone
