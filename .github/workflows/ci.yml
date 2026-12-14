@@ -87,8 +87,24 @@ jobs:
           working_directory: .github/admission-projects
           cache: false
           env: false
+      - name: Verify real Linux observers with the pinned diagnostic contracts
+        env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/.github/consumer-fixture/Meta/cache-publish-contracts
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          command -v strace || sudo apt-get install -y strace
+          sudo -n true
+          for name in test_linux_signal_sender_and_term_join_entire_business_tree \
+                      test_linux_sudo_observer_detaches_without_signalling_worker; do
+            mise -C "$MISE_TRUSTED_CONFIG_PATHS" exec http:trureturing-cache-publish-contracts -- \
+              trureturing-cache-publish-contracts runner-diagnostics --repository "$GITHUB_WORKSPACE" \
+              --case "$name" 2>&1 | tee "$RUNNER_TEMP/$name.log"
+            grep -Fx "$name (runner_diagnostics_contract.RunnerDiagnosticsTests.$name) ... ok" "$RUNNER_TEMP/$name.log"
+          done
       - name: Run standalone suites
         env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/.github/consumer-fixture/Meta/cache-publish-contracts
           CI_DOTNET_PREPARED: '1'
           CI_DOTNET_EVIDENCE_PREPARED: '1'
         run: python3 .github/scripts/test-suites.py standalone
@@ -203,10 +219,18 @@ jobs:
           working_directory: fixture/tools/consumer/compiled-dependencies
           cache: false
           env: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        if: contains(fromJSON('["0","1","2","3"]'), matrix.shard)
+        with:
+          version: '2026.11.12'
+          cache: false
+          env: false
+          install: false
       - name: Exercise candidate tools against the consumer fixture
         working-directory: fixture
         env:
           SHARD: ${{ matrix.shard }}
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/fixture/Meta/cache-publish-contracts
           TRURETURING_AGENT_HOST_ROOT: ${{ github.workspace }}/fixture
           TRURETURING_AGENT_SCRIPTS_ROOT: ${{ github.workspace }}/agent-scripts
         run: python3 ../candidate/.github/scripts/test-suites.py contract "$SHARD"

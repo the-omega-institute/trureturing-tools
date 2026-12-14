@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path.cwd()
 sys.path.insert(0, str(ROOT / "tools/scripts/worktree"))
 import cache_material as material
 

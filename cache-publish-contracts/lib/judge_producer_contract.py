@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-REPO = Path(__file__).resolve().parents[4]
+REPO = Path.cwd()
 ENTRY = REPO / 'tools/scripts/workflow/judge-lean-producer.sh'
 MESSAGE = 'LEAN_PRODUCER_FAILED expected lean-utility-input, ensure-cache, with-cache-reader or with-cache-writer'
 
