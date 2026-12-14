@@ -30,19 +30,23 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-arguments=(clean-lanes --base "$BASE_REF")
-if [[ "$FORCE" == "1" ]]; then arguments+=(--force); fi
-if [[ "$LANES_ONLY" == "1" ]]; then arguments+=(--lanes-only); fi
+cd "$ROOT"
+test -s Meta/clean-lanes/mise.toml || { echo "missing Meta/clean-lanes/mise.toml" >&2; exit 2; }
 
-if [[ -f "$ROOT/tools/scripts/maintenance_log.py" ]]; then
-  if [[ -n "${TRURETURING_MAINTENANCE_RUN_ID:-}" ]]; then
-    export TRURETURING_MAINTENANCE_PARENT_RUN_ID="$TRURETURING_MAINTENANCE_RUN_ID"
-  fi
-  unset TRURETURING_MAINTENANCE_RUN_ID
-  export TRURETURING_MAINTENANCE_SCRIPT=clean-lanes
-  export TRURETURING_MAINTENANCE_REPOSITORY="$ROOT"
+arguments=(clean-lanes --host-root "$ROOT" --base refs/remotes/origin/dev --report-base "$BASE_REF")
+if [[ "$FORCE" == 1 ]]; then arguments+=(--force); fi
+
+cleanup() {
+  mise --quiet -C Meta/clean-lanes exec cargo:chrono-harness/chrono-harness-worktree -- chrono-worktree "${arguments[@]}"
+}
+
+status=0
+if [[ "$LANES_ONLY" == 1 ]]; then
+  # The parent cleanup command uses this scope label in its combined report.
+  command -v jq >/dev/null || { echo "clean-lanes: jq is required" >&2; exit 2; }
+  cleanup | jq -c 'if .event == "clean_lanes_summary" then .scope = "lanes_only" else . end' || status=$?
+else
+  cleanup || status=$?
 fi
-exec dotnet run \
-  --project "$ROOT/tools/StrataLint.Cli/StrataLint.Cli.csproj" \
-  --configuration Release \
-  -- "${arguments[@]}"
+make --no-print-directory worktree-pending >/dev/null || :
+exit "$status"
