@@ -11,24 +11,6 @@ namespace StrataLint.RepositoryContract.Tests;
 // 以判定引用是否可解析。断言在进程内执行,不启动 CLI 子进程。
 public sealed class CliVerbLinkageTests
 {
-    [Fact]
-    public void DepositWorkflowInvokesRegisteredFreezeCommands()
-    {
-        var calls = CollectInvocations(TestRepositoryLayout.FindRoot())
-            .Where(invocation => invocation.File == "tools/scripts/workflow/playbook-workflows.sh")
-            .Select(invocation => invocation.Verb)
-            .ToHashSet(StringComparer.Ordinal);
-        foreach (var verb in new[] { "deposit-header-check", "ledger-frozen", "ledger-align" })
-        {
-            Assert.Contains(verb, calls);
-            Assert.Contains(verb, CliApplication.ImplementedCommands);
-        }
-    }
-
-    // 提取器至少应认出这么多次调用。低于此,说明提取器自己坏了(路径变了、调用形态变了),
-    // 而不是「仓库很干净」——零匹配的 glob 不得静默通过。
-    private const int MinimumRecognisedInvocations = 10;
-
     private enum CommandProgram
     {
         StrataLint,
@@ -46,11 +28,6 @@ public sealed class CliVerbLinkageTests
     {
         var root = TestRepositoryLayout.FindRoot();
         var invocations = CollectInvocations(root);
-
-        Assert.True(
-            invocations.Length >= MinimumRecognisedInvocations,
-            $"the verb extractor recognised only {invocations.Length} invocation(s); "
-                + "it is broken, not the repository");
 
         var implemented = new Dictionary<CommandProgram, HashSet<string>>
         {
@@ -81,21 +58,49 @@ public sealed class CliVerbLinkageTests
     }
 
     [Fact]
+    public void ToolCommandsRemainVisibleToTheExtractor()
+    {
+        var invocations = CollectInvocations(TestRepositoryLayout.FindRoot())
+            .Where(invocation => invocation.Program == CommandProgram.StrataLint).ToArray();
+        Assert.Contains(invocations, invocation =>
+            invocation.File == "tools/Makefile" && invocation.Verb == "capacity-audit");
+        Assert.Equal(2, invocations.Count(invocation =>
+            invocation.File == "tools/scripts/stratalint-selftest.sh" && invocation.Verb == "selftest"));
+    }
+
+    [Fact]
     public void ScribeEmissionRemainsVisibleToTheExtractor()
     {
         var invocations = CollectInvocations(TestRepositoryLayout.FindRoot());
 
+        foreach (var verb in new[] { "lean-inputs", "emit" })
+        {
+            Assert.Contains(invocations, invocation =>
+                invocation.File == "tools/scripts/scribe.sh"
+                && invocation.Verb == verb
+                && invocation.Program == CommandProgram.Scribe);
+        }
         Assert.Contains(invocations, invocation =>
-            invocation.File == "tools/scripts/scribe.sh"
-            && invocation.Verb == "emit"
+            invocation.File == "tools/scripts/workflow/scribe-content-checks.sh"
+            && invocation.Verb == "content-check"
             && invocation.Program == CommandProgram.Scribe);
     }
 
     [Fact]
     public void ReleaseCommandsRemainVisibleToTheExtractor()
     {
-        var invocations = CollectInvocations(TestRepositoryLayout.FindRoot())
-            .Where(invocation => invocation.File == "tools/scripts/scribe-release.sh").ToArray();
+        var root = TestRepositoryLayout.FindRoot();
+        var calls = CollectInvocations(root);
+        const string producer = ".github/scripts/truth_release/build.sh";
+        if (File.Exists(Path.Combine(root, producer)))
+        {
+            Assert.Contains(calls, invocation =>
+                invocation.File == producer
+                && invocation.Verb == "resources"
+                && invocation.Program == CommandProgram.Scribe);
+        }
+
+        var invocations = calls.Where(invocation => invocation.File == "tools/scripts/scribe-release.sh").ToArray();
         Assert.Equal(2, invocations.Length);
         Assert.All(invocations, invocation =>
         {
@@ -114,7 +119,7 @@ public sealed class CliVerbLinkageTests
         @"dotnet\s+""?\$\{?\w+\}?""?\s+(?<verb>[a-z][a-z0-9-]*)",
         RegexOptions.CultureInvariant);
 
-    // playbook-workflows.sh 的 CLI 转发函数;它把参数原样交给 `dotnet run … -- "$@"`。
+    // 识别其余宿主脚本的 run_cli 转发。
     private static readonly Regex ThroughForwarder = new(
         @"(?<![\w-])run_cli\s+(?<verb>[a-z][a-z0-9-]*)",
         RegexOptions.CultureInvariant);
@@ -284,5 +289,4 @@ public sealed class CliVerbLinkageTests
             yield return (first + 1, text);
         }
     }
-
 }

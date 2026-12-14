@@ -112,6 +112,18 @@ def test_project(name, *args):
             os.environ["CI_DOTNET_EVIDENCE_PREPARED"] = inherited
 
 
+PLAYBOOK_CONSUMERS = {"StrataLint.PlaybookScript.Tests", "StrataLint.ScriptTests", "StrataLint.Tests"}
+
+
+def selected_projects(shard):
+    if shard not in {"0", "1", "2", "3"}:
+        raise ValueError(f"unknown consumer fixture shard {shard}")
+    dedicated = {ARCHITECTURE_PROJECT, TEMPLATE_PROJECT, LEAN_PROJECT}
+    return sorted(p.stem for p in Path("tools/tests").glob("*/*.csproj")
+                  if p.stem not in STANDALONE and p.stem not in dedicated
+                  and ET.parse(p).findtext(".//IsTestProject") == "true")[int(shard)::4]
+
+
 def contract(shard):
     if shard == "judge":
         install_lean()
@@ -149,12 +161,7 @@ def contract(shard):
             expression = "|".join(f"FullyQualifiedName~.{name}." for name in LEAN_CLASSES[shard])
         test_project(LEAN_PROJECT, "--filter", expression)
     else:
-        if shard not in {"0", "1", "2", "3"}:
-            raise ValueError(f"unknown consumer fixture shard {shard}")
-        dedicated = {ARCHITECTURE_PROJECT, TEMPLATE_PROJECT, LEAN_PROJECT}
-        selected = sorted(p.stem for p in Path("tools/tests").glob("*/*.csproj")
-                          if p.stem not in STANDALONE and p.stem not in dedicated
-                          and ET.parse(p).findtext(".//IsTestProject") == "true")[int(shard)::4]
+        selected = selected_projects(shard)
         if shard == "0" or {"StrataLint.Cache.Native.Tests", "StrataLint.ScriptTests", "StrataLint.Tests"}.intersection(selected):
             install_lean()
         for name in selected:
@@ -200,6 +207,9 @@ def report_performance(key, elapsed):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "playbook-consumer":
+        print("required=" + str(bool(PLAYBOOK_CONSUMERS.intersection(selected_projects(sys.argv[2])))).lower())
+        sys.exit(0)
     key = performance_key(sys.argv[1:])
     if key is None:
         sys.exit("usage: test-suites.py standalone | contract SHARD")

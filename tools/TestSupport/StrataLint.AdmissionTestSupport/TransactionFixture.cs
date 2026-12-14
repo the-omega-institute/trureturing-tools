@@ -33,7 +33,6 @@ internal sealed partial class TransactionFixture : IDisposable
     internal const string LedgerPath = FrozenStatePath.Root;
     private const string StatePinPath = "Golden/Frozen/state/D5/S0/Carrier/Probe.lean.json";
     internal const string BackfillPath = "Meta/BACKFILL.yaml";
-    private const string ScriptPath = "tools/scripts/workflow/playbook-workflows.sh";
     private readonly TemporaryDirectory temporary = new();
     private readonly string? depositCommand = Environment.GetEnvironmentVariable("TRURETURING_PLAYBOOK_TEST_DEPOSIT");
     internal bool PackagedMake { get; }
@@ -50,8 +49,6 @@ internal sealed partial class TransactionFixture : IDisposable
         Directory.CreateDirectory(binPath);
         var consumer = Environment.GetEnvironmentVariable("TRURETURING_PLAYBOOK_TEST_CHECKOUT")
             ?? TestRepositoryLayout.FindRoot();
-        if (depositCommand is null)
-            CopyConsumerFile(consumer, ScriptPath);
         CopyConsumerFile(consumer, "Makefile");
         var depositProfile = "Meta/lean-deposit/mise.toml";
         if (File.Exists(Path.Combine(consumer, depositProfile)))
@@ -458,9 +455,8 @@ internal sealed partial class TransactionFixture
                 .. (throughMake
                     ? new[] { $"MISE_TRUSTED_CONFIG_PATHS={Root}", "/usr/bin/make", "-o", "install-tools", command, $"BASE={baseRevision ?? "HEAD"}", $"GID={gid}" }
                         .Concat(atomId is null ? [] : new[] { $"ATOM_ID={atomId}" })
-                    : (depositCommand is null
-                        ? new[] { "/bin/bash", Path.Combine(Root, ScriptPath), command }
-                        : new[] { depositCommand, command })
+                    : new[] { depositCommand ?? throw new InvalidOperationException(
+                        "TRURETURING_PLAYBOOK_TEST_DEPOSIT must select the installed deposit command"), command }
                         .Concat(command == "cover"
                             ? []
                             : new[]
@@ -553,33 +549,6 @@ internal sealed partial class TransactionFixture
                 ],
             Root,
             TestBudgets.ShortProcessHangGuard,
-            128 * 1024);
-}
-
-internal sealed partial class TransactionFixture
-{
-    internal string WriteBatchFile(string contents)
-    {
-        const string path = ".lake/cover-batch.tsv";
-        WriteFile(path, contents);
-        return path;
-    }
-
-    internal ProcessOutput RunBatch(string atomsFile, bool coverDispositionFailure = false) =>
-        TestProcessRunner.Run(
-            "/usr/bin/env",
-            [
-                $"PATH={binPath}{Path.PathSeparator}{Environment.GetEnvironmentVariable("PATH")}",
-                $"PLAYBOOK_TEST_CALLS={callsPath}",
-                "PLAYBOOK_STALE_REPORT=0",
-                $"PLAYBOOK_COVER_DISPOSITION_FAILURE={(coverDispositionFailure ? "1" : "0")}",
-                "/bin/bash",
-                Path.Combine(Root, ScriptPath),
-                "cover-batch",
-                atomsFile,
-            ],
-            Root,
-            BoundedProcessRunner.HangDetectionBudget,
             128 * 1024);
 }
 

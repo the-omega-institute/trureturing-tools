@@ -122,6 +122,44 @@ jobs:
           persist-credentials: false
       - name: Install the candidate archive in the pinned consumer
         run: python3 candidate/.github/scripts/install-fixture.py fixture
+      - name: Identify suites using the deposit fixture
+        if: contains(fromJSON('["0", "1", "2", "3"]'), matrix.shard)
+        id: playbook
+        working-directory: fixture
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: python3 ../candidate/.github/scripts/test-suites.py playbook-consumer "$SHARD" >> "$GITHUB_OUTPUT"
+      - name: Check out the pinned deposit consumer
+        if: steps.playbook.outputs.required == 'true'
+        uses: actions/checkout@v5
+        with:
+          repository: the-omega-institute/trureturing
+          ref: dab1dc026df84c66762452715b009f748c268854
+          path: playbook-host
+          sparse-checkout: |
+            .config/mise/conf.d
+            Meta/admission-test-project
+            Meta/frozen-membership
+            Meta/lean-deposit-standalone
+            Meta/scoped-report-workspace
+          persist-credentials: false
+      - name: Install the issued project-test commands
+        if: steps.playbook.outputs.required == 'true'
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        with:
+          version: '2026.11.12'
+          working_directory: playbook-host/Meta/admission-test-project
+          cache: false
+          env: false
+      - name: Resolve the direct deposit command from Admission
+        if: steps.playbook.outputs.required == 'true'
+        run: |
+          host="$GITHUB_WORKSPACE/playbook-host"
+          runner="$(MISE_ACTIVATE_AGGRESSIVE=1 mise --quiet -C "$host/Meta/admission-test-project" exec http:trureturing-admission -- /usr/bin/which trureturing-admission)"
+          deposit="${runner%/*}/project-tests/playbook/trureturing-lean-deposit"
+          test -x "$deposit"
+          echo "TRURETURING_PLAYBOOK_TEST_CHECKOUT=$host" >> "$GITHUB_ENV"
+          echo "TRURETURING_PLAYBOOK_TEST_DEPOSIT=$deposit" >> "$GITHUB_ENV"
       - name: Exercise the queue and search with the installed host
         if: matrix.shard == '0'
         working-directory: fixture
