@@ -48,7 +48,12 @@ jobs:
           working_directory: build/worktree-host/Meta/clean-lanes
           cache: false
           env: false
-      - run: python3 -B .github/scripts/standalone-git-tests/chrono-worktree.py build/worktree-host
+      - name: Exercise cleanup in an isolated process namespace as the runner
+        run: |
+          sudo /usr/bin/unshare --mount --pid --fork --mount-proc -- \
+            /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups -- \
+            /usr/bin/env HOME="$HOME" PATH="$PATH" MISE_YES=1 \
+            python3 -B .github/scripts/standalone-git-tests/chrono-worktree.py build/worktree-host
 
   verify:
     runs-on: ubuntu-24.04
