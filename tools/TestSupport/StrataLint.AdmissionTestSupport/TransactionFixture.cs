@@ -36,6 +36,7 @@ internal sealed partial class TransactionFixture : IDisposable
     private const string ScriptPath = "tools/scripts/workflow/playbook-workflows.sh";
     private readonly TemporaryDirectory temporary = new();
     private readonly string? depositCommand = Environment.GetEnvironmentVariable("TRURETURING_PLAYBOOK_TEST_DEPOSIT");
+    internal bool PackagedMake { get; }
     private readonly string binPath;
     private readonly string callsPath;
     private readonly string freezeProbePath;
@@ -55,7 +56,17 @@ internal sealed partial class TransactionFixture : IDisposable
         var depositProfile = "Meta/lean-deposit/mise.toml";
         if (File.Exists(Path.Combine(consumer, depositProfile)))
             CopyConsumerFile(consumer, depositProfile);
-        if (depositCommand is not null)
+        const string standalone = "Meta/lean-deposit-standalone/mise.toml";
+        if (File.Exists(Path.Combine(consumer, standalone)))
+        {
+            PackagedMake = File.ReadAllText(Path.Combine(consumer, "Makefile"))
+                .Contains("trureturing-lean-deposit --packaged ", StringComparison.Ordinal);
+            CopyConsumerFile(consumer, standalone);
+            CopyConsumerFile(consumer, "Meta/frozen-membership/mise.toml");
+            CopyConsumerFile(consumer, "Meta/scoped-report-workspace/mise.toml");
+            CopyConsumerFile(consumer, ".config/mise/conf.d/reg-interface.toml");
+        }
+        else if (depositCommand is not null)
             CopyConsumerFile(consumer, ".config/mise/conf.d/reg-interface.toml");
         WriteFile(
             ".gitignore",
@@ -292,6 +303,7 @@ internal sealed partial class TransactionFixture
         """);
 
     private void WriteDotnetStub() => WriteExecutable("dotnet", """
+        if [[ ${1:-} == */managed/StrataLint.dll && -f $1 ]]; then shift; fi
         args="$*"
         command=${args##* -- }
         printf 'dotnet:%s\n' "$command" >> "$PLAYBOOK_TEST_CALLS"

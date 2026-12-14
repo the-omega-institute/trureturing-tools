@@ -47,14 +47,16 @@ public sealed partial class DepositCoverWorkflowScriptTests
         Assert.Equal(1, fixture.FreezeCount());
         Assert.Equal(commitsBefore, fixture.CommitCount());
         Assert.Equal(backfillBefore, fixture.BackfillContents());
+        // The packaged command reads frozen membership in process.
+        string[] probes = throughMake && fixture.PackagedMake ? [] : ["dotnet:ledger-frozen"];
         Assert.Equal(
             [
                 "make:lean-report-prepare", "make:lean-report-scoped",
                 "dotnet:deposit-header-check",
                 "make:emit",
-                "dotnet:ledger-frozen",
+                .. probes,
                 "dotnet:ledger-align",
-                "dotnet:ledger-frozen",
+                .. probes,
             ],
             fixture.CallKinds());
         Assert.Contains(
