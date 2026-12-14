@@ -488,8 +488,7 @@ class NativePackageConsumerTests(NativeReleaseSupport):
             self.assertIn('schema_version', rejected.stderr)
             self.assertFalse((clone / '.lake').exists(), 'rejected inputs must preserve donor eligibility')
             self.write('lean-report-inputs.json', manifest)
-            result = subprocess.run(['make', 'lean-cache-ensure', 'FULL_BUILD=1'], cwd=clone, env=self.env,
-                text=True, capture_output=True, timeout=120)
+            result = self.run_ensure()
             output = result.stdout + result.stderr
             receipts = [line.removeprefix('LEAN_CACHE ') for line in output.splitlines()
                         if line.startswith('LEAN_CACHE ')]
