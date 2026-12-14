@@ -20,8 +20,17 @@ lock.write_text(json.dumps(pin, indent=2) + "\n")
 # Apply the FILEMAP changes that accompany this archive in the consumer.
 filemap = fixture / "Meta/FILEMAP.toml"
 lines = filemap.read_text().splitlines(keepends=True)
+# The entire Agent subtree is now supplied by its own pinned repository.
+lines = [line for line in lines if 'pattern = "tools/scripts/agent/' not in line]
 for retired in (
         "tools/ARCHITECTURE.md",
+        "tools/scripts/**/*.c",
+        "tools/scripts/**/*.metal",
+        "tools/scripts/**/*.txt",
+        "tools/tests/StrataLint.HeaderScript.Tests/**/*.cs",
+        "tools/tests/StrataLint.HeaderScript.Tests/**/*.csproj",
+        "tools/tests/StrataLint.HeaderScript.Tests/**/*.json",
+        "tools/tests/StrataLint.ScriptTests/Fixtures/contribution_queue_contract.py",
         "tools/Architecture/HARDCODE-LEDGER.md",
         "tools/consumer/tests/*.py",
         "tools/lean-inspector/README.md",
@@ -29,8 +38,6 @@ for retired in (
         "tools/lean-inspector/tests/test_program_inputs.py",
         "tools/lean-inspector/tests/test_report_trace.py",
         "tools/lean-inspector/tests/test_report_workspace.py",
-        "tools/scripts/agent/integration-mirror-test.sh",
-        "tools/scripts/agent/research_readouts/README.md",
         "tools/scripts/lean-fork-contribute/tests/*.py",
         "tools/scripts/pr.sh",
         "tools/scripts/workflow/ci-entry-test.sh",
@@ -66,11 +73,26 @@ if required not in lines:
     index = next(i for i, line in enumerate(lines)
                  if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
     lines.insert(index, required)
+consumer_pattern = "tools/consumer/*.py"
+consumer_rule, = (line for line in lines if f'pattern = "{consumer_pattern}"' in line)
+pins = (
+    "tools/consumer/compiled-dependencies/mise.toml",
+    "tools/consumer/research-readouts/mise.toml",
+)
+for pin in pins:
+    entry = consumer_rule.replace(consumer_pattern, pin).replace('"GitHub-Actions"', '"developer"')
+    if entry not in lines:
+        index = next(i for i, line in enumerate(lines)
+                     if line.startswith('  { pattern = "') and line.split('"', 2)[1] > pin)
+        lines.insert(index, entry)
 filemap.write_text("".join(lines))
 projects = fixture / "Meta/engineering-projects.json"
 registry = json.loads(projects.read_bytes())
 registry["projects"] = [entry for entry in registry["projects"]
-                        if entry["path"] != "tools/tests/StrataLint.PrScript.Tests/StrataLint.PrScript.Tests.csproj"]
+                        if entry["path"] not in {
+                            "tools/tests/StrataLint.PrScript.Tests/StrataLint.PrScript.Tests.csproj",
+                            "tools/tests/StrataLint.HeaderScript.Tests/StrataLint.HeaderScript.Tests.csproj",
+                        }]
 projects.write_text(json.dumps(registry, indent=2, ensure_ascii=False) + "\n")
 subprocess.run(["git", "add", "--", lock, filemap, projects], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",

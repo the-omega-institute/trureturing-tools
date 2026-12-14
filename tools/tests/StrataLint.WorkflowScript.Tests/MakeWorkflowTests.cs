@@ -94,16 +94,6 @@ public sealed partial class MakeWorkflowTests
         "update-renderer-contract",
         "clean-lanes",
         "clean-all",
-        "xi-quantization",
-        "xi-quantization-test",
-        "prime-slab-search",
-        "prime-slab-test",
-        "prime-slab-device-test",
-        "prime-slab-verify",
-        "prime-slab-mutation-test",
-        "prime-slab-cpu",
-        "prime-slab-cpu-test",
-        "prime-slab-cpu-mutation-test",
     ];
 
     [Fact]
@@ -177,7 +167,8 @@ public sealed partial class MakeWorkflowTests
     private static IReadOnlyList<string> RecipeLines(string makefile, string target)
     {
         var lines = makefile.Split('\n');
-        var start = Array.FindIndex(lines, line => line.StartsWith(target + ":", StringComparison.Ordinal));
+        var start = Array.FindIndex(lines, line => line.StartsWith(target + ":", StringComparison.Ordinal)
+            && !line.Contains(":=", StringComparison.Ordinal) && !line.Contains(" ?=", StringComparison.Ordinal));
         Assert.True(start >= 0, $"target is absent: {target}");
         return lines
             .Skip(start + 1)

@@ -136,6 +136,73 @@ class LakeSeedRestore(unittest.TestCase):
                                                          'LEAN_OPTS', 'ELAN_TOOLCHAIN')}))
         self.remote = Mock(spec=['download', 'publication_layout', 'published', 'latest', 'staged_index'])
 
+    def test_requested_compiler_roots_read_only_their_import_closure(self):
+        self.write_dependency_pin('d' * 40)
+        deps = {'D5.A': {'D5.Shared'}, 'D5.B': {'D5.Shared'}, 'D5.Other': set(), 'D5.Shared': set()}
+        for name in deps.keys() - self.modules.keys():
+            source = Path(name.replace('.', '/') + '.lean')
+            self.modules[name] = Module('trureturing', source, Path('.'))
+            (self.root / source).write_text('-- ' + name)
+
+        observed = set()
+        def read_headers(root, modules, *, sources, external):
+            observed.update(sources)
+            for name in sources:
+                external[name] = {'Mathlib'}
+            return {name: deps[name] for name in sources}
+
+        with patch.object(cache.compiler, 'project_imports', side_effect=read_headers):
+            _, full = cache.checkout_targets(self.root)
+            for roots, wanted in [(['D5.A'], {'D5.A', 'D5.Shared'}),
+                                  ({'D5.A', 'D5.B'}, {'D5.A', 'D5.B', 'D5.Shared'})]:
+                with self.subTest(roots=roots):
+                    observed.clear()
+                    _, scoped = cache.checkout_targets(self.root, requested=roots)
+                    self.assertEqual(observed, wanted)
+                    self.assertEqual(scoped, {name: full[name] for name in wanted})
+
+            for kind, roots, omega in [('report', {'D5.A'}, False),
+                                       ('compiler', {'D5.A', 'Missing'}, False),
+                                       ('compiler', {'D5.A'}, True)]:
+                with self.subTest(kind=kind, roots=roots, omega=omega), \
+                        patch.object(cache, 'omega_enabled', return_value=omega):
+                    observed.clear()
+                    _, result = cache.checkout_targets(self.root, kind=kind, requested=roots)
+                    self.assertEqual(observed, set(deps))
+                    self.assertEqual(result, full)
+
+    def test_paper_inputs_use_the_published_partition_only_for_portable_imports(self):
+        self.write_dependency_pin(self.mathlib)
+        names = ['D5.A', 'D5.B', 'D5.Common', 'D5.Native', 'D5.UsesNative']
+        for name in names[1:]:
+            path = Path(name.replace('.', '/') + '.lean')
+            self.modules[name] = Module('trureturing', path, Path('.'))
+            (self.root / path).write_text('-- ' + name)
+        deps = {'D5.A': {'D5.Common'}, 'D5.B': {'D5.Common'}, 'D5.Common': set(),
+                'D5.Native': set(), 'D5.UsesNative': {'D5.Native', 'D5.Common'}}
+
+        def headers(root, modules, *, sources, external):
+            for name in sources:
+                external[name] = {'Inspector.Plugin'} if name == 'D5.Native' else {'Mathlib'}
+            return {name: deps[name] for name in sources}
+
+        with patch.object(cache.compiler, 'project_imports', side_effect=headers), \
+                patch.object(cache.inventory, 'ordinary_workspace_modules', return_value=self.modules):
+            published = cache.compiler_environment(self.root)
+            _, expected = cache.checkout_targets(self.root, requested={'D5.A', 'D5.B'})
+            with patch('lean_cache.binary_platform', return_value=('linux', 'x64')):
+                actual = cache.paper_compiler_inputs(self.root, ['D5.A', 'D5.B', 'D5.UsesNative'], published)
+                self.assertEqual(actual, expected)
+                self.assertNotEqual(cache.compiler_environment(self.root), published)
+                (self.root / 'D5/Common.lean').write_text('-- revised dependency')
+                changed = cache.paper_compiler_inputs(self.root, ['D5.A', 'D5.B'], published)
+                self.assertTrue(all(changed[n]['key'] != actual[n]['key'] for n in actual))
+                for env in ([published[0], ['f' * 40 + '/linux-arm64'], ''],
+                            ['wrong toolchain', published[1], ''], [published[0], published[1], 'other']):
+                    self.assertEqual(cache.paper_compiler_inputs(self.root, ['D5.A'], env), {})
+                with patch.object(cache, 'omega_enabled', return_value=True):
+                    self.assertEqual(cache.paper_compiler_inputs(self.root, ['D5.A'], published), {})
+
     def write_dependency_pin(self, revision):
         (self.root / 'lakefile.toml').write_text(
             f'name = "trureturing"\n[[lean_lib]]\nname = "D5"\n'
