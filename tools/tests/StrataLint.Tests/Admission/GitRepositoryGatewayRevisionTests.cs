@@ -442,8 +442,10 @@ public sealed class GitRepositoryGatewayRevisionTests
             entries["script.sh"].Bytes);
     }
 
-    [Fact]
-    public void ScopedRevisionReadsOnlySelectedBlobBytesFromTheImmutableRevision()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScopedRevisionReadsOnlySelectedBlobBytesFromTheImmutableRevision(bool trackedOnly)
     {
         using var repository = new TemporaryDirectory();
         InitializeRepository(repository.Path);
@@ -452,6 +454,12 @@ public sealed class GitRepositoryGatewayRevisionTests
         File.WriteAllBytes(Path.Combine(repository.Path, "unrelated.bin"), Enumerable.Repeat((byte)7, 1024 * 1024).ToArray());
         Directory.CreateDirectory(Path.Combine(repository.Path, "Meta"));
         File.WriteAllText(Path.Combine(repository.Path, "Meta/FILEMAP.toml"), "unneeded policy bytes\n", new UTF8Encoding(false));
+        if (trackedOnly)
+        {
+            Directory.CreateDirectory(Path.Combine(repository.Path, "build", "tools-releases"));
+            File.WriteAllText(Path.Combine(repository.Path, "Meta/tools-release.json"),
+                "{\"sha256\":\"" + new string('a', 64) + "\"}\n", new UTF8Encoding(false));
+        }
         TestGit.Run(repository.Path, "add", ".");
         TestGit.Run(repository.Path, "commit", "-m", "scoped revision fixture");
         var revision = TestGit.Run(repository.Path, "rev-parse", "HEAD").Trim();
@@ -461,13 +469,17 @@ public sealed class GitRepositoryGatewayRevisionTests
         var runner = new CountingBlobGitProcessRunner();
         var gateway = new GitRepositoryGateway(repository.Path, runner, "git");
 
-        var snapshot = gateway.ReadRevision(revision, [":(literal)" + target]);
+        var snapshot = trackedOnly
+            ? gateway.ReadTrackedRevision(revision, [":(literal)" + target])
+            : gateway.ReadRevision(revision, [":(literal)" + target]);
 
         Assert.Equal([targetOid], runner.BlobsRead);
         var entry = Assert.Single(snapshot.Entries);
         AssertEntry(entry, target, "committed target\n");
         Assert.Equal("git-sha1:" + targetOid, entry.GitBlobOid);
         Assert.True(runner.BlobOutputBytes < 128, $"selected body read returned {runner.BlobOutputBytes} bytes");
+        if (trackedOnly)
+            Assert.Throws<FileNotFoundException>(() => gateway.ReadRevision(revision, [":(literal)" + target]));
     }
 
     [Fact]

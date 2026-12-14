@@ -309,9 +309,12 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
     }
 
     public RawRepositorySnapshot ReadRevision(string revision, IReadOnlyList<string> paths) =>
-        ReadSelectedRevision(revision, paths, includeInventory: false);
+        ReadSelectedRevision(revision, paths, root);
 
-    private RawRepositorySnapshot ReadSelectedRevision(string revision, IReadOnlyList<string> paths, bool includeInventory) =>
+    public RawRepositorySnapshot ReadTrackedRevision(string revision, IReadOnlyList<string> paths) =>
+        ReadSelectedRevision(revision, paths, null);
+
+    private RawRepositorySnapshot ReadSelectedRevision(string revision, IReadOnlyList<string> paths, string? releaseRoot) =>
         GitRepositorySnapshotReader.ReadRevision(
             revision,
             (arguments, maximumOutputBytes, standardInput) => GitRaw(
@@ -321,7 +324,7 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
                 standardInput),
             (arguments, maximumErrorBytes, standardInput, readStandardOutput) =>
                 GitStreaming(arguments, maximumErrorBytes, readStandardOutput, standardInput),
-            paths, root, includeInventory);
+            paths, releaseRoot);
 
     private string GitText(params string[] arguments) => StrictUtf8.GetString(GitBytes(arguments));
 
