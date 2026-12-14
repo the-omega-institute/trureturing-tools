@@ -46,6 +46,7 @@ for retired in (
         "tools/scripts/workflow/ci_required.py",
         "tools/scripts/workflow/test_ci_checks.py",
         "tools/scripts/workflow/test_ci_compute.py",
+        "tools/scripts/workflow/playbook-workflows.sh",
         "tools/scripts/workflow/test_ci_contract.py",
         "tools/scripts/workflow/test_ci_detect.py",
         "tools/scripts/workflow/test_ci_required.py",
