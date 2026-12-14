@@ -48,6 +48,7 @@ for retired in (
         "tools/scripts/workflow/test_ci_contract.py",
         "tools/scripts/workflow/test_ci_detect.py",
         "tools/scripts/workflow/test_ci_required.py",
+        "tools/scripts/worktree/lean-cache-ensure.sh",
         "tools/scripts/worktree/test_lean_cache_generation.py",
         "tools/scripts/worktree/test_lean_compile_layers.py",
         "tools/scripts/worktree/test_lean_generation_plan.py",
@@ -94,7 +95,12 @@ registry["projects"] = [entry for entry in registry["projects"]
                             "tools/tests/StrataLint.HeaderScript.Tests/StrataLint.HeaderScript.Tests.csproj",
                         }]
 projects.write_text(json.dumps(registry, indent=2, ensure_ascii=False) + "\n")
-subprocess.run(["git", "add", "--", lock, filemap, projects], cwd=fixture, check=True)
+inputs = fixture / "lean-report-inputs.json"
+scope = json.loads(inputs.read_bytes())
+registered = scope["producer_scopes"]["lean-report"]["include"]
+registered.remove({"pattern": "tools/scripts/worktree/lean-cache-ensure.sh", "optional": False})
+inputs.write_text(json.dumps(scope, ensure_ascii=False) + "\n")
+subprocess.run(["git", "add", "--", lock, filemap, projects, inputs], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
                 "commit", "--allow-empty", "-qm", "Test the candidate release"], cwd=fixture, check=True)
 subprocess.run([sys.executable, "-I", "-B", ".github/scripts/install-tools.py", "--archive",
