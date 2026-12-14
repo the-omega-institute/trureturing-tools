@@ -10,7 +10,7 @@ public sealed class WorktreeMakeWorkflowTests
     [Theory]
     [InlineData("target")]
     [InlineData("target with spaces")]
-    public void MakePassesStructuredCreationInputsToCanonicalCli(string targetName)
+    public void MakePassesStructuredCreationInputsToChronoAllocator(string targetName)
     {
         if (OperatingSystem.IsWindows()) return;
 
@@ -42,7 +42,10 @@ public sealed class WorktreeMakeWorkflowTests
         var pathFlag = Array.IndexOf(arguments, "--path");
         Assert.True(pathFlag >= 0, "worktree adapter must pass --path");
         Assert.Equal(target, arguments[pathFlag + 1]);
-        Assert.DoesNotContain("--prefer-idle", arguments);
+        Assert.Contains("allocate", arguments);
+        var selection = Array.IndexOf(arguments, "--selection");
+        Assert.True(selection >= 0);
+        Assert.Equal("exact", arguments[selection + 1]);
     }
 
     [Fact]
@@ -58,14 +61,17 @@ public sealed class WorktreeMakeWorkflowTests
         Assert.True(File.Exists(marker));
         var arguments = System.Text.Encoding.UTF8.GetString(result.StandardOutput)
             .Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Contains("--reuse-any", arguments);
+        Assert.Contains("allocate", arguments);
+        var selection = Array.IndexOf(arguments, "--selection");
+        Assert.True(selection >= 0);
+        Assert.Equal("any", arguments[selection + 1]);
         var pathFlag = Array.IndexOf(arguments, "--path");
         Assert.True(pathFlag >= 0, "worktree adapter must pass --path");
         Assert.False(Directory.Exists(arguments[pathFlag + 1]));
     }
 
     [Fact]
-    public void ScriptPassesCanonicalCliErrorAndExitCodeThroughUnchanged()
+    public void ScriptPassesChronoAllocatorErrorAndExitCodeThroughUnchanged()
     {
         if (OperatingSystem.IsWindows()) return;
 
@@ -84,23 +90,6 @@ public sealed class WorktreeMakeWorkflowTests
         Assert.True(File.Exists(marker));
     }
 
-    [Fact]
-    public void ReturnMarksStaleWithoutLifecyclePrerequisites()
-    {
-        if (OperatingSystem.IsWindows()) return;
-        using var fixture = new TemporaryDirectory();
-        var marker = PrepareFixture(fixture.Path);
-
-        var result = RunMake(fixture.Path, marker, "worktree-return");
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.True(File.Exists(marker));
-        var output = System.Text.Encoding.UTF8.GetString(result.StandardOutput);
-        Assert.Contains("worktree\nstale\n", output, StringComparison.Ordinal);
-        Assert.DoesNotContain("--pr\n", output, StringComparison.Ordinal);
-        Assert.DoesNotContain("--writers-joined\n", output, StringComparison.Ordinal);
-    }
-
     private static string PrepareFixture(string fixtureRoot)
     {
         if (OperatingSystem.IsWindows())
@@ -117,23 +106,18 @@ public sealed class WorktreeMakeWorkflowTests
         File.Copy(
             Path.Combine(root, WorktreeInitScriptPath),
             Path.Combine(fixtureRoot, WorktreeInitScriptPath));
-        File.Copy(
-            Path.Combine(root, "tools", "scripts", "host-cleanup.py"),
-            Path.Combine(scriptDirectory, "host-cleanup.py"));
-        var dotnet = Path.Combine(binDirectory, "dotnet");
+        var profile = Path.Combine(fixtureRoot, "Meta", "worktree-allocator");
+        Directory.CreateDirectory(profile);
+        File.WriteAllText(Path.Combine(profile, "mise.toml"), "[tools]\n");
+        var mise = Path.Combine(binDirectory, "mise");
         File.WriteAllText(
-            dotnet,
-            "#!/usr/bin/env bash\nprintf 'called\\n' > \"$DOTNET_MARKER\"\nprintf '%s\\n' \"$@\"\nif [[ -n \"${DOTNET_STDERR:-}\" ]]; then printf '%s\\n' \"$DOTNET_STDERR\" >&2; fi\nexit \"${DOTNET_EXIT:-0}\"\n");
+            mise,
+            "#!/usr/bin/env bash\nprintf 'called\\n' > \"$MISE_TEST_MARKER\"\nprintf '%s\\n' \"$@\"\nif [[ -n \"${MISE_TEST_STDERR:-}\" ]]; then printf '%s\\n' \"$MISE_TEST_STDERR\" >&2; fi\nexit \"${MISE_TEST_EXIT:-0}\"\n");
         File.SetUnixFileMode(
-            dotnet,
-            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var python = Path.Combine(binDirectory, "python3");
-        File.WriteAllText(python,
-            "#!/usr/bin/env bash\n[[ \"${2:-}\" == */host-cleanup.py && \"${3:-}\" == check-disk ]] || exit 64\nexit 0\n");
-        File.SetUnixFileMode(python,
+            mise,
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         TestGit.Run(fixtureRoot, "init", "--initial-branch=dev");
-        return Path.Combine(fixtureRoot, "dotnet-called");
+        return Path.Combine(fixtureRoot, "mise-called");
     }
 
     private static ProcessOutput RunMake(
@@ -145,7 +129,7 @@ public sealed class WorktreeMakeWorkflowTests
         var commandArguments = new List<string>
         {
             "-c",
-            "export PATH=\"$1:/usr/bin:/bin\"; export DOTNET_MARKER=\"$2\"; shift 2; exec make --no-print-directory -o install-tools \"$@\"",
+            "export PATH=\"$1:/usr/bin:/bin\"; export MISE_TEST_MARKER=\"$2\"; shift 2; exec make --no-print-directory -o install-tools \"$@\"",
             "worktree-make",
             binDirectory,
             marker,
@@ -169,7 +153,7 @@ public sealed class WorktreeMakeWorkflowTests
             "/bin/bash",
             [
                 "-c",
-                "export PATH=\"$1:/usr/bin:/bin\"; export DOTNET_MARKER=\"$2\"; export DOTNET_EXIT=23; export DOTNET_STDERR=\"$3\"; exec /bin/bash tools/scripts/worktree-init.sh missing task target HEAD",
+                "export PATH=\"$1:/usr/bin:/bin\"; export MISE_TEST_MARKER=\"$2\"; export MISE_TEST_EXIT=23; export MISE_TEST_STDERR=\"$3\"; exec /bin/bash tools/scripts/worktree-init.sh missing task target HEAD",
                 "worktree-script",
                 binDirectory,
                 marker,
