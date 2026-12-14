@@ -77,6 +77,10 @@ internal interface IRepositoryGateway
     RawRepositorySnapshot ReadRevision(string revision, IReadOnlyList<string> paths) =>
         throw new InvalidOperationException("scoped revision reads are not supported by this gateway");
 
+    /// Reads Git entries without expanding the historical tools release.
+    RawRepositorySnapshot ReadTrackedRevision(string revision, IReadOnlyList<string> paths) =>
+        ReadRevision(revision, paths);
+
     IReadOnlySet<string>? ChangedPathsBetween(string fromCommit, string toCommit) => null;
 
     RawChangeSet ReadCurrentChanges();

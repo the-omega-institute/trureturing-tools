@@ -433,7 +433,8 @@ internal static class GitRepositorySnapshotReader
         ArgumentNullException.ThrowIfNull(runGit);
         var all = GitRepositoryTreeStream.Read(revision, readTree);
         bool Selected(string path) => paths is null || paths.Any(selection => MatchesRevisionSelection(path, selection));
-        var tree = paths is null ? all : all.Where(entry => Selected(entry.Path) || entry.Path == ToolsRelease.PinPath).ToArray();
+        var tree = paths is null ? all : all.Where(entry => Selected(entry.Path)
+            || (repositoryRoot is not null && entry.Path == ToolsRelease.PinPath)).ToArray();
         if (paths is not null && tree.Any(static entry => entry.Mode == "120000"))
             tree = tree.Concat(all.Where(entry => FileMapDocuments.IsPolicyPath(entry.Path)))
                 .DistinctBy(static entry => entry.Path, StringComparer.Ordinal).ToArray();

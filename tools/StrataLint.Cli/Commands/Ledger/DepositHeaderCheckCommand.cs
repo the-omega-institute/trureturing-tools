@@ -24,7 +24,7 @@ internal static class DepositHeaderCheckCommand
             var revision = repository.ResolveFrozenRevision(protectedBase!.ToLowerInvariant()).Revision;
             var targetPath = RepoPath.CreateKnown(target);
             var statePath = FrozenStatePath.FromModulePath(targetPath);
-            var baseline = Decode(repository.ReadRevision(revision,
+            var baseline = Decode(repository.ReadTrackedRevision(revision,
                 [":(literal)" + target, ":(literal)" + statePath.Value]));
             var currentRaw = repository.ReadCurrent(
                 [":(glob)D5/**/*.lean", ":(glob)Reg/**/*.lean", "Trureturing.lean",
