@@ -77,8 +77,17 @@ capacity-audit:
 update-renderer-contract:
 	@/bin/bash "$(HERE)/scripts/update-renderer-contract.sh"
 
+clean-lanes: export CLEAN_LANES_BASE := $(value BASE)
+clean-lanes: export CLEAN_LANES_FORCE := $(if $(filter command line,$(origin FORCE)),$(value FORCE),0)
+clean-lanes: export CLEAN_LANES_MAKE := $(MAKE)
 clean-lanes:
-	@/bin/bash "$(HERE)/scripts/clean-lanes.sh" --base "$(BASE)" $(if $(filter 1,$(FORCE)),--force,)
+	@cd "$(HERE)/.." || exit 1; \
+	test -s Meta/clean-lanes/mise.toml || { echo 'missing Meta/clean-lanes/mise.toml' >&2; exit 2; }; \
+	args=(--host-root "$$PWD" --base refs/remotes/origin/dev --report-base "$$CLEAN_LANES_BASE"); \
+	case "$$CLEAN_LANES_FORCE" in 0) ;; 1) args+=(--force);; *) echo 'FORCE must be 0 or 1' >&2; exit 2;; esac; \
+	status=0; mise --quiet -C Meta/clean-lanes exec cargo:chrono-harness/chrono-harness-worktree -- chrono-worktree clean-lanes "$${args[@]}" || status=$$?; \
+	"$$CLEAN_LANES_MAKE" --no-print-directory worktree-pending >/dev/null || :; \
+	exit "$$status"
 
 clean-all:
 	@args=(clean --repository "$$HOST_CLEAN_REPOSITORY" --base "$$HOST_CLEAN_BASE" --min-age-hours "$$HOST_CLEAN_MIN_AGE_HOURS" --codex-home "$$HOST_CLEAN_CODEX_HOME" --sshx-home "$$HOST_CLEAN_SSHX_HOME"); case "$$HOST_CLEAN_FORCE" in 0) ;; 1) args+=(--delete);; *) echo 'FORCE must be 0 or 1' >&2; exit 64;; esac; case "$$HOST_CLEAN_VERBOSE" in 0) ;; 1) args+=(--verbose);; *) echo 'VERBOSE must be 0 or 1' >&2; exit 64;; esac; if test -n "$$HOST_CLEAN_TMP_ROOT"; then args+=(--tmp-root "$$HOST_CLEAN_TMP_ROOT"); fi; exec python3 -B "$(HERE)/scripts/host-cleanup.py" "$${args[@]}"
