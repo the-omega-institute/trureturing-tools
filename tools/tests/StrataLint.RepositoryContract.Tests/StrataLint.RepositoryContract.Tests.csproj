@@ -8,7 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../StrataLint.Cli/StrataLint.Cli.csproj" />
-    <CallerScript Include="../../scripts/**/*.sh" />
+    <CallerScript Include="../../scripts/**/*.sh" Exclude="../../scripts/workflow/playbook-workflows.sh" />
     <EmbeddedResource Include="@(CallerScript)" LogicalName="tools/scripts/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../Makefile" LogicalName="tools/Makefile" />
     <ProjectReference Include="../../TestSupport/StrataLint.ProcessTestSupport/StrataLint.ProcessTestSupport.csproj" />

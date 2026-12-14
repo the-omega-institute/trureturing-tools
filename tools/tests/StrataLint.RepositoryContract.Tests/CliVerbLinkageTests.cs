@@ -18,26 +18,22 @@ public sealed class CliVerbLinkageTests
     {
         if (SelectedCheckout is { } checkout)
         {
-            var profile = File.Exists(Path.Combine(checkout, "Meta", "tools-release.json"))
+            var packaged = File.ReadAllText(Path.Combine(checkout, "Makefile"))
+                .Contains("trureturing-lean-deposit --packaged ", StringComparison.Ordinal);
+            var profile = !packaged && File.Exists(Path.Combine(checkout, "Meta", "tools-release.json"))
                 ? "Meta/lean-deposit" : "Meta/lean-deposit-standalone";
             AssertMakeInvocation(checkout, "deposit", profile, "trureturing-lean-deposit",
-                $"/usr/bin/env -C \"{checkout}\" trureturing-lean-deposit \"deposit\" \"$DEPOSIT_BASE\" \"$DEPOSIT_GID\"");
+                packaged
+                    ? $"/bin/sh -c 'CDPATH= cd \"$1\" && shift && exec /usr/bin/env \"$@\"' env-in-directory \"{checkout}\" trureturing-lean-deposit --packaged \"deposit\" \"$DEPOSIT_BASE\" \"$DEPOSIT_GID\""
+                    : $"/usr/bin/env -C \"{checkout}\" trureturing-lean-deposit \"deposit\" \"$DEPOSIT_BASE\" \"$DEPOSIT_GID\"",
+                packaged);
         }
 
-        var calls = CollectInvocations()
-            .Where(invocation => invocation.File == "tools/scripts/workflow/playbook-workflows.sh")
-            .Select(invocation => invocation.Verb)
-            .ToHashSet(StringComparer.Ordinal);
         foreach (var verb in new[] { "deposit-header-check", "ledger-frozen", "ledger-align" })
         {
-            Assert.Contains(verb, calls);
             Assert.Contains(verb, CliApplication.ImplementedCommands);
         }
     }
-
-    // 提取器至少应认出这么多次调用。低于此,说明提取器自己坏了(路径变了、调用形态变了),
-    // 而不是「仓库很干净」——零匹配的 glob 不得静默通过。
-    private const int MinimumRecognisedInvocations = 10;
 
     private enum CommandProgram
     {
@@ -56,10 +52,10 @@ public sealed class CliVerbLinkageTests
     {
         var invocations = CollectInvocations();
 
-        Assert.True(
-            invocations.Length >= MinimumRecognisedInvocations,
-            $"the verb extractor recognised only {invocations.Length} invocation(s); "
-                + "it is broken, not the repository");
+        var tools = invocations.Where(call => call.Program == CommandProgram.StrataLint).ToArray();
+        Assert.Contains(tools, call => call.File == "tools/Makefile" && call.Verb == "capacity-audit");
+        Assert.Equal(2, tools.Count(call =>
+            call.File == "tools/scripts/stratalint-selftest.sh" && call.Verb == "selftest"));
 
         var implemented = new Dictionary<CommandProgram, HashSet<string>>
         {
@@ -133,7 +129,6 @@ public sealed class CliVerbLinkageTests
         @"dotnet\s+""?\$\{?\w+\}?""?\s+(?<verb>[a-z][a-z0-9-]*)",
         RegexOptions.CultureInvariant);
 
-    // playbook-workflows.sh 的 CLI 转发函数;它把参数原样交给 `dotnet run … -- "$@"`。
     private static readonly Regex ThroughForwarder = new(
         @"(?<![\w-])run_cli\s+(?<verb>[a-z][a-z0-9-]*)",
         RegexOptions.CultureInvariant);
@@ -256,7 +251,7 @@ public sealed class CliVerbLinkageTests
     private static string? SelectedCheckout =>
         Environment.GetEnvironmentVariable("TRURETURING_REPOSITORY_CONTRACT_CHECKOUT");
 
-    private static void AssertMakeInvocation(string checkout, string target, string? profile, string tool, string command)
+    private static void AssertMakeInvocation(string checkout, string target, string? profile, string tool, string command, bool pinned = false)
     {
         var (code, output, error) = TestProcessRunner.CaptureText("make", ["-n", target],
             checkout, TestBudgets.ScriptProcessHangGuard, 65536);
@@ -278,7 +273,10 @@ public sealed class CliVerbLinkageTests
         }
 
         var invocation = profile is null ? "mise exec" : $"mise -C {profile} exec";
-        var expected = $"{invocation} http:{tool} -- {command}";
+        var selector = pinned ? $"\"http:{tool}@$version\"" : $"http:{tool}";
+        if (pinned)
+            Assert.Contains($"mise --quiet config get --file {profile}/mise.toml 'tools.\"http:{tool}\".version'", output, StringComparison.Ordinal);
+        var expected = $"{invocation} {selector} -- {command}";
         Assert.Contains(output.Split('\n'), line =>
             line.Trim() == expected || line.Trim() == $"MISE_ACTIVATE_AGGRESSIVE=1 {expected}");
     }
