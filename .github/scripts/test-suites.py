@@ -13,7 +13,6 @@ STANDALONE = (
     "StrataLint.CliIntegration.Tests",
     "StrataLint.Configuration.Tests",
     "StrataLint.Engineering.Tests",
-    "StrataLint.HeaderScript.Tests",
     "StrataLint.ReportSupervisor.Tests",
     "StrataLint.ResourceObservation.Tests",
     "StrataLint.Rules.Tests",

@@ -15,7 +15,9 @@ STATE = Path("Golden/Frozen/state")
 RECORD = STATE / (str(MODULE) + ".json")
 INSPECTOR = Path("tools/lean-inspector/build_inputs.py")
 CLI = Path("tools/StrataLint.Cli/bin/Release/net10.0/StrataLint.dll")
-MEASURE = Path("tools/scripts/agent/frozen-dependencies.sh")
+PACKAGE = Path(os.getenv("TRURETURING_AGENT_SCRIPTS_ROOT") or "build/agent-scripts")
+AGENT = PACKAGE / "tools/scripts/agent"
+MEASURE = AGENT / "frozen-dependencies.sh"
 
 
 def run(*args, succeed=True):
@@ -42,7 +44,7 @@ def check_independent_reader(directory, states, count):
     shutil.copyfile(MODULE, source)
     state = checkout / RECORD
     state.parent.mkdir(parents=True)
-    reader = "tools/scripts/agent/deposit-evidence/facts.py"
+    reader = AGENT / "deposit-evidence/facts.py"
     for record in states:
         state.write_bytes(record)
         run(*git, "add", ".")
@@ -238,7 +240,7 @@ def exercise(directory):
     run("dotnet", CLI, "ledger-frozen", "--target", MODULE)
     with tempfile.TemporaryDirectory(prefix="frozen-reader-") as reader:
         check_independent_reader(Path(reader), (deposited, RECORD.read_bytes()), len(record["declarations"]))
-    refresh = ["tools/scripts/agent/frozen-refresh.sh"]
+    refresh = [AGENT / "frozen-refresh.sh"]
     if Path("Meta/frozen-refresh/mise.toml").is_file():
         refresh = ["make", "frozen-refresh"]
     run(*refresh)

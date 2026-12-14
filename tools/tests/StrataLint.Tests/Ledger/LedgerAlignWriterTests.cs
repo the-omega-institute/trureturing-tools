@@ -565,11 +565,13 @@ public sealed class LedgerAlignWriterTests
             }))!.AsArray();
             modify?.Invoke(response);
             File.WriteAllText(Path.Combine(temporary.Path, "measurement-response.json"), response.ToJsonString());
-            var script = Path.Combine(temporary.Path, "tools/scripts/agent/frozen-dependencies.sh");
+            var package = Path.Combine(temporary.Path, "agent package");
+            var script = Path.Combine(package, "tools/scripts/agent/frozen-dependencies.sh");
             Directory.CreateDirectory(Path.GetDirectoryName(script)!);
             File.WriteAllText(script, "cp measurement-response.json \"$2\"\n");
             return DagLedgerAlignWriter.Align(temporary.Path, Repository,
-                [.. options, "--candidate-lean-report", ReportPath(scoped: true, options)]);
+                [.. options, "--candidate-lean-report", ReportPath(scoped: true, options)],
+                (root, reports, records) => FrozenDependencyMeasurement.Attach(root, reports, records, null, package));
         }
         internal FrozenStateRecord Load(string name)
         {

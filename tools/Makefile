@@ -93,22 +93,31 @@ clean-all: export HOST_CLEAN_VERBOSE := $(value VERBOSE)
 
 unexport REQUESTS
 
-research-readouts:
-	@args=(--as-of "$${READOUT_AS_OF}"); read -r -a ids <<< "$${READOUT_ISSUES}"; for number in "$${ids[@]}"; do args+=(--issue "$$number"); done; python3 -B "$(HERE)/scripts/agent/research_readouts/readouts.py" "$${args[@]}"
+readouts_config := $(HERE)/consumer/research-readouts
+
 research-readouts: export READOUT_AS_OF := $(value AS_OF)
 research-readouts: export READOUT_ISSUES := $(value ISSUES)
+research-readouts:
+	@config="$(readouts_config)"; \
+	if [[ -f "$(HERE)/../.config/mise/conf.d/research-readouts.toml" ]]; then config="$(HERE)/.."; fi; \
+	exec mise -C "$$config" exec http:trureturing-research-readouts -- trureturing-research-readouts --as-of "$$READOUT_AS_OF"
 
+# Older host pins provide only the product. The Tools release also pins its contract runner.
 research-readouts-test:
-	@python3 -B "$(HERE)/scripts/agent/research_readouts/test_readouts.py"
+	@mise -C "$(readouts_config)" exec http:trureturing-research-readouts -- trureturing-research-readouts-test
 
+compiled_dependencies_config := $(HERE)/consumer/compiled-dependencies
+
+compiled-dependencies: export DEPENDENCY_NO_BUILD := $(if $(value DEPENDENCY_NO_BUILD),$(value DEPENDENCY_NO_BUILD),0)
 compiled-dependencies:
 	@args=(); \
 	case "$${DEPENDENCY_NO_BUILD}" in 0) ;; 1) args+=(--no-build);; *) echo 'DEPENDENCY_NO_BUILD must be 0 or 1' >&2; exit 2;; esac; \
-	if [[ -f "$(HERE)/../.config/mise/conf.d/compiled-dependencies.toml" ]]; then \
-	    exec mise -C "$(HERE)/.." exec http:trureturing-compiled-dependencies -- trureturing-compiled-dependencies "$(HERE)/.." "$${args[@]}"; \
-	fi; \
-	exec python3 -B "$(HERE)/scripts/agent/research_readouts/compiled_dependencies.py" "$${args[@]}"
-compiled-dependencies: export DEPENDENCY_NO_BUILD := $(if $(value DEPENDENCY_NO_BUILD),$(value DEPENDENCY_NO_BUILD),0)
+	config="$(compiled_dependencies_config)"; \
+	if [[ -f "$(HERE)/../.config/mise/conf.d/compiled-dependencies.toml" ]]; then config="$(HERE)/.."; fi; \
+	exec mise -C "$$config" exec http:trureturing-compiled-dependencies -- trureturing-compiled-dependencies "$(HERE)/.." "$${args[@]}"
 
+compiled-dependencies-test: export STRATALINT_NATIVE_SOURCE_ROOT := $(abspath $(HERE)/..)
+compiled-dependencies-test: export DEPENDENCY_CASE := $(value DEPENDENCY_CASE)
 compiled-dependencies-test:
-	@python3 -B "$(HERE)/scripts/agent/research_readouts/test_compiled_dependencies.py"
+	@args=(); if [[ -n "$$DEPENDENCY_CASE" ]]; then args+=("$$DEPENDENCY_CASE"); fi; \
+	exec mise -C "$(compiled_dependencies_config)" exec http:trureturing-compiled-dependencies -- trureturing-compiled-dependencies-test "$${args[@]}"
