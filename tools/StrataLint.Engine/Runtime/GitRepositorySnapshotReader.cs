@@ -27,9 +27,48 @@ internal static class GitRepositorySnapshotReader
         IReadOnlyList<string>? pathspecs = null) =>
         ReadCurrentCore(repositoryRoot, null, null, readContents, pathspecs, expandTools: false);
 
-    internal static RawRepositorySnapshot ReadIssuedHost(string repositoryRoot, Func<string, bool> readContents,
-        IReadOnlyDictionary<string, string?> indexModes) =>
-        ReadCurrentCore(repositoryRoot, null, null, readContents, null, expandTools: false, indexModes: indexModes);
+    private sealed record IssuedFile(string Path, string? Index, string? Mode, byte[]? Body);
+
+    internal static RawRepositorySnapshot DecodeIssuedHost(string root, byte[] payload)
+    {
+        var rows = System.Text.Json.JsonSerializer.Deserialize<IssuedFile[]>(payload,
+            new System.Text.Json.JsonSerializerOptions
+            {
+                PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+                AllowDuplicateProperties = false,
+                RespectRequiredConstructorParameters = true,
+                UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+            }) ?? throw new InvalidDataException("missing issued snapshot");
+        var entries = ImmutableArray.CreateBuilder<RawRepositoryEntry>();
+        var inventory = ImmutableArray.CreateBuilder<RepositoryPathInventoryEntry>();
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        var links = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in rows.OrderBy(item => item.Path, StringComparer.Ordinal))
+        {
+            if (!RepoPath.TryCreate(row.Path, out _) || !paths.Add(row.Path)
+                || row.Index is not null && !IsSupportedMode(row.Index)
+                || row.Mode is not null && !IsSupportedMode(row.Mode)
+                || row.Mode is null && row.Body is not null
+                || row.Mode == "120000" && row.Body is null)
+                throw new InvalidDataException("invalid issued snapshot entry");
+            var target = row.Mode == "120000" ? StrictUtf8.GetString(row.Body!) : null;
+            if (target is not null) links.Add(row.Path);
+            var state = row.Mode is null ? "absent" : target is null ? "regular" : "symlink";
+            inventory.Add(new(row.Path, row.Index, state, row.Mode, target));
+            if (row.Mode is not null)
+                entries.Add(new RawRepositoryEntry(row.Path,
+                    row.Body is null ? [] : ImmutableCollectionsMarshal.AsImmutableArray(row.Body),
+                    ContentWasRead: row.Body is not null));
+        }
+        var inspected = new HashSet<string>(StringComparer.Ordinal);
+        FileMapSymlinkPolicy.ValidateSnapshot(entries, links, paths, path =>
+        {
+            FileMapSymlinkPolicy.RequirePlainAncestors(root, path, inspected);
+            var info = new FileInfo(Path.Combine(root, path));
+            return info.Exists || Directory.Exists(info.FullName) || info.LinkTarget is not null;
+        });
+        return RawRepositorySnapshot.Create(entries, inventory.ToImmutable());
+    }
 
     internal static RawRepositorySnapshot ReadCurrentProjection(string repositoryRoot,
         Func<string, bool> readContents, Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null)
@@ -51,12 +90,11 @@ internal static class GitRepositorySnapshotReader
     private static RawRepositorySnapshot ReadCurrentCore(string repositoryRoot, Func<string, bool>? include,
         Action<RawRepositoryEntry>? visit, Func<string, bool>? readContents = null,
         IReadOnlyList<string>? pathspecs = null,
-        Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null, bool expandTools = true,
-        IReadOnlyDictionary<string, string?>? indexModes = null)
+        Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null, bool expandTools = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
         var root = Path.GetFullPath(repositoryRoot);
-        var read = Collect(root, include, visit, readContents, pathspecs, observeContentDigest, expandTools, indexModes);
+        var read = Collect(root, include, visit, readContents, pathspecs, observeContentDigest, expandTools);
         if (pathspecs is not null)
         {
             // A referent that is not itself an enumerated path may lie wholly or partly
@@ -84,7 +122,11 @@ internal static class GitRepositorySnapshotReader
         return RawRepositorySnapshot.Create(read.Entries, read.Inventory.ToImmutable());
     }
 
-    private static IReadOnlyDictionary<string, string?> IndexModes(string root, IReadOnlyList<string>? pathspecs)
+    private static (ImmutableArray<RawRepositoryEntry>.Builder Entries,
+        ImmutableArray<RepositoryPathInventoryEntry>.Builder Inventory, HashSet<string> Links, string[] Paths,
+        HashSet<string> InspectedDirectories) Collect(string root, Func<string, bool>? include,
+        Action<RawRepositoryEntry>? visit, Func<string, bool>? readContents, IReadOnlyList<string>? pathspecs,
+        Action<string, ReadOnlyMemory<byte>>? observeContentDigest, bool expandTools)
     {
         var scopes = EnumerationScopes(pathspecs).ToArray();
         var tracked = GitIndexRepositoryFiles.Read(root, scopes[0]);
@@ -101,28 +143,17 @@ internal static class GitRepositorySnapshotReader
                 }
             }
         }
-        var modes = tracked.ToDictionary(item => item.Key, item => (string?)item.Value.Mode, StringComparer.Ordinal);
+        var untracked = new HashSet<string>(StringComparer.Ordinal);
         foreach (var scope in UntrackedEnumerationScopes(root, pathspecs))
-            foreach (var path in ParseNulStrings(Git(root,
-                         ["ls-files", "--others", "--exclude-standard", "-z", .. scope])))
-                modes.TryAdd(path, null);
-        return modes;
-    }
-
-    private static (ImmutableArray<RawRepositoryEntry>.Builder Entries,
-        ImmutableArray<RepositoryPathInventoryEntry>.Builder Inventory, HashSet<string> Links, string[] Paths,
-        HashSet<string> InspectedDirectories) Collect(string root, Func<string, bool>? include,
-        Action<RawRepositoryEntry>? visit, Func<string, bool>? readContents, IReadOnlyList<string>? pathspecs,
-        Action<string, ReadOnlyMemory<byte>>? observeContentDigest, bool expandTools,
-        IReadOnlyDictionary<string, string?>? indexModes = null)
-    {
-        indexModes ??= IndexModes(root, pathspecs);
+            untracked.UnionWith(ParseNulStrings(Git(root,
+                ["ls-files", "--others", "--exclude-standard", "-z", .. scope])));
         var release = expandTools ? ToolsRelease.Current(root) : null;
         var releasePaths = release?.Files.Keys.Where(path => pathspecs is null || pathspecs.Count == 0
             || pathspecs.Any(selection => MatchesRevisionSelection(path, selection))).ToArray() ?? [];
-        if (releasePaths.Any(path => indexModes.GetValueOrDefault(path) is not null))
+        if (releasePaths.Any(tracked.ContainsKey))
             throw new InvalidDataException("candidate contains both tracked tools and a tools release pin");
-        var paths = indexModes.Keys.Concat(releasePaths)
+        var paths = tracked.Keys.Concat(releasePaths)
+            .Concat(untracked)
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToArray();
@@ -152,10 +183,10 @@ internal static class GitRepositorySnapshotReader
                         throw new InvalidOperationException($"git emitted an invalid repository path: {path}");
                     }
 
-                    if (indexModes.GetValueOrDefault(path) is { } mode && !IsSupportedMode(mode))
+                    if (tracked.TryGetValue(path, out var indexed) && !IsSupportedMode(indexed.Mode))
                     {
                         throw new InvalidOperationException(
-                            $"non-regular repository entry {path} has git mode {mode}");
+                            $"non-regular repository entry {path} has git mode {indexed.Mode}");
                     }
 
                     FileMapSymlinkPolicy.RequirePlainAncestors(root, path, inspectedDirectories);
@@ -179,7 +210,7 @@ internal static class GitRepositorySnapshotReader
             {
                 probe.Failure?.Throw();
                 var path = probe.Path;
-                var indexMode = indexModes.GetValueOrDefault(path);
+                var indexMode = tracked.TryGetValue(path, out var indexedEntry) ? indexedEntry.Mode : null;
                 if (release is not null && release.Files.TryGetValue(path, out var member))
                 {
                     if (probe.LinkTarget is not null || !probe.Exists || probe.Directory || probe.Irregular
