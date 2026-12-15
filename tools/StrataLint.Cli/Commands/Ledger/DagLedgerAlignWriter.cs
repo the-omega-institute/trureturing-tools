@@ -100,6 +100,18 @@ internal static class DagLedgerAlignWriter
                         pairs.Contains(declaration.Identity) && declaration.StrictOmega is null))
                     throw new FormatException($"selector {path.Value} update would discard strict_omega measurement");
             }
+            if (options.PrepareAdd)
+            {
+                var path = options.Adds.Single();
+                var record = planned[path];
+                var encoded = FrozenStateRecord.Encode(record.StatementId, record.Declarations);
+                return new(true, JsonSerializer.Serialize(new
+                {
+                    module = path.Value,
+                    previous = backups[path] is { } prior ? Encoding.UTF8.GetString(prior.AsSpan()) : null,
+                    candidate = Encoding.UTF8.GetString(encoded.AsSpan()),
+                }) + "\n", string.Empty);
+            }
             using var writeGuard = FrozenStateWriter.AcquireWriteGuard(root);
             foreach (var (path, previous) in backups)
             {
@@ -146,6 +158,7 @@ internal static class DagLedgerAlignWriter
     {
         string? report = null;
         var refresh = false;
+        var prepareAdd = false;
         var selectors = ImmutableArray.CreateBuilder<RepoPath>();
         var adds = ImmutableArray.CreateBuilder<RepoPath>();
         var retirements = ImmutableArray.CreateBuilder<RepoPath>();
@@ -154,6 +167,7 @@ internal static class DagLedgerAlignWriter
             {
                 case "--candidate-lean-report" when ++index < arguments.Count && report is null: report = arguments[index]; break;
                 case "--refresh-annotations" when !refresh: refresh = true; break;
+                case "--prepare-add" when !prepareAdd: prepareAdd = true; break;
                 case "--selector" when ++index < arguments.Count: selectors.Add(Module(arguments[index])); break;
                 case "--add" when ++index < arguments.Count: adds.Add(Module(arguments[index])); break;
                 case "--retire-registration" when ++index < arguments.Count: retirements.Add(Module(arguments[index])); break;
@@ -162,9 +176,10 @@ internal static class DagLedgerAlignWriter
         var selectionCount = selectors.Count + adds.Count + retirements.Count;
         if (selectionCount == 0 || (selectors.Count + adds.Count > 0 && string.IsNullOrWhiteSpace(report))) throw Usage();
         if (refresh && (adds.Count > 0 || retirements.Count > 0)) throw Usage();
+        if (prepareAdd && (adds.Count != 1 || selectionCount != 1)) throw Usage();
         if (selectors.Concat(adds).Concat(retirements).GroupBy(static path => path).Any(static group => group.Count() != 1))
             throw new InvalidOperationException("duplicate or conflicting module selector");
-        return new(report, selectors.ToImmutable(), adds.ToImmutable(), retirements.ToImmutable(), refresh);
+        return new(report, selectors.ToImmutable(), adds.ToImmutable(), retirements.ToImmutable(), refresh, prepareAdd);
     }
 
     private static RepoPath Module(string value)
@@ -179,5 +194,5 @@ internal static class DagLedgerAlignWriter
     private static string Summary(int considered, int changed, int added, int unchanged, int conflicts = 0) =>
         $"LEDGER_ALIGN selectors_considered={considered} changed={changed} added={added} unchanged={unchanged} conflicts={conflicts}\n";
     private sealed record AlignOptions(string? ReportPath, ImmutableArray<RepoPath> Selectors,
-        ImmutableArray<RepoPath> Adds, ImmutableArray<RepoPath> Retirements, bool RefreshAnnotations);
+        ImmutableArray<RepoPath> Adds, ImmutableArray<RepoPath> Retirements, bool RefreshAnnotations, bool PrepareAdd);
 }

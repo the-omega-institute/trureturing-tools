@@ -16,6 +16,37 @@ public sealed class LedgerAlignWriterTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void PreparedSingleAddProducesTheExactWriteWithoutChangingState(bool existing)
+    {
+        var original = Module("A");
+        using var fixture = new AlignFixture(original with { StatementMaterial = "True = True" });
+        if (existing) fixture.Install(BuildCatalog(original));
+        var before = fixture.Image();
+        var previous = existing ? File.ReadAllText(fixture.StateFile("A")) : null;
+        var plan = fixture.Align("--prepare-add", "--add", PathFor("A"));
+        Assert.True(plan.Success, plan.Error);
+        Assert.Equal(before, fixture.Image());
+        using var json = JsonDocument.Parse(plan.Output);
+        Assert.Equal(PathFor("A"), json.RootElement.GetProperty("module").GetString());
+        Assert.Equal(previous, json.RootElement.GetProperty("previous").GetString());
+        var applied = fixture.Align("--add", PathFor("A"));
+        Assert.True(applied.Success, applied.Error);
+        Assert.Equal(File.ReadAllText(fixture.StateFile("A")), json.RootElement.GetProperty("candidate").GetString());
+    }
+
+    [Fact]
+    public void PreparedAddRejectsUnrelatedSelectionsBeforeWriting()
+    {
+        using var fixture = new AlignFixture(Module("A"), Module("B"));
+        Assert.False(fixture.Align("--prepare-add", "--selector", PathFor("A")).Success);
+        Assert.False(fixture.Align("--prepare-add", "--add", PathFor("A"), "--add", PathFor("B")).Success);
+        Assert.False(fixture.Align("--prepare-add", "--add", PathFor("A"), "--retire-registration", PathFor("B")).Success);
+        Assert.Empty(fixture.Image());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void MissingExplicitModuleSelectionIsRejectedWithoutReadsOrWrites(bool hasFrozenMembers)
     {
         var original = Module("A");
