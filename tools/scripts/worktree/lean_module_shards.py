@@ -1,9 +1,11 @@
 """Plan stable namespace shards and transport their modules' compiler and report outputs."""
 
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
+import errno
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -391,6 +393,27 @@ def lake_seed_module(module):
             and not module.conditional_backends and not module.shared_builds)
 
 
+def require_compiler_restore_space(directory, *, required_bytes=0, budget=None):
+    minimum = int(os.environ.get('LEAN_CACHE_COMPILER_RESTORE_MIN_FREE_MIB', '512'))
+    if minimum < 0:
+        raise ValueError('LEAN_CACHE_COMPILER_RESTORE_MIN_FREE_MIB must be nonnegative')
+    required = minimum * 1024**2 + required_bytes
+    available = shutil.disk_usage(directory).free
+    if budget is not None:
+        available = min(available, budget)
+    if available < required:
+        raise OSError(errno.ENOSPC, f'compiler shard restore needs {required} free bytes, found {available}', directory)
+    return available - required_bytes
+
+
+def stage_artifact(bundle, entry, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with bundle.extractfile(entry) as source, target.open('xb') as output:
+        if copy_chunks(source, output, None) != entry.size:
+            raise ValueError('truncated compiler artifact')
+    target.chmod(entry.mode & 0o777)
+
+
 def stage_report_candidates(stage, destination, names, proofs):
     """Expose authenticated archive bytes to the independent verifier outside Lake's live cache."""
     import fcntl
@@ -446,15 +469,21 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
     indexed = set(descriptor['members'])
     if not wanted <= indexed or not wanted <= modules.keys():
         raise ValueError('requested module is outside the indexed shard or checkout')
-    if (archive.is_symlink() or archive.stat().st_size != descriptor['bytes']
-            or archive_sha(archive, None) != descriptor['sha256']):
-        raise ValueError('shard length or checksum mismatch')
-    if destination.is_symlink() or destination.parent.is_symlink():
-        raise ValueError('unsafe restore destination')
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
-        stage = Path(temporary)
-        with tarfile.open(archive, 'r|gz') as bundle:
+    with ExitStack() as opened:
+        raw = opened.enter_context(os.fdopen(os.open(archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb'))
+        archive_info = os.fstat(raw.fileno())
+        if (not stat.S_ISREG(archive_info.st_mode) or archive_info.st_size != descriptor['bytes']
+                or hashlib.file_digest(raw, 'sha256').hexdigest() != descriptor['sha256']):
+            raise ValueError('shard length or checksum mismatch')
+        raw.seek(0)
+        if destination.is_symlink() or destination.parent.is_symlink():
+            raise ValueError('unsafe restore destination')
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if kind == 'compiler':
+            budget = require_compiler_restore_space(destination.parent)
+            block_size = os.statvfs(destination.parent).f_frsize
+        stage = Path(opened.enter_context(tempfile.TemporaryDirectory(dir=destination.parent)))
+        with tarfile.open(fileobj=raw, mode='r|gz') as bundle:
             entries = iter(bundle)
             header = next(entries, None)
             if (not header or header.name != MANIFEST or not header.isfile()
@@ -530,17 +559,19 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
             for entry in entries:
                 path = safe_path(entry.name)
                 owner = owners.pop(path, None)
-                if owner is None or entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
+                if owner is None or entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or entry.size < 0:
                     raise ValueError('invalid archived compiler artifact: ' + str(path))
                 if owner in selected and path in grouped[owner]:
-                    target = stage / path
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with bundle.extractfile(entry) as source, target.open('xb') as output:
-                        if copy_chunks(source, output, None) != entry.size:
-                            raise ValueError('truncated compiler artifact')
-                    target.chmod(entry.mode & 0o777)
+                    if kind == 'compiler':
+                        # Charge the full expanded entry even if the filesystem reports space optimistically.
+                        allocated = (entry.size + block_size - 1) // block_size * block_size
+                        budget = require_compiler_restore_space(stage, required_bytes=allocated, budget=budget)
+                    stage_artifact(bundle, entry, stage / path)
             if owners:
                 raise ValueError('shard omits indexed compiler artifacts')
+
+        if file_identity(os.fstat(raw.fileno())) != file_identity(archive_info):
+            raise ValueError('shard changed during extraction')
 
         if candidate_layouts:
             # The authenticated archive can describe a historical output set that

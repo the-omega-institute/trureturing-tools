@@ -1,6 +1,7 @@
 """End-to-end compiler shard selection, incremental publication and restart with real Lake artifacts."""
 
 from dataclasses import replace
+import errno
 import hashlib
 import io
 import os
@@ -241,6 +242,21 @@ class LakeSeedRestore(unittest.TestCase):
             self.remote.publication_layout.assert_called_once_with(index['version'], COMPILER_PLAN)
             self.remote.download.assert_called_once()
             self.assertEqual(shard.call_args.kwargs['lake_seeds'], {self.name})
+
+    def test_compiler_disk_floor_includes_download_size_and_cleans_up(self):
+        index = self.release_before_pin_update()
+        index['shards']['D5']['bytes'] = 128
+        dest = self.root / 'build'
+        before = set(self.root.iterdir())
+        space = SimpleNamespace(free=1024**2 + 127)
+        with patch.dict(os.environ, {'LEAN_CACHE_COMPILER_RESTORE_MIN_FREE_MIB': '1'}), \
+             patch.object(cache.shutil, 'disk_usage', return_value=space):
+            with self.assertRaises(OSError) as error:
+                cache.restore_artifacts(self.root, self.modules, index['targets'], index, {self.name},
+                                        self.remote, dest, 'compiler')
+        self.assertEqual(error.exception.errno, errno.ENOSPC)
+        self.remote.download.assert_not_called()
+        self.assertEqual(set(self.root.iterdir()), before)
 
     def test_component_checks_exact_requested_root_before_install_and_can_be_reverted(self):
         index = self.release_before_pin_update()

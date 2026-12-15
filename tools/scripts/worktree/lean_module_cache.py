@@ -22,7 +22,8 @@ import lean_artifact_inventory as inventory
 import lean_compile_layers as compiler
 from lean_cache import binary_platform, publication_mathlib, resolved_mathlib, seed_partitions
 from lean_generation_plan import digest, file_digest, module_settings, write
-from lean_module_shards import DEFAULT_CAPACITY, NAME, lake_seed_module, pack_shard, plan_shards, restore_shard
+from lean_module_shards import (DEFAULT_CAPACITY, NAME, lake_seed_module, pack_shard, plan_shards,
+                                require_compiler_restore_space, restore_shard)
 
 
 SCHEMA = 'lean-module-shards-v1'
@@ -721,6 +722,8 @@ def downloaded_shards(index, selected, kind, remote, temporary):
         try:
             if not set(members) <= set(row['members']) or row.get('artifact_kind') != index.get('kind'):
                 raise ValueError('shard content differs from publication index')
+            if kind == 'compiler':
+                require_compiler_restore_space(temporary, required_bytes=row.get('bytes', 0))
             source = remote.download(row, archive)
         except REPORT_READ_ERRORS:
             for member in members:
