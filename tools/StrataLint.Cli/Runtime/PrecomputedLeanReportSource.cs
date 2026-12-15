@@ -54,19 +54,16 @@ internal sealed class PrecomputedLeanReportSource(string repositoryRoot) : ILean
                     File.Copy(sourcePath + suffix, ReportPath + suffix);
         }
 
-        internal void ValidateForEmission(string? reportWorkspace = null)
+        internal void ValidateForEmission(string reportWorkspace)
         {
             if (string.IsNullOrWhiteSpace(targets))
                 throw new InvalidOperationException("captured report has no explicit Lean target scope");
             foreach (var suffix in Suffixes)
                 if (!File.Exists(ReportPath + suffix))
                     throw new InvalidOperationException("raw Lean report bundle is incomplete at " + sourcePath + suffix);
-            string[] arguments = string.IsNullOrEmpty(reportWorkspace)
-                ? [Path.Combine(repositoryRoot, "tools/scripts/report/lean-report-input.sh"), "verify-scoped",
-                    "--repository", repositoryRoot, "--report", ReportPath, "--targets", targets]
-                : ["--host-root", repositoryRoot, "verify-scoped", ReportPath, targets];
-            var verification = BoundedProcessRunner.Run(string.IsNullOrEmpty(reportWorkspace) ? "/bin/bash" : reportWorkspace,
-                arguments, repositoryRoot, VerificationBudget(new FileInfo(ReportPath).Length), 64 * 1024 * 1024);
+            var verification = BoundedProcessRunner.Run(reportWorkspace,
+                ["--host-root", repositoryRoot, "verify-scoped", ReportPath, targets],
+                repositoryRoot, VerificationBudget(new FileInfo(ReportPath).Length), 64 * 1024 * 1024);
             if (verification.ExitCode != 0)
                 throw new InvalidOperationException(Encoding.UTF8.GetString(verification.StandardError).Trim());
         }

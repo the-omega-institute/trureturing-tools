@@ -239,34 +239,48 @@ public sealed class CurrentDeltaCliContractTests
         }
     }
 
-    [Fact]
-    public void ScopedBatchesCheckMembershipProvenanceAndAgreementOfSharedDependencies()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScopedBatchesCheckMembershipProvenanceAndAgreementOfSharedDependencies(bool withPin)
     {
         using var fixture = new TemporaryDirectory();
         var scripts = Directory.CreateDirectory(Path.Combine(fixture.Path, "tools/scripts/report")).FullName;
-        // Exercise the verifier boundary with an attestation success and failure in this fixture.
         File.WriteAllText(Path.Combine(scripts, "lean-report-input.sh"),
-            "test \"$1\" = verify-scoped && test \"$(cat \"$5.input.attestation\")\" = verified\n");
+            "touch legacy-invoked\n");
         var shared = RawRepositoryEntry.FromText("D5/Shared.lean", "prelude\n");
         var a = RawRepositoryEntry.FromText("D5/A.lean", "prelude\nimport D5.Shared\n");
         var b = RawRepositoryEntry.FromText("D5/B.lean", "prelude\nimport D5.Shared\n");
-        var snapshot = Decode(shared, a, b);
+        var snapshot = withPin
+            ? Decode(shared, a, b, RawRepositoryEntry.FromText(ToolsRelease.PinPath, "{}"))
+            : Decode(shared, a, b);
         var manifest = Path.Combine(fixture.Path, "reports");
         var first = Bundle(a, "D5.A", "shared-evidence");
         var second = Bundle(b, "D5.B", "shared-evidence");
         File.WriteAllText(manifest, first + "\0" + second + "\0");
 
-        var union = ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest);
+        foreach (var invalid in new string?[] { null, "", "verify-report" })
+            Assert.Contains("TRURETURING_ADMISSION_REPORT_WORKSPACE", Assert.Throws<InvalidDataException>(() =>
+                ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest, invalid)).Message);
+        Assert.False(File.Exists(Path.Combine(fixture.Path, "legacy-invoked")));
+        Assert.Empty(ScopedAdmissionReports.Read(fixture.Path, snapshot, [], null, null).Files);
+        Assert.Throws<InvalidDataException>(() => ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A"], null, null));
+        if (OperatingSystem.IsWindows()) return;
+        var verifier = Path.Combine(fixture.Path, "verify-report");
+        ScriptHarnessScratch.WriteExecutableStub(verifier, """
+            test "$1" = --host-root && test "$2" -ef . && test "$3" = verify-scoped &&
+                test "$(cat "$4.input.attestation")" = verified
+            """);
+        var union = ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest, verifier);
         Assert.True(union.IsScoped);
         Assert.Equal(3, union.Files.Count);
-        Assert.Empty(ScopedAdmissionReports.Read(fixture.Path, snapshot, [], null).Files);
-        Assert.Throws<InvalidDataException>(() => ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A"], null));
-        Assert.Throws<InvalidDataException>(() => ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A"], manifest));
+        Assert.False(File.Exists(Path.Combine(fixture.Path, "legacy-invoked")));
+        Assert.Throws<InvalidDataException>(() => ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A"], manifest, verifier));
         File.WriteAllText(second + ".input.attestation", "stale");
-        Assert.Throws<InvalidOperationException>(() => ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest));
+        Assert.Throws<InvalidOperationException>(() => ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest, verifier));
         Bundle(b, "D5.B", "different-evidence");
         Assert.Contains("disagree", Assert.Throws<InvalidDataException>(() =>
-            ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest)).Message);
+            ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest, verifier)).Message);
 
         string Bundle(RawRepositoryEntry owner, string module, string sharedDigest)
         {
