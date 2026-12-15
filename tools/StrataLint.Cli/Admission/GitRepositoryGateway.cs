@@ -258,6 +258,18 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
     public RawRepositorySnapshot ReadCurrentHostProjection(Func<string, bool> readContents) =>
         GitRepositorySnapshotReader.ReadCurrentHost(root, readContents);
 
+    internal RawRepositorySnapshot ReadIssuedHostProjection(Func<string, bool> readContents, string executable)
+    {
+        var result = BoundedProcessRunner.Run(executable, ["inventory-frozen"], root,
+            BoundedProcessRunner.HangDetectionBudget, Array.MaxLength);
+        if (result.ExitCode != 0)
+            throw new InvalidDataException(Encoding.UTF8.GetString(result.StandardError).TrimEnd());
+        var modes = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string?>>(result.StandardOutput,
+            new System.Text.Json.JsonSerializerOptions { AllowDuplicateProperties = false })
+            ?? throw new InvalidDataException("missing Git index modes");
+        return GitRepositorySnapshotReader.ReadIssuedHost(root, readContents, modes);
+    }
+
     public RawRepositorySnapshot ReadCurrentProjection(Func<string, bool> readContents,
         Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null) =>
         GitRepositorySnapshotReader.ReadCurrentProjection(root, readContents, observeContentDigest);
