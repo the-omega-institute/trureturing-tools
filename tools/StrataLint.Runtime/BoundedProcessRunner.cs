@@ -27,13 +27,14 @@ internal static class BoundedProcessRunner
         Stream? standardOutput = null,
         Stream? standardError = null,
         CancellationToken cancellationToken = default,
-        Action<Process>? interruptBeforeKill = null)
+        Action<Process>? interruptBeforeKill = null,
+        Action<Stream, CancellationToken>? writeInput = null)
     {
         var observations = new CompletionObservations();
         var result = RunStreaming(observations, fileName, arguments, workingDirectory, timeout, maximumOutputBytes,
             (stream, cancellation) => ReadLimitedAsync(stream, maximumOutputBytes, cancellation, standardOutput,
                 observations, "stdout"),
-            standardInput, environment, standardError, cancellationToken, interruptBeforeKill);
+            standardInput, environment, standardError, cancellationToken, interruptBeforeKill, writeInput);
         return new ProcessOutput(result.ExitCode, result.StandardOutput, result.StandardError);
     }
 
@@ -65,9 +66,12 @@ internal static class BoundedProcessRunner
         IReadOnlyDictionary<string, string>? environment,
         Stream? standardError,
         CancellationToken cancellationToken,
-        Action<Process>? interruptBeforeKill)
+        Action<Process>? interruptBeforeKill,
+        Action<Stream, CancellationToken>? writeInput = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (writeInput is not null && !standardInput.IsEmpty)
+            throw new ArgumentException("Choose one standard input source.");
         var startInfo = new ProcessStartInfo
         {
             FileName = fileName,
@@ -75,7 +79,7 @@ internal static class BoundedProcessRunner
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            RedirectStandardInput = !standardInput.IsEmpty,
+            RedirectStandardInput = !standardInput.IsEmpty || writeInput is not null,
             CreateNoWindow = true,
         };
         if (environment is not null)
@@ -136,13 +140,19 @@ internal static class BoundedProcessRunner
             stderr = errors;
             stderrObservation = observations.ObserveCompletion(errors, "stderr.complete");
             operation = "stdin.start";
-            stdin = standardInput.IsEmpty
+            stdin = writeInput is not null
+                ? Task.Run(() =>
+                {
+                    using var input = process.StandardInput.BaseStream;
+                    writeInput(input, cancellation.Token);
+                })
+                : standardInput.IsEmpty
                 ? Task.CompletedTask
                 : WriteInputAsync(
                     process.StandardInput.BaseStream,
                     standardInput,
                     ioCancellation, observations);
-            if (standardInput.IsEmpty) observations.Record("stdin", "not-redirected");
+            if (!startInfo.RedirectStandardInput) observations.Record("stdin", "not-redirected");
             operation = "exit-wait.start";
             exitWait = process.WaitForExitAsync(cancellation.Token);
             exitObservation = observations.ObserveCompletion(exitWait, "exit-wait.complete");
@@ -167,7 +177,7 @@ internal static class BoundedProcessRunner
                 operation = "stdin.result";
                 stdin.GetAwaiter().GetResult();
             }
-            catch (IOException) when (process.HasExited)
+            catch (IOException) when (process.HasExited && (writeInput is null || process.ExitCode != 0))
             {
                 // The child owns whether it consumes stdin; preserve its completed verdict.
             }
