@@ -30,7 +30,11 @@ internal static class DagLedgerCommandPreparation
             : repository.ReadCurrentProjection(ReadInput));
         var inventory = Decode(string.IsNullOrEmpty(inventoryTool) ? raw
             : SupplyFrozenInterface(raw, interfaceRoot!, inventoryTool));
-        var scope = LeanReportScope.Create(inventory, requestedTargets, path =>
+        var verifier = leanReportSource is FileLeanReportSource
+            ? Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_MEASUREMENTS") : null;
+        var scope = supplied && verifier is not null && repository is GitRepositoryGateway
+            ? LeanReportScope.CreateIssued(inventory, requestedTargets, interfaceRoot!, verifier)
+            : LeanReportScope.Create(inventory, requestedTargets, path =>
         {
             if (inventory.Files[path].ContentWasRead) return inventory.Files[path];
             var source = Decode(Ask(() => supplied
@@ -41,8 +45,6 @@ internal static class DagLedgerCommandPreparation
         });
         var report = leanReportSource.Load(scope);
         var snapshot = scope.SourceSnapshot;
-        var verifier = leanReportSource is FileLeanReportSource
-            ? Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_MEASUREMENTS") : null;
         var closure = verifier is null ? ValidateLean(snapshot, report)
             : LeanClosureValidator.ValidateIssuedScope(snapshot, report, verifier);
         return new(snapshot, closure, report);
