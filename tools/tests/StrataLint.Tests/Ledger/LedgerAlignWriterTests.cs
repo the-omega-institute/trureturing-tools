@@ -16,6 +16,32 @@ public sealed class FrozenMeasurementEnvironmentCollection;
 [Collection("Frozen measurement environment")]
 public sealed class LedgerAlignWriterTests
 {
+    [Fact]
+    public void IssuedClosureRequiresACompleteReceiptBeforeWrite()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var fixture = new AlignFixture(Module("A"));
+        using var temporary = new TemporaryDirectory();
+        var verifier = Path.Combine(temporary.Path, "closure verifier");
+        File.WriteAllText(verifier, "#!/bin/sh\ncat >/dev/null\nif [ \"$1\" = check-materials ]; then printf 'accepted 1\\n'; fi\n");
+        File.SetUnixFileMode(verifier, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        const string variable = "TRURETURING_DEPOSIT_MEASUREMENTS";
+        var saved = Environment.GetEnvironmentVariable(variable);
+        var before = fixture.Image();
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, verifier);
+            var result = fixture.Align("--add", PathFor("A"));
+            Assert.False(result.Success);
+            Assert.Contains("incomplete Golden scoped closure verification", result.Error, StringComparison.Ordinal);
+            Assert.Equal(before, fixture.Image());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, saved);
+        }
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("accepted 1\\n")]
@@ -611,6 +637,8 @@ public sealed class LedgerAlignWriterTests
     [InlineData("material", "Lean statement material hash mismatch")]
     [InlineData("source-imports", "imports do not match source")]
     [InlineData("statement", "statement identity does not match material")]
+    [InlineData("blank-axiom", "Lean environment report is malformed")]
+    [InlineData("blank-name", "Lean environment report is malformed")]
     [InlineData("axioms", "expected Closed")]
     public void ScopedBundleRetainsSelectedValidationBeforeAnyWrite(string defect, string expectedError)
     {
@@ -824,6 +852,8 @@ public sealed class LedgerAlignWriterTests
                 case "source-imports": module["imports"] = new JsonArray("Mathlib"); break;
                 case "statement": module["declarations"]![0]!["statement_id"] = "sha256:" + new string('0', 64); break;
                 case "axioms": module["declarations"]![0]!["axioms"] = new JsonArray("sorryAx"); break;
+                case "blank-axiom": module["declarations"]![0]!["axioms"] = new JsonArray("\u2003"); break;
+                case "blank-name": module["declarations"]![0]!["name"] = "\t"; break;
                 default: throw new ArgumentException("unknown fixture defect", nameof(defect));
             }
             File.WriteAllBytes(path, StructuredCanonicalWriter.WriteJson(document.ToJsonString()).ToArray());

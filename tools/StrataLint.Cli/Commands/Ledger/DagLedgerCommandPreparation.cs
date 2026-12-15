@@ -41,7 +41,11 @@ internal static class DagLedgerCommandPreparation
         });
         var report = leanReportSource.Load(scope);
         var snapshot = scope.SourceSnapshot;
-        return new(snapshot, ValidateLean(snapshot, report), report);
+        var verifier = leanReportSource is FileLeanReportSource
+            ? Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_MEASUREMENTS") : null;
+        var closure = verifier is null ? ValidateLean(snapshot, report)
+            : LeanClosureValidator.ValidateIssuedScope(snapshot, report, verifier);
+        return new(snapshot, closure, report);
     }
 
     private static bool IsFrozenInterface(string path) =>
