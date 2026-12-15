@@ -1,6 +1,7 @@
 using static StrataLint.TestSupport.TransactionFixture;
 using System.Collections.Immutable;
 using System.Text;
+using System.Text.Json;
 using StrataLint.Cli;
 using StrataLint.Engine;
 
@@ -8,6 +9,41 @@ namespace StrataLint.Tests;
 
 public sealed class DepositHeaderCommandTests
 {
+    [Theory]
+    [InlineData("D5/S0/Carrier/Ring", false, false, true, 0)]
+    [InlineData("D5/S0/Carrier/Other", false, false, true, 1)]
+    [InlineData("D5/S0/Carrier/Other", false, true, true, 0)]
+    [InlineData("not-a-gid", false, false, false, 0)]
+    [InlineData("D5/S0/Carrier/Ring", true, false, true, 1)]
+    public void PrepareReturnsRawInputsEvenWhenSl012Rejects(
+        string gid, bool wrapped, bool duplicate, bool valid, int legacyExit)
+    {
+        var fixture = new RuleFixture();
+        const string declaration = "def goldenRing : Nat := 0\n";
+        var text = wrapped ? SevenLineWrappedDigest(gid, declaration) : ExactSixLineLean(gid + ".goldenRing", declaration);
+        fixture.Files[RuleFixture.RingPath] = text;
+        if (duplicate) fixture.Files["D5/S0/Carrier/Other.lean"] = text;
+        fixture.Files[FrozenStatePath.FromModulePath(RepoPath.CreateKnown(RuleFixture.RingPath)).Value] = "{}\n";
+        var snapshot = UtilityAdmissionTestSupport.Raw(fixture.Files);
+        var repository = new FakeRepositoryGateway(RawChangeSet.Create([RuleFixture.RingPath]), snapshot, snapshot);
+        var report = new FakeLeanReportSource(null);
+        string[] arguments = ["--target", RuleFixture.RingPath, "--protected-base", new string('b', 40)];
+
+        var legacy = DepositHeaderCheckCommand.Run(repository, report, arguments);
+        var result = DepositHeaderCheckCommand.Run(repository, report, [.. arguments, "--prepare-header"]);
+        Assert.Equal(legacyExit, legacy.ExitCode);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.Error);
+        using var json = JsonDocument.Parse(result.Output);
+        var facts = json.RootElement;
+        Assert.Equal(arguments[1], facts.GetProperty("target").GetString());
+        Assert.Equal(arguments[3], facts.GetProperty("protectedBase").GetString());
+        Assert.Equal(text.Split('\n').Take(7), facts.GetProperty("lines").EnumerateArray().Select(line => line.GetString()));
+        Assert.Equal(valid, facts.GetProperty("validGid").GetBoolean());
+        Assert.Equal(duplicate, facts.GetProperty("otherOwner").GetBoolean());
+        Assert.Equal("accepted", facts.GetProperty("utility").GetString());
+        Assert.Equal(0, report.CallCount);
+    }
 
     [Fact]
     public void DepositHeaderCommandEvaluatesRegisteredSl012ForFrozenTargetWithoutLoadingLeanReport()
@@ -151,6 +187,15 @@ public sealed class DepositHeaderUtilityTests
             result.Output);
         Assert.Equal(string.Empty, result.Error);
         Assert.Equal(0, source.CallCount);
+        var raw = UtilityAdmissionTestSupport.Raw(fixture.Files);
+        var repository = new FakeRepositoryGateway(RawChangeSet.Create([RuleFixture.RingPath]), raw,
+            UtilityAdmissionTestSupport.Raw(fixture.Baseline));
+        var prepared = DepositHeaderCheckCommand.Run(repository, source,
+            ["--target", RuleFixture.RingPath, "--protected-base", new string('b', 40), "--prepare-header"]);
+        Assert.Equal(0, prepared.ExitCode);
+        using var json = JsonDocument.Parse(prepared.Output);
+        Assert.Equal("rejected", json.RootElement.GetProperty("utility").GetString());
+        Assert.Equal(result.Output, json.RootElement.GetProperty("detail").GetString());
     }
 
     [Fact]
