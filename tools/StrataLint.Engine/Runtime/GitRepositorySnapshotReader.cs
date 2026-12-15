@@ -27,6 +27,10 @@ internal static class GitRepositorySnapshotReader
         IReadOnlyList<string>? pathspecs = null) =>
         ReadCurrentCore(repositoryRoot, null, null, readContents, pathspecs, expandTools: false);
 
+    internal static RawRepositorySnapshot ReadIssuedHost(string repositoryRoot, Func<string, bool> readContents,
+        IReadOnlyDictionary<string, string?> indexModes) =>
+        ReadCurrentCore(repositoryRoot, null, null, readContents, null, expandTools: false, indexModes: indexModes);
+
     internal static RawRepositorySnapshot ReadCurrentProjection(string repositoryRoot,
         Func<string, bool> readContents, Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null)
     {
@@ -47,11 +51,12 @@ internal static class GitRepositorySnapshotReader
     private static RawRepositorySnapshot ReadCurrentCore(string repositoryRoot, Func<string, bool>? include,
         Action<RawRepositoryEntry>? visit, Func<string, bool>? readContents = null,
         IReadOnlyList<string>? pathspecs = null,
-        Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null, bool expandTools = true)
+        Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null, bool expandTools = true,
+        IReadOnlyDictionary<string, string?>? indexModes = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
         var root = Path.GetFullPath(repositoryRoot);
-        var read = Collect(root, include, visit, readContents, pathspecs, observeContentDigest, expandTools);
+        var read = Collect(root, include, visit, readContents, pathspecs, observeContentDigest, expandTools, indexModes);
         if (pathspecs is not null)
         {
             // A referent that is not itself an enumerated path may lie wholly or partly
@@ -79,11 +84,7 @@ internal static class GitRepositorySnapshotReader
         return RawRepositorySnapshot.Create(read.Entries, read.Inventory.ToImmutable());
     }
 
-    private static (ImmutableArray<RawRepositoryEntry>.Builder Entries,
-        ImmutableArray<RepositoryPathInventoryEntry>.Builder Inventory, HashSet<string> Links, string[] Paths,
-        HashSet<string> InspectedDirectories) Collect(string root, Func<string, bool>? include,
-        Action<RawRepositoryEntry>? visit, Func<string, bool>? readContents, IReadOnlyList<string>? pathspecs,
-        Action<string, ReadOnlyMemory<byte>>? observeContentDigest, bool expandTools)
+    private static IReadOnlyDictionary<string, string?> IndexModes(string root, IReadOnlyList<string>? pathspecs)
     {
         var scopes = EnumerationScopes(pathspecs).ToArray();
         var tracked = GitIndexRepositoryFiles.Read(root, scopes[0]);
@@ -100,17 +101,28 @@ internal static class GitRepositorySnapshotReader
                 }
             }
         }
-        var untracked = new HashSet<string>(StringComparer.Ordinal);
+        var modes = tracked.ToDictionary(item => item.Key, item => (string?)item.Value.Mode, StringComparer.Ordinal);
         foreach (var scope in UntrackedEnumerationScopes(root, pathspecs))
-            untracked.UnionWith(ParseNulStrings(Git(root,
-                ["ls-files", "--others", "--exclude-standard", "-z", .. scope])));
+            foreach (var path in ParseNulStrings(Git(root,
+                         ["ls-files", "--others", "--exclude-standard", "-z", .. scope])))
+                modes.TryAdd(path, null);
+        return modes;
+    }
+
+    private static (ImmutableArray<RawRepositoryEntry>.Builder Entries,
+        ImmutableArray<RepositoryPathInventoryEntry>.Builder Inventory, HashSet<string> Links, string[] Paths,
+        HashSet<string> InspectedDirectories) Collect(string root, Func<string, bool>? include,
+        Action<RawRepositoryEntry>? visit, Func<string, bool>? readContents, IReadOnlyList<string>? pathspecs,
+        Action<string, ReadOnlyMemory<byte>>? observeContentDigest, bool expandTools,
+        IReadOnlyDictionary<string, string?>? indexModes = null)
+    {
+        indexModes ??= IndexModes(root, pathspecs);
         var release = expandTools ? ToolsRelease.Current(root) : null;
         var releasePaths = release?.Files.Keys.Where(path => pathspecs is null || pathspecs.Count == 0
             || pathspecs.Any(selection => MatchesRevisionSelection(path, selection))).ToArray() ?? [];
-        if (releasePaths.Any(tracked.ContainsKey))
+        if (releasePaths.Any(path => indexModes.GetValueOrDefault(path) is not null))
             throw new InvalidDataException("candidate contains both tracked tools and a tools release pin");
-        var paths = tracked.Keys.Concat(releasePaths)
-            .Concat(untracked)
+        var paths = indexModes.Keys.Concat(releasePaths)
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToArray();
@@ -140,10 +152,10 @@ internal static class GitRepositorySnapshotReader
                         throw new InvalidOperationException($"git emitted an invalid repository path: {path}");
                     }
 
-                    if (tracked.TryGetValue(path, out var indexed) && !IsSupportedMode(indexed.Mode))
+                    if (indexModes.GetValueOrDefault(path) is { } mode && !IsSupportedMode(mode))
                     {
                         throw new InvalidOperationException(
-                            $"non-regular repository entry {path} has git mode {indexed.Mode}");
+                            $"non-regular repository entry {path} has git mode {mode}");
                     }
 
                     FileMapSymlinkPolicy.RequirePlainAncestors(root, path, inspectedDirectories);
@@ -167,7 +179,7 @@ internal static class GitRepositorySnapshotReader
             {
                 probe.Failure?.Throw();
                 var path = probe.Path;
-                var indexMode = tracked.TryGetValue(path, out var indexedEntry) ? indexedEntry.Mode : null;
+                var indexMode = indexModes.GetValueOrDefault(path);
                 if (release is not null && release.Files.TryGetValue(path, out var member))
                 {
                     if (probe.LinkTarget is not null || !probe.Exists || probe.Directory || probe.Irregular
