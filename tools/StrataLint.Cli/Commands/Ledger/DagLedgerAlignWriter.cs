@@ -95,7 +95,8 @@ internal static class DagLedgerAlignWriter
             {
                 FrozenStateRecord.ValidateDeclarations(record.Declarations);
                 record.ValidatePairedStatements(truth!.Report.Files[path]);
-                if (!mathlibOnly.Contains(path) && previousPairs.TryGetValue(path, out var pairs) && record.Declarations.Any(declaration =>
+                // The issued writer checks retained measurements against the locked previous state.
+                if (!options.PrepareRepin && !mathlibOnly.Contains(path) && previousPairs.TryGetValue(path, out var pairs) && record.Declarations.Any(declaration =>
                         pairs.Contains(declaration.Identity) && declaration.StrictOmega is null))
                     throw new FormatException($"selector {path.Value} update would discard strict_omega measurement");
             }
@@ -104,6 +105,7 @@ internal static class DagLedgerAlignWriter
                 var plans = selected.Select(path => new
                 {
                     module = path.Value,
+                    mathlib_only = mathlibOnly.Contains(path),
                     previous = Encoding.UTF8.GetString(backups[path]!.Value.AsSpan()),
                     candidate = Encoding.UTF8.GetString(FrozenStateRecord.Encode(
                         planned[path].StatementId, planned[path].Declarations).AsSpan()),

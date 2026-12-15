@@ -16,6 +16,34 @@ public sealed class FrozenMeasurementEnvironmentCollection;
 [Collection("Frozen measurement environment")]
 public sealed class LedgerAlignWriterTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreparedPlanReportsOnlyValidatedMathlibOnlyExceptions(bool mathlibOnly)
+    {
+        var baseline = Module("A");
+        using var first = new AlignFixture(baseline);
+        Assert.True(first.AlignWithMeasurement(["--add", PathFor("A")]).Success);
+        using var fixture = new AlignFixture(baseline with { StatementMaterial = "True = True" });
+        Directory.CreateDirectory(Path.GetDirectoryName(fixture.StateFile("A"))!);
+        File.Copy(first.StateFile("A"), fixture.StateFile("A"));
+        var before = fixture.Image();
+        var plan = fixture.AlignWithMeasurement(["--prepare-repin", "--selector", PathFor("A")], response =>
+        {
+            var module = response[0]!;
+            module["strictEligible"] = false;
+            if (mathlibOnly) module["mathlibOnly"] = new JsonArray(module["module"]!.GetValue<string>());
+            module["declarations"]![0]!.AsObject().Remove("strict_omega");
+        });
+        Assert.True(plan.Success, plan.Error);
+        Assert.Equal(before, fixture.Image());
+        using var json = JsonDocument.Parse(plan.Output);
+        var entry = json.RootElement[0];
+        Assert.Equal(mathlibOnly, entry.GetProperty("mathlib_only").GetBoolean());
+        Assert.Contains("strict_omega", entry.GetProperty("previous").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("strict_omega", entry.GetProperty("candidate").GetString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void PreparedRepinChecksTheDeclaredInterfaceOnAnUnbundledHost()
     {
@@ -53,6 +81,7 @@ public sealed class LedgerAlignWriterTests
         Assert.Equal(before, fixture.Image());
         using var json = JsonDocument.Parse(plan.Output);
         var entries = json.RootElement.EnumerateArray().ToArray();
+        Assert.All(entries, entry => Assert.False(entry.GetProperty("mathlib_only").GetBoolean()));
         string[] names = ["A", "B"];
         Assert.Equal(names.Select(PathFor), entries.Select(item => item.GetProperty("module").GetString()));
         foreach (var (entry, name) in entries.Zip(names))
