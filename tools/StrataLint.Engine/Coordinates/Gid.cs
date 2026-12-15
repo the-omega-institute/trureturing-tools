@@ -223,7 +223,7 @@ public sealed class Gid : IEquatable<Gid>
         }
         else if (rest.Length == 2 && string.Equals(rest[0], "kernels", StringComparison.Ordinal))
         {
-            if (!CamelPattern.IsMatch(module))
+            if (!IsCamel(module))
             {
                 throw new FormatException("Kernel module is not canonical.");
             }
@@ -269,7 +269,7 @@ public sealed class Gid : IEquatable<Gid>
     {
         var rootBucket = rest.Length == 1 && IsSafeSegment(rest[0]);
         var splitBucket = rest.Length == 2
-            && CamelPattern.IsMatch(rest[0])
+            && IsCamel(rest[0])
             && !string.Equals(rest[0], "Notes", StringComparison.OrdinalIgnoreCase)
             && IsSafeSegment(rest[1]);
         if (tag is not null || (!rootBucket && !splitBucket))
@@ -314,7 +314,7 @@ public sealed class Gid : IEquatable<Gid>
         var buckets = parts[1..^1];
         var ordinary = parts.Length >= 3
             && IsStratum(parts[0])
-            && buckets.All(CamelPattern.IsMatch)
+            && buckets.All(IsCamel)
             && HasNoAdjacentRepeat(buckets);
         var special = parts.Length == 2 && IsSpecialZone(parts[0]);
         if (!ordinary && !special)
@@ -323,7 +323,7 @@ public sealed class Gid : IEquatable<Gid>
         }
 
         var final = parts[^1].Split('.');
-        if (final.Length is < 1 or > 2 || !CamelPattern.IsMatch(final[0]))
+        if (final.Length is < 1 or > 2 || !IsCamel(final[0]))
         {
             throw new FormatException("Formal module is not canonical.");
         }
@@ -379,6 +379,10 @@ public sealed class Gid : IEquatable<Gid>
     private static bool IsSpecialZone(string value) =>
         value is "X_Assumptions" or "X_Certificates" or "X_Frontier";
 
+    private static bool IsCamel(string value) =>
+        IssuedCoordinates.Enabled ? IssuedCoordinates.Segment(value, camel: true) : CamelPattern.IsMatch(value);
+
     private static bool IsSafeSegment(string value) =>
-        value is not "." and not ".." && SafeSegmentPattern.IsMatch(value);
+        IssuedCoordinates.Enabled ? IssuedCoordinates.Segment(value, camel: false)
+            : value is not "." and not ".." && SafeSegmentPattern.IsMatch(value);
 }
