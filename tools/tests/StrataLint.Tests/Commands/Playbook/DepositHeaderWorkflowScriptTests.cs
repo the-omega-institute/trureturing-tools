@@ -44,6 +44,14 @@ public sealed class DepositHeaderCommandTests
         Assert.Equal("accepted", facts.GetProperty("utility").GetString());
         Assert.Equal(0, report.CallCount);
 
+        var native = DepositHeaderCheckCommand.Run(repository, report, [.. arguments, "--prepare-header"], includeUtility: true);
+        Assert.Equal(0, native.ExitCode);
+        using var frozen = JsonDocument.Parse(native.Output);
+        Assert.True(frozen.RootElement.GetProperty("inputs").GetProperty("frozen").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, frozen.RootElement.GetProperty("inputs").GetProperty("report").ValueKind);
+        Assert.False(frozen.RootElement.TryGetProperty("utility", out _));
+        Assert.Equal(0, report.CallCount);
+
         var inputs = DepositHeaderCheckCommand.Run(repository, report, [.. arguments, "--prepare-header"], includePeers: true);
         Assert.Equal(0, inputs.ExitCode);
         using var candidate = JsonDocument.Parse(inputs.Output);
@@ -187,6 +195,16 @@ public sealed class DepositHeaderUtilityTests
         Assert.DoesNotContain(repository.ScopedCurrentReads.SelectMany(paths => paths),
             path => path == "docs/develop/theory" || path == "docs/develop/theory/unrelated.md");
         Assert.Empty(repository.CurrentPathSearches);
+        var native = DepositHeaderCheckCommand.Run(repository, source,
+            ["--target", RuleFixture.RingPath, "--protected-base", new string('b', 40), "--prepare-header"], includeUtility: true);
+        Assert.Equal(0, native.ExitCode);
+        using var payload = JsonDocument.Parse(native.Output);
+        var facts = payload.RootElement.GetProperty("inputs");
+        Assert.False(facts.GetProperty("frozen").GetBoolean());
+        var module = Assert.Single(facts.GetProperty("report").EnumerateArray());
+        Assert.Equal(RuleFixture.RingPath, module.GetProperty("path").GetString());
+        Assert.NotEmpty(module.GetProperty("declarations").EnumerateArray());
+        Assert.Equal(kind == "task", facts.GetProperty("tasks").EnumerateArray().Any());
     }
 
     [Fact]
@@ -228,6 +246,12 @@ public sealed class DepositHeaderUtilityTests
         using var json = JsonDocument.Parse(prepared.Output);
         Assert.Equal("rejected", json.RootElement.GetProperty("utility").GetString());
         Assert.Equal(result.Output, json.RootElement.GetProperty("detail").GetString());
+        var native = DepositHeaderCheckCommand.Run(repository, source,
+            ["--target", RuleFixture.RingPath, "--protected-base", new string('b', 40), "--prepare-header"], includeUtility: true);
+        Assert.Equal(0, native.ExitCode);
+        Assert.Equal(0, source.CallCount);
+        using var payload = JsonDocument.Parse(native.Output);
+        Assert.Equal(JsonValueKind.Null, payload.RootElement.GetProperty("inputs").GetProperty("report").ValueKind);
     }
 
     [Fact]

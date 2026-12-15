@@ -11,7 +11,8 @@ internal static class DepositHeaderCheckCommand
         IRepositoryGateway repository,
         ILeanReportSource leanReportSource,
         IReadOnlyList<string> arguments,
-        bool includePeers = false)
+        bool includePeers = false,
+        bool includeUtility = false)
     {
         ArgumentNullException.ThrowIfNull(repository);
         ArgumentNullException.ThrowIfNull(leanReportSource);
@@ -50,7 +51,8 @@ internal static class DepositHeaderCheckCommand
 
             if (prepare)
             {
-                return Prepare(targetFile, protectedBase!, current, baseline, statePath, leanReportSource, includePeers);
+                return Prepare(targetFile, protectedBase!, current, baseline, statePath, leanReportSource,
+                    includePeers || includeUtility, includeUtility);
             }
 
             var context = CurrentRuleContext.Create(current, policy, AcceptedLeanClosure.CreateWithoutReport());
@@ -85,13 +87,36 @@ internal static class DepositHeaderCheckCommand
 
     private static ExplicitCommandResult Prepare(
         RepositoryFile file, string protectedBase, RepositorySnapshot current, RepositorySnapshot baseline,
-        RepoPath statePath, ILeanReportSource source, bool peers)
+        RepoPath statePath, ILeanReportSource source, bool peers, bool includeUtility)
     {
         // Send the original lines even for malformed headers. The packaged caller
         // owns SL-012 and must be able to reject before reporting utility errors.
         var lines = file.Text.Split('\n', 8).Take(7).ToArray();
         var gid = lines[0].StartsWith("/- GID: ", StringComparison.Ordinal)
             ? lines[0]["/- GID: ".Length..].Trim() : string.Empty;
+        var candidates = new List<object>();
+        if (peers)
+        {
+            // The consumer decides which current headers are canonical. A matching
+            // path never needs a peer lookup. Only materialize matching candidates.
+            if (gid.Length != 0 && file.Path.Value != gid + ".lean")
+            {
+                foreach (var (path, candidate) in RepositoryRules.FormalFiles(current))
+                {
+                    if (path.Value == file.Path.Value || !HasGid(candidate, gid)) continue;
+                    candidates.Add(new { path = path.Value, lines = candidate.Text.Split('\n', 8).Take(7) });
+                }
+            }
+            if (includeUtility)
+            {
+                return new ExplicitCommandResult(0, JsonSerializer.Serialize(new
+                {
+                    target = file.Path.Value, protectedBase, lines, peers = candidates,
+                    inputs = UtilityInputs(file, current, baseline, statePath, source),
+                }) + "\n", string.Empty);
+            }
+        }
+
         string utility;
         string detail;
         try
@@ -109,17 +134,6 @@ internal static class DepositHeaderCheckCommand
 
         if (peers)
         {
-            // The consumer decides which current headers are canonical. A matching
-            // path never needs a peer lookup. Only materialize matching candidates.
-            var candidates = new List<object>();
-            if (gid.Length != 0 && file.Path.Value != gid + ".lean")
-            {
-                foreach (var (path, candidate) in RepositoryRules.FormalFiles(current))
-                {
-                    if (path.Value == file.Path.Value || !HasGid(candidate, gid)) continue;
-                    candidates.Add(new { path = path.Value, lines = candidate.Text.Split('\n', 8).Take(7) });
-                }
-            }
             return new ExplicitCommandResult(0, JsonSerializer.Serialize(new
             {
                 target = file.Path.Value, protectedBase, lines, peers = candidates, utility, detail,
@@ -134,6 +148,62 @@ internal static class DepositHeaderCheckCommand
         {
             target = file.Path.Value, protectedBase, lines, validGid, otherOwner, utility, detail,
         }) + "\n", string.Empty);
+    }
+
+    private static object UtilityInputs(RepositoryFile file, RepositorySnapshot current,
+        RepositorySnapshot baseline, RepoPath statePath, ILeanReportSource source)
+    {
+        var frozen = baseline.Files.ContainsKey(statePath);
+        var previous = !frozen && baseline.Files.TryGetValue(file.Path, out var old) ? old.Text : null;
+        LeanAxiomReport? report = null;
+        var modules = new HashSet<RepoPath> { file.Path };
+        var readTasks = false;
+        // Avoid opening the report for a protected pin or a malformed utility.
+        // Both the original text and the report facts go to the Rust consumer.
+        if (!frozen && RepositoryRules.TryHeader(file.Text, out var header)
+            && UtilitySyntax.TryParse(header.Utility, out var parsed, out _))
+        {
+            foreach (var gid in UtilityDeclarationValidator.DeclarationReferences(parsed!))
+                modules.Add(gid.Path);
+            readTasks = parsed!.BasisTarget?.Kind == UtilityTargetKind.Task;
+            try
+            {
+                report = LeanReportSourceScope.Load(source, current, [file.Path]);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or FormatException
+                or ArgumentException or IOException or InvalidDataException)
+            {
+                // Absent report and absent module produce different diagnostics.
+            }
+        }
+        var tasks = new List<object>();
+        if (report is not null && readTasks)
+        {
+            foreach (var (path, module) in RepositoryRules.FormalFiles(current))
+            {
+                foreach (var code in UtilityDeclarationValidator.TaskDeclarations(module))
+                    tasks.Add(new { path = path.Value, code });
+            }
+        }
+        return new
+        {
+            frozen, previous, tasks, current = frozen ? null : file.Text,
+            report = report?.Files.Where(pair => modules.Contains(pair.Key)).Select(pair => new
+            {
+                path = pair.Key.Value,
+                error = pair.Value.Error is not null,
+                declarations = pair.Value.Declarations.Select(declaration => new
+                {
+                    name = declaration.Name, kind = declaration.Kind,
+                    included = declaration.IncludeInStatement, axioms = declaration.Axioms,
+                }),
+                refutation = pair.Value.Refutation is { } evidence ? new
+                {
+                    claim = evidence.ClaimGid, result = evidence.ResultGid,
+                    closed = evidence.IsClosedNegation,
+                } : null,
+            }),
+        };
     }
 
     private static bool HasGid(RepositoryFile candidate, string gid)

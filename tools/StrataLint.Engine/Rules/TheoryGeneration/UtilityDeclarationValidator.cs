@@ -190,9 +190,8 @@ internal static partial class UtilityDeclarationValidator
         {
             if (!path.Value.StartsWith("D5/", StringComparison.Ordinal)
                 || !path.Value.EndsWith(".lean", StringComparison.Ordinal)) continue;
-            foreach (Match match in TaskDeclarationPattern().Matches(file.Text))
+            foreach (var id in TaskDeclarations(file))
             {
-                var id = match.Groups["case"].Value;
                 if (owners.TryGetValue(id, out var owner) && owner != path)
                     throw new FormatException($"TASK case {id} has multiple owners");
                 owners[id] = path;
@@ -200,6 +199,9 @@ internal static partial class UtilityDeclarationValidator
         }
         return owners.ContainsKey(task);
     }
+
+    internal static IEnumerable<string> TaskDeclarations(RepositoryFile file) =>
+        TaskDeclarationPattern().Matches(file.Text).Select(match => match.Groups["case"].Value);
 
     [GeneratedRegex("TASK (?<case>D5-T[0-9]{4})", RegexOptions.CultureInvariant)]
     private static partial Regex TaskDeclarationPattern();
