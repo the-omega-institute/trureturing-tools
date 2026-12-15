@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
 using StrataLint.Engine;
+using StrataLint.Runtime;
 using StrataLint.Scribe;
 
 namespace StrataLint.Cli;
@@ -41,6 +42,8 @@ internal static class ScopedAdmissionReports
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var files = new Dictionary<string, LeanFileReport>(StringComparer.Ordinal);
         var digests = new Dictionary<RepoPath, string>();
+        var repeated = new List<string[]>();
+        var issued = Environment.GetEnvironmentVariable("TRURETURING_NATIVE_REPORT_AGREEMENT") == "1";
         var reportSnapshot = paths.Length > 0 && sourceChanges is not null
             ? InstalledReportDependencySources.Read(repositoryRoot, snapshot, sourceChanges) : snapshot;
         foreach (var path in paths)
@@ -70,13 +73,28 @@ internal static class ScopedAdmissionReports
                     ?? throw new InvalidDataException("missing scoped report module digest");
                 if (digests.TryAdd(source, digest))
                     files.Add(source.Value, row);
+                else if (issued)
+                    repeated.Add([source.Value, digests[source], digest]);
                 else if (!string.Equals(digests[source], digest, StringComparison.Ordinal))
                     throw new InvalidDataException("scoped reports disagree on " + source.Value);
             }
         }
-        if (!seen.SetEquals(expected))
+        if (issued && (paths.Length > 0 || expected.Count > 0))
+            CheckAgreement(repositoryRoot, expected, seen, repeated);
+        else if (!seen.SetEquals(expected))
             throw new InvalidDataException("scoped Lean report is missing roots: " + string.Join(", ", expected.Except(seen).Order(StringComparer.Ordinal)));
         return LeanAxiomReport.CreateScoped(files);
+    }
+
+    private static void CheckAgreement(string root, ImmutableHashSet<string> requested,
+        HashSet<string> observed, List<string[]> repeated)
+    {
+        var program = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "trureturing-admission"));
+        var request = JsonSerializer.SerializeToUtf8Bytes(new { requested, observed, repeated });
+        var result = BoundedProcessRunner.Run(program, ["report-agreement"], root,
+            BoundedProcessRunner.HangDetectionBudget, 1024 * 1024, request);
+        if (result.ExitCode != 0)
+            throw new InvalidDataException(StrictUtf8.GetString(result.StandardError).TrimEnd());
     }
 
     private static string[] ReadManifest(string manifest)
