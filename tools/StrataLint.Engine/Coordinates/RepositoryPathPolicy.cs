@@ -1,9 +1,60 @@
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
 namespace StrataLint.Engine;
 
 internal sealed record RepositoryPathIssue(RuleId RuleId, string Path, string Message);
+
+internal static class IssuedCoordinates
+{
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    private delegate uint Evaluate(uint operation, string value, int length, int count, uint flags);
+
+    private static readonly Evaluate? Invoke = Load();
+
+    private static Evaluate? Load()
+    {
+        if (Environment.GetEnvironmentVariable("TRURETURING_NATIVE_COORDINATES") != "1") return null;
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        return Marshal.GetDelegateForFunctionPointer<Evaluate>(
+            NativeLibrary.GetExport(library, "trureturing_coordinates_v1"));
+    }
+
+    internal static bool Enabled => Invoke is not null;
+
+    internal static uint Entry(string path, ImmutableArray<FileMapEntry> matches)
+    {
+        var flags = matches is [var entry]
+            ? (entry.Pattern == path ? 1u : 0)
+                | (entry.Kind == FileMapKind.Truth ? 2u : 0)
+                | (entry.AdmissionPlane == FileMapAdmissionPlane.Content ? 4u : 0)
+                | (entry.ConsumedBy.Contains("Lean") ? 8u : 0)
+                | (entry.VerifiedBy.Contains("lean-build") ? 16u : 0)
+                | (entry.RuntimeDisposition == "committed-source" ? 32u : 0)
+            : 0u;
+        return Invoke!(0, path, path.Length, matches.Length, flags);
+    }
+
+    internal static bool Segment(string value, bool camel) =>
+        Invoke!(camel ? 2u : 1u, value, value.Length, 0, 0) switch
+        {
+            0 => false,
+            1 => true,
+            _ => throw new InvalidDataException("invalid native coordinate segment decision"),
+        };
+
+    internal static string? Scope(string zone, int depth, bool controlled) =>
+        Invoke!(3, zone, zone.Length, depth, controlled ? 1u : 0u) switch
+        {
+            0 => null,
+            1 => "experiments",
+            2 => "kernels",
+            3 => "special",
+            4 => "formal",
+            _ => throw new InvalidDataException("invalid native Evidence scope"),
+        };
+}
 
 [FindingEdgeProvider(15)]
 internal static partial class RepositoryPathPolicy
@@ -130,6 +181,21 @@ internal static partial class RepositoryPathPolicy
     internal static RepositoryPathIssue? Validate(RepoPath path, ValidatedPolicy policy)
     {
         var value = path.Value;
+        if (IssuedCoordinates.Enabled)
+        {
+            var rows = policy.Manifest.Match(value);
+            return IssuedCoordinates.Entry(value, rows) switch
+            {
+                0 => null,
+                1 => ValidateSemanticPath(path, policy),
+                2 => Sl000(value, ExperimentalMaterialsMessage),
+                3 => Sl000(value, $"path must match exactly one FILEMAP entry; matches={rows.Length}"),
+                4 => Sl000(value, "root files and agent charters require an exact FILEMAP entry"),
+                5 => Sl000(value, "strict sources must be Lean-verified mathematical source files"),
+                _ => throw new InvalidDataException("invalid native repository entry decision"),
+            };
+        }
+
         if (IsExperimentalMaterialPath(value))
             return Sl000(value, ExperimentalMaterialsMessage);
         var matches = policy.Manifest.Match(value);
@@ -163,6 +229,12 @@ internal static partial class RepositoryPathPolicy
             && !value.StartsWith("Golden/", StringComparison.Ordinal))
             return null;
 
+        return ValidateSemanticPath(path, policy);
+    }
+
+    private static RepositoryPathIssue? ValidateSemanticPath(RepoPath path, ValidatedPolicy policy)
+    {
+        var value = path.Value;
         if (value.StartsWith("Reg/", StringComparison.Ordinal))
         {
             return IsDeclarationSourcePath(value, policy)
@@ -335,6 +407,15 @@ internal static partial class RepositoryPathPolicy
         }
 
         var coordinates = evidence.Coordinates.Values;
+        var controlled = coordinates.Length >= 3
+            && Enum.TryParse<Stratum>(coordinates[0], ignoreCase: false, out var parsedStratum)
+            && DomainId.TryCreate(coordinates[1], out var domainId)
+            && policy.Domains.TryGetValue(domainId, out var registeredStratum)
+            && registeredStratum == parsedStratum;
+        if (IssuedCoordinates.Enabled)
+            return IssuedCoordinates.Scope(coordinates[0], coordinates.Length, controlled) is { } selected
+                && artifact.PathSelectors.Contains(selected);
+
         string scope;
         if (coordinates is ["experiments", _])
         {
@@ -349,13 +430,7 @@ internal static partial class RepositoryPathPolicy
         {
             scope = "special";
         }
-        else if (coordinates.Length >= 3
-            && coordinates[0] is var stratum
-            && coordinates[1] is var domain
-            && Enum.TryParse<Stratum>(stratum, ignoreCase: false, out var parsedStratum)
-            && DomainId.TryCreate(domain, out var domainId)
-            && policy.Domains.TryGetValue(domainId, out var registeredStratum)
-            && registeredStratum == parsedStratum)
+        else if (controlled)
         {
             scope = "formal";
         }
