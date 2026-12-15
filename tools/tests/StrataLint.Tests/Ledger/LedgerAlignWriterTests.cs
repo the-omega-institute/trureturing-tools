@@ -15,6 +15,43 @@ public sealed class LedgerAlignWriterTests
 {
     [Theory]
     [InlineData("")]
+    [InlineData("accepted 1\\n")]
+    public void IssuedMaterialVerifierMustAcknowledgeEveryDeclaration(string reply)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var fixture = new AlignFixture(Module("A"), Module("B"));
+        using var temporary = new TemporaryDirectory();
+        var verifier = Path.Combine(temporary.Path, "material verifier");
+        File.WriteAllText(verifier, $"#!/bin/sh\ncat >/dev/null\nprintf '{reply}'\n");
+        File.SetUnixFileMode(verifier, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        const string variable = "TRURETURING_DEPOSIT_MEASUREMENTS";
+        var saved = Environment.GetEnvironmentVariable(variable);
+        var before = fixture.Image();
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, verifier);
+            var result = fixture.Align("--add", PathFor("A"), "--add", PathFor("B"));
+            Assert.False(result.Success);
+            Assert.Contains("incomplete Golden material verification", result.Error, StringComparison.Ordinal);
+            Assert.Equal(before, fixture.Image());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, saved);
+        }
+    }
+
+    [Fact]
+    public void StatementMaterialCanSplitSupplementaryScalarsAcrossBuffers()
+    {
+        var text = new string('a', 65535) + "\U0001D538\u03B1\\\"\r\n\u0001\u00A0\u2028\uE000";
+        using var fixture = new AlignFixture(Module("A") with { StatementMaterial = text });
+        var result = fixture.Align("--add", PathFor("A"));
+        Assert.True(result.Success, result.Error);
+    }
+
+    [Theory]
+    [InlineData("")]
     [InlineData("accepted\\n")]
     public void IssuedVerifierMustAcknowledgeEveryModule(string reply)
     {
