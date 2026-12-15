@@ -27,8 +27,33 @@ internal static class RegManifestAgreement
         workspace + (workspace == Inspector ? "/lakefile.lean" : "/lakefile.toml");
 
     internal static string? ValidateHost(string? rootManifest, string? hostManifest, bool hasLakefile,
-        string workspace = RegInspector) =>
-        ValidatePackage(rootManifest, hostManifest, hasLakefile, "../../.lake/packages",
+        string workspace = RegInspector)
+    {
+        if (Environment.GetEnvironmentVariable("TRURETURING_INSPECTOR_AGREEMENT") is { } command)
+        {
+            var input = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                workspace, root = rootManifest, manifest = hostManifest, lakefile = hasLakefile,
+            });
+            try
+            {
+                if (!Path.IsPathFullyQualified(command))
+                    return "REG-MANIFEST-INVALID: missing installed Inspector agreement command";
+                var result = BoundedProcessRunner.Run(command, ["inspector-manifest"], AppContext.BaseDirectory,
+                    BoundedProcessRunner.HangDetectionBudget, 64 * 1024, input);
+                if (result.ExitCode == 0 && result.StandardOutput.Length == 0 && result.StandardError.Length == 0)
+                    return null;
+                var message = Encoding.UTF8.GetString(result.StandardError).Trim();
+                return result.ExitCode == 1 && message.StartsWith("REG-MANIFEST-", StringComparison.Ordinal)
+                    ? message : "REG-MANIFEST-INVALID: invalid Inspector agreement result";
+            }
+            catch (Exception error) when (error is IOException or Win32Exception or InvalidOperationException
+                or UnauthorizedAccessException or TimeoutException)
+            {
+                return "REG-MANIFEST-INVALID: cannot run the installed Inspector agreement command: " + error.Message;
+            }
+        }
+        return ValidatePackage(rootManifest, hostManifest, hasLakefile, "../../.lake/packages",
             workspace switch
             {
                 RegInspector => [("reg", "../../Reg", "lakefile.toml", false),
@@ -40,6 +65,7 @@ internal static class RegManifestAgreement
                 InspectorInterface => [("trureturing", "../..", "lakefile.toml", false)],
                 _ => throw new ArgumentOutOfRangeException(nameof(workspace)),
             }, inspectorWorkspace: workspace);
+    }
 
     // A path package listed by the root manifest may reach Reg through `trureturing`;
     // Lake then records it once as an inherited Reg entry relative to the Reg directory.
