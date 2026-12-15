@@ -145,6 +145,46 @@ public partial record LeanValidationOutcome
 
 public static class LeanClosureValidator
 {
+    internal static AcceptedLeanClosure ValidateIssuedScope(
+        RepositorySnapshot snapshot, LeanAxiomReport report, string verifier)
+    {
+        if (!report.IsScoped || !Path.IsPathFullyQualified(verifier) || !File.Exists(verifier))
+            throw new InvalidOperationException("missing installed Golden scoped closure verifier");
+        var result = StrataLint.Runtime.BoundedProcessRunner.Run(verifier, ["check-scoped-closure"],
+            Directory.GetCurrentDirectory(), StrataLint.Runtime.BoundedProcessRunner.HangDetectionBudget,
+            1024 * 1024, writeInput: (input, cancellation) =>
+            {
+                foreach (var (path, row) in report.Files)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    var present = snapshot.Files.TryGetValue(path, out var file);
+                    JsonSerializer.Serialize(input, new
+                    {
+                        path = path.Value,
+                        present,
+                        read = file is not null && !file.RawBytes.IsDefault,
+                        imports = row.Imports,
+                        declarations = row.Declarations.Select(d => new
+                        {
+                            name = d.Name,
+                            name_key = d.NameKey,
+                            kind = d.Kind,
+                            type_sha256 = d.StatementTypeAddress,
+                            statement_id = d.PrecomputedStatementId,
+                            axioms = d.Axioms,
+                        }),
+                    });
+                    input.WriteByte(10);
+                }
+            });
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException(System.Text.Encoding.UTF8.GetString(result.StandardError));
+        var receipt = FormattableString.Invariant($"accepted {report.Files.Count}\n");
+        if (!result.StandardOutput.AsSpan().SequenceEqual(System.Text.Encoding.UTF8.GetBytes(receipt)))
+            throw new InvalidOperationException("incomplete Golden scoped closure verification");
+        return AcceptedLeanClosure.Create(report);
+    }
+
     public static LeanValidationOutcome Validate(RepositorySnapshot snapshot, LeanAxiomReport report)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
