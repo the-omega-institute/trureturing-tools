@@ -109,21 +109,24 @@ internal sealed partial class ProductionCliEnvironment
         observations.IsDefaultOrEmpty ? "" : JsonSerializer.Serialize(new { diagnostics = observations }) + "\n";
 
     private static ExplicitCommandResult RenderStage(RuleExecutionOutcome result,
-        ImmutableArray<Diagnostic> planeObservations = default)
+        ImmutableArray<Diagnostic> planeObservations = default, bool reportBlockingFindings = false)
     {
         if (result is RuleExecutionOutcome.InfrastructureFailure failure)
             return new(2, RenderPlaneObservations(planeObservations), failure.Message + "\n");
         var rules = ((RuleExecutionOutcome.Completed)result).Capability;
-        var blocked = rules.Diagnostics.Any(d => d.AdmissionEffect is AdmissionEffect.Block
+        var blocking = rules.Diagnostics.Where(d => d.AdmissionEffect is AdmissionEffect.Block
             || d.AdmissionEffect is AdmissionEffect.HumanGate && d.RuleId != RuleId.CreateKnown(22));
         var annotated = rules.Diagnostics.Any(d => d.RuleId == RuleId.CreateKnown(22) && d.AdmissionEffect is AdmissionEffect.HumanGate);
-        return new(blocked ? 1 : annotated ? 3 : 0, JsonSerializer.Serialize(new
+        // GitHub Actions can also recognize legacy commands in the middle of a line.
+        var error = reportBlockingFindings ? string.Concat(blocking.Select(d => d.Render()
+            .ReplaceLineEndings(" ").Replace("##[", @"##\u005B", StringComparison.Ordinal) + "\n")) : "";
+        return new(blocking.Any() ? 1 : annotated ? 3 : 0, JsonSerializer.Serialize(new
         {
             executed = rules.ExecutedRules.Select(id => id.Value),
             skipped = rules.SkippedRules.Select(id => id.Value),
             deferred = rules.DeferredRules,
             diagnostics = planeObservations.IsDefaultOrEmpty ? rules.Diagnostics : rules.Diagnostics.AddRange(planeObservations),
-        }) + "\n", "");
+        }) + "\n", error);
     }
 
     private static bool Blocked(RuleExecutionOutcome outcome) =>
