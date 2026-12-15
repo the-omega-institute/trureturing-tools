@@ -42,6 +42,7 @@ lines = [line for line in lines if not any(f'pattern = "{path}"' in line for pat
 lines = [line for line in lines if 'pattern = "tools/scripts/agent/' not in line]
 for retired in (
         "tools/ARCHITECTURE.md",
+        "tools/StrataLint.Cli/Commands/Worktrees/**/*.cs",
         "tools/scripts/**/*.c",
         "tools/scripts/**/*.metal",
         "tools/scripts/**/*.txt",
@@ -63,6 +64,7 @@ for retired in (
         "tools/scripts/workflow/ci_required.py",
         "tools/scripts/workflow/test_ci_checks.py",
         "tools/scripts/workflow/test_ci_compute.py",
+        "tools/scripts/workflow/playbook-workflows.sh",
         "tools/scripts/workflow/test_ci_contract.py",
         "tools/scripts/workflow/test_ci_detect.py",
         "tools/scripts/workflow/test_ci_required.py",

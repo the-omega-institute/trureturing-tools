@@ -347,7 +347,10 @@ public sealed partial class MakeWorkflowTests
         Assert.True(
             File.Exists(Path.Combine(root, RendererContractUpdateScriptPath)),
             $"{RendererContractUpdateScriptPath} is named by the update-renderer-contract recipe but is absent");
-        Assert.Contains("$(HERE)/scripts/clean-lanes.sh", Recipe(makefile, "clean-lanes"), StringComparison.Ordinal);
+        var cleanup = string.Join("\n", RecipeLines(makefile, "clean-lanes"));
+        Assert.Contains("scripts/clean-lanes.sh", cleanup, StringComparison.Ordinal);
+        Assert.Contains("args+=(--force)", cleanup, StringComparison.Ordinal);
+        Assert.Contains("$(origin FORCE)", makefile, StringComparison.Ordinal);
         Assert.DoesNotContain("refactor-p0-0-gate-authority", makefile, StringComparison.Ordinal);
         Assert.DoesNotContain("--old-build", makefile, StringComparison.Ordinal);
         Assert.DoesNotContain("OUT ?=", makefile, StringComparison.Ordinal);

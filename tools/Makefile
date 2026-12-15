@@ -27,22 +27,22 @@ CHECK_FAST_FILTER := FullyQualifiedName~StrataLint.Tests.CapacityAuditCommandTes
 .PHONY: research-readouts research-readouts-test compiled-dependencies compiled-dependencies-test help dotnet check-fast test selftest compiled-judge-test compile-proof filemap-conform capacity-audit update-renderer-contract clean-lanes clean-all worktree-maintenance-install worktree-maintenance-uninstall worktree-maintenance-notify worktree-maintenance-run worktree-maintenance-status
 
 worktree-maintenance-install:
-	@python3 -B "$(HERE)/scripts/worktree/worktree_maintenance.py" --source "$(REPOSITORY)" $(patsubst worktree-maintenance-%,%,$@)
+	@$(MAKE) --no-print-directory -C "$(REPOSITORY)" "$@"
 
 worktree-maintenance-uninstall:
-	@python3 -B "$(HERE)/scripts/worktree/worktree_maintenance.py" --source "$(REPOSITORY)" $(patsubst worktree-maintenance-%,%,$@)
+	@$(MAKE) --no-print-directory -C "$(REPOSITORY)" "$@"
 
 worktree-maintenance-notify:
-	@python3 -B "$(HERE)/scripts/worktree/worktree_maintenance.py" --source "$(REPOSITORY)" $(patsubst worktree-maintenance-%,%,$@)
+	@$(MAKE) --no-print-directory -C "$(REPOSITORY)" "$@"
 
 worktree-maintenance-run:
-	@python3 -B "$(HERE)/scripts/worktree/worktree_maintenance.py" --source "$(REPOSITORY)" $(patsubst worktree-maintenance-%,%,$@)
+	@$(MAKE) --no-print-directory -C "$(REPOSITORY)" "$@"
 
 worktree-maintenance-status:
-	@python3 -B "$(HERE)/scripts/worktree/worktree_maintenance.py" --source "$(REPOSITORY)" $(patsubst worktree-maintenance-%,%,$@)
+	@$(MAKE) --no-print-directory -C "$(REPOSITORY)" "$@"
 
 help:
-	@printf '%s\n' 'make -C tools worktree-maintenance-install  Install one clone-local launchd/systemd user maintenance service' 'make -C tools worktree-maintenance-notify   Queue a maintenance event without waiting' 'make -C tools worktree-maintenance-run      Run one exclusive maintenance sweep' 'make -C tools worktree-maintenance-status   Read service, result and pending-event state' 'make -C tools worktree-maintenance-uninstall  Remove the clone-local user service' 'make -C tools help                         Show this target list' 'make -C tools compiled-dependencies <request.json  Build and read a finite compiled declaration domain; DEPENDENCY_NO_BUILD=1 reports unverified/missing artifacts' 'make -C tools compiled-dependencies-test   Finite dependency graph and missing-state protocol tests' 'make -C tools research-readouts AS_OF=UTC [ISSUES="N N"]  Recompute issue-backed research readings; stdin snapshots when ISSUES is absent' 'make -C tools research-readouts-test       Strict preregistration, score and five-mode tests' 'make -C tools filemap-conform [FILEMAP_SCOPE=path | FILEMAP_PRODUCER=name]  Build and run standalone FileMap' 'make -C tools dotnet [DOTNET_PROJECT=tools/path.csproj]  Restore and build the selected project or full solution with warnings as errors' 'make -C tools compiled-judge-test          Run the compiled judge regressions in a consumer checkout' 'make -C tools check-fast                   Run the required fast repository structure checks' 'make -C tools test                         Run the full .NET harness test suite' 'make -C tools compile-proof PROOF=capability-proof|banned-api-proof  Verify one expected compiler rejection' 'make -C tools selftest                     Run deterministic StrataLint selftest' 'make -C tools capacity-audit [REPOSITORY=path]  Audit the current git index against repository capacity limits' 'make -C tools update-renderer-contract     Update the fixed synthetic renderer contract' 'make -C tools clean-lanes [BASE=origin/dev] [FORCE=1]  Preview (dry-run) registered worktrees older than 6h by HEAD committer time; FORCE=1 executes. Strictly newer/equal trees are retained; dirty or unfinished bytes may be discarded by native forced removal and branch refs remain. Main and identity protection stay in force.' 'make -C tools clean-all [FORCE=1] [CLEAN_MIN_AGE_HOURS=24] [VERBOSE=1]  Preview Codex, sshx, temporary artifacts and sibling worktree remnants (24h default), plus registered worktrees (HEAD commit age strictly greater than 6h); FORCE=1 deletes; optional CLEAN_CODEX_HOME, CLEAN_SSHX_HOME, CLEAN_TMP_ROOT'
+	@printf '%s\n' 'make -C tools worktree-maintenance-install  Install one clone-local launchd/systemd user maintenance service' 'make -C tools worktree-maintenance-notify   Queue a maintenance event without waiting' 'make -C tools worktree-maintenance-run      Run one exclusive maintenance sweep' 'make -C tools worktree-maintenance-status   Read service, result and pending-event state' 'make -C tools worktree-maintenance-uninstall  Remove the clone-local user service' 'make -C tools help                         Show this target list' 'make -C tools compiled-dependencies <request.json  Build and read a finite compiled declaration domain; DEPENDENCY_NO_BUILD=1 reports unverified/missing artifacts' 'make -C tools compiled-dependencies-test   Finite dependency graph and missing-state protocol tests' 'make -C tools research-readouts AS_OF=UTC [ISSUES="N N"]  Recompute issue-backed research readings; stdin snapshots when ISSUES is absent' 'make -C tools research-readouts-test       Strict preregistration, score and five-mode tests' 'make -C tools filemap-conform [FILEMAP_SCOPE=path | FILEMAP_PRODUCER=name]  Build and run standalone FileMap' 'make -C tools dotnet [DOTNET_PROJECT=tools/path.csproj]  Restore and build the selected project or full solution with warnings as errors' 'make -C tools compiled-judge-test          Run the compiled judge regressions in a consumer checkout' 'make -C tools check-fast                   Run the required fast repository structure checks' 'make -C tools test                         Run the full .NET harness test suite' 'make -C tools compile-proof PROOF=capability-proof|banned-api-proof  Verify one expected compiler rejection' 'make -C tools selftest                     Run deterministic StrataLint selftest' 'make -C tools capacity-audit [REPOSITORY=path]  Audit the current git index against repository capacity limits' 'make -C tools update-renderer-contract     Update the fixed synthetic renderer contract' 'make -C tools clean-lanes [BASE=origin/dev] [FORCE=1]  Preview (dry-run) registered worktrees older than 6h by HEAD committer time; FORCE=1 executes. Strictly newer/equal trees are retained; Chrono preserves locked and dirty trees, branch refs and the main checkout.' 'make -C tools clean-all [FORCE=1] [CLEAN_MIN_AGE_HOURS=24] [VERBOSE=1]  Preview Codex, sshx, temporary artifacts and sibling worktree remnants (24h default), plus registered worktrees (HEAD commit age strictly greater than 6h); FORCE=1 deletes; optional CLEAN_CODEX_HOME, CLEAN_SSHX_HOME, CLEAN_TMP_ROOT'
 
 dotnet:
 	@/bin/bash "$(HERE)/scripts/dotnet-build.sh" "$${DOTNET_PROJECT}"
@@ -77,8 +77,12 @@ capacity-audit:
 update-renderer-contract:
 	@/bin/bash "$(HERE)/scripts/update-renderer-contract.sh"
 
+clean-lanes: export CLEAN_LANES_BASE := $(value BASE)
+clean-lanes: export CLEAN_LANES_FORCE := $(if $(filter command line,$(origin FORCE)),$(value FORCE),0)
 clean-lanes:
-	@/bin/bash "$(HERE)/scripts/clean-lanes.sh" --base "$(BASE)" $(if $(filter 1,$(FORCE)),--force,)
+	@args=(--base "$$CLEAN_LANES_BASE"); \
+	case "$$CLEAN_LANES_FORCE" in 0) ;; 1) args+=(--force);; *) echo 'FORCE must be 0 or 1' >&2; exit 2;; esac; \
+	exec /bin/bash "$(HERE)/scripts/clean-lanes.sh" "$${args[@]}"
 
 clean-all:
 	@args=(clean --repository "$$HOST_CLEAN_REPOSITORY" --base "$$HOST_CLEAN_BASE" --min-age-hours "$$HOST_CLEAN_MIN_AGE_HOURS" --codex-home "$$HOST_CLEAN_CODEX_HOME" --sshx-home "$$HOST_CLEAN_SSHX_HOME"); case "$$HOST_CLEAN_FORCE" in 0) ;; 1) args+=(--delete);; *) echo 'FORCE must be 0 or 1' >&2; exit 64;; esac; case "$$HOST_CLEAN_VERBOSE" in 0) ;; 1) args+=(--verbose);; *) echo 'VERBOSE must be 0 or 1' >&2; exit 64;; esac; if test -n "$$HOST_CLEAN_TMP_ROOT"; then args+=(--tmp-root "$$HOST_CLEAN_TMP_ROOT"); fi; exec python3 -B "$(HERE)/scripts/host-cleanup.py" "$${args[@]}"
@@ -88,7 +92,7 @@ clean-all: export HOST_CLEAN_MIN_AGE_HOURS := $(value CLEAN_MIN_AGE_HOURS)
 clean-all: export HOST_CLEAN_CODEX_HOME := $(CLEAN_CODEX_HOME)
 clean-all: export HOST_CLEAN_SSHX_HOME := $(CLEAN_SSHX_HOME)
 clean-all: export HOST_CLEAN_TMP_ROOT := $(value CLEAN_TMP_ROOT)
-clean-all: export HOST_CLEAN_FORCE := $(value FORCE)
+clean-all: export HOST_CLEAN_FORCE := $(if $(filter command line,$(origin FORCE)),$(value FORCE),0)
 clean-all: export HOST_CLEAN_VERBOSE := $(value VERBOSE)
 
 unexport REQUESTS

@@ -133,28 +133,27 @@ public sealed partial class MakeWorkflowTests
         var root = TestRepositoryLayout.FindRoot();
         var script = File.ReadAllText(Path.Combine(root, WorktreeInitScriptPath));
         var dirnameIndex = script.IndexOf("dirname", StringComparison.Ordinal);
-        var dotnetIndex = script.IndexOf("exec dotnet run", StringComparison.Ordinal);
+        var allocatorIndex = script.IndexOf("chrono-worktree allocate", StringComparison.Ordinal);
 
         Assert.DoesNotContain("export PATH=", script, StringComparison.Ordinal);
         Assert.True(dirnameIndex >= 0, "worktree adapter must resolve its repository root");
-        Assert.True(dotnetIndex > dirnameIndex, "repository root resolution must precede the CLI invocation");
+        Assert.True(allocatorIndex > dirnameIndex, "repository root resolution must precede the CLI invocation");
     }
 
     [Fact]
-    public void CleanLanesAdapterForwardsTheScopeFlagToTheCli()
+    public void CleanLanesAdapterUsesTheHostWorktreeWithTheRequestedReceiptScope()
     {
         var script = File.ReadAllText(
             Path.Combine(TestRepositoryLayout.FindRoot(), "tools/scripts/clean-lanes.sh"));
-
-        // 开关必须一路透到 CLI:断链的开关比没有开关更糟——它看起来限定了作用面,
-        // 实际什么也没限定,而这里限定的是「会不会删掉正在跑的判官树」。
-        // 断言必须匹配转发行本身;仅匹配参数名也会命中 case 分支,不能证明参数已转发。
-        Assert.Contains("arguments+=(--lanes-only)", script, StringComparison.Ordinal);
+        Assert.Contains("test -s Meta/clean-lanes/mise.toml", script, StringComparison.Ordinal);
+        Assert.Contains("arguments=(clean-lanes --host-root", script, StringComparison.Ordinal);
+        Assert.Contains("--base refs/remotes/origin/dev --report-base", script, StringComparison.Ordinal);
+        Assert.Contains("chrono-worktree", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("--legacy", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("dotnet run", script, StringComparison.Ordinal);
         Assert.Contains("--lanes-only", script, StringComparison.Ordinal);
-        var parseIndex = script.IndexOf("--lanes-only", StringComparison.Ordinal);
-        var execIndex = script.IndexOf("exec dotnet run", StringComparison.Ordinal);
-        Assert.True(parseIndex >= 0, "clean-lanes adapter must accept the scope flag");
-        Assert.True(execIndex > parseIndex, "flag parsing must precede the CLI invocation");
+        Assert.Contains(".scope = \"lanes_only\"", script, StringComparison.Ordinal);
+        Assert.Contains("arguments+=(--force)", script, StringComparison.Ordinal);
     }
 
     private static int RecipeCount(string makefile, string target) =>
