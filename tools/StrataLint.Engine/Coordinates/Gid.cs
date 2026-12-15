@@ -1,10 +1,55 @@
+using System.Buffers;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Pidgin;
 using static Pidgin.Parser<char>;
 
 namespace StrataLint.Engine;
+
+internal static class IssuedGid
+{
+    internal sealed record Address(string Plane, string Path, string[] Coordinates, string? Selector, string? Tag);
+    internal sealed record Description(string Label, string? Gid, string? Reason);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    private delegate int Evaluate(uint operation, string value, int length, [Out] byte[] output, int capacity);
+
+    private static readonly Evaluate Invoke = Marshal.GetDelegateForFunctionPointer<Evaluate>(
+        NativeLibrary.GetExport(NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+            "trureturing_gid_v1"));
+
+    internal static Address? Parse(string value) => Read<Address>(0, value);
+    internal static Description? Describe(string value) => Read<Description>(1, value);
+
+    private static T? Read<T>(uint operation, string value) where T : class
+    {
+        var pool = ArrayPool<byte>.Shared;
+        var bytes = pool.Rent(512);
+        try
+        {
+            var length = Invoke(operation, value, value.Length, bytes, bytes.Length);
+            if (length == 0) return null;
+            if (length > bytes.Length)
+            {
+                var large = pool.Rent(length);
+                pool.Return(bytes);
+                bytes = large;
+                if (Invoke(operation, value, value.Length, bytes, bytes.Length) != length)
+                    throw new InvalidDataException("inconsistent native GID response length");
+            }
+            if (length < 0) throw new InvalidDataException("native GID reader failed");
+            return JsonSerializer.Deserialize<T>(bytes.AsSpan(0, length))
+                ?? throw new InvalidDataException("missing native GID result");
+        }
+        finally
+        {
+            pool.Return(bytes);
+        }
+    }
+}
 
 public sealed class Gid : IEquatable<Gid>
 {
@@ -78,8 +123,13 @@ public sealed class Gid : IEquatable<Gid>
 
         try
         {
-            var surface = SurfaceParser.ParseOrThrow(value);
-            var parsedTarget = ParseTarget(surface);
+            var surface = IssuedCoordinates.Enabled ? value : SurfaceParser.ParseOrThrow(value);
+            var parsedTarget = IssuedCoordinates.Enabled ? ParseIssuedTarget(surface) : ParseTarget(surface);
+            if (parsedTarget is null)
+            {
+                gid = null;
+                return false;
+            }
             if (!string.Equals(Print(parsedTarget), surface, StringComparison.Ordinal))
             {
                 gid = null;
@@ -97,6 +147,28 @@ public sealed class Gid : IEquatable<Gid>
     }
 
     internal Target ToTarget() => target;
+
+    private static Target? ParseIssuedTarget(string surface)
+    {
+        // Preserve the CLR letter table, including its UTF-16 treatment of non-BMP text.
+        foreach (var unit in surface)
+            if (!char.IsAscii(unit) && !char.IsLetter(unit)) return null;
+        var address = IssuedGid.Parse(surface);
+        if (address is null) return null;
+        var coordinates = CoordinatePath.Create(address.Coordinates);
+        var path = RepoPath.CreateKnown(address.Path);
+        return address.Plane switch
+        {
+            "F" => new Target.Formal(Theory, coordinates, path, address.Selector),
+            "B" => new Target.Blueprint(Theory, coordinates, path),
+            "E" when address.Selector is { } selector && ArtifactKindId.TryCreate(address.Tag, out var kind) =>
+                new Target.Evidence(Theory, coordinates, path, selector, kind),
+            "C" => new Target.Chronicle(Theory, coordinates, path),
+            "L" => new Target.Library(Theory, coordinates, path),
+            "P" => new Target.Paper(Theory, coordinates, path, address.Tag == "frozen"),
+            _ => throw new InvalidDataException("invalid native GID target"),
+        };
+    }
 
     internal static Gid FromTarget(Target target)
     {
@@ -223,7 +295,7 @@ public sealed class Gid : IEquatable<Gid>
         }
         else if (rest.Length == 2 && string.Equals(rest[0], "kernels", StringComparison.Ordinal))
         {
-            if (!IsCamel(module))
+            if (!CamelPattern.IsMatch(module))
             {
                 throw new FormatException("Kernel module is not canonical.");
             }
@@ -269,7 +341,7 @@ public sealed class Gid : IEquatable<Gid>
     {
         var rootBucket = rest.Length == 1 && IsSafeSegment(rest[0]);
         var splitBucket = rest.Length == 2
-            && IsCamel(rest[0])
+            && CamelPattern.IsMatch(rest[0])
             && !string.Equals(rest[0], "Notes", StringComparison.OrdinalIgnoreCase)
             && IsSafeSegment(rest[1]);
         if (tag is not null || (!rootBucket && !splitBucket))
@@ -314,7 +386,7 @@ public sealed class Gid : IEquatable<Gid>
         var buckets = parts[1..^1];
         var ordinary = parts.Length >= 3
             && IsStratum(parts[0])
-            && buckets.All(IsCamel)
+            && buckets.All(CamelPattern.IsMatch)
             && HasNoAdjacentRepeat(buckets);
         var special = parts.Length == 2 && IsSpecialZone(parts[0]);
         if (!ordinary && !special)
@@ -323,7 +395,7 @@ public sealed class Gid : IEquatable<Gid>
         }
 
         var final = parts[^1].Split('.');
-        if (final.Length is < 1 or > 2 || !IsCamel(final[0]))
+        if (final.Length is < 1 or > 2 || !CamelPattern.IsMatch(final[0]))
         {
             throw new FormatException("Formal module is not canonical.");
         }
@@ -379,10 +451,6 @@ public sealed class Gid : IEquatable<Gid>
     private static bool IsSpecialZone(string value) =>
         value is "X_Assumptions" or "X_Certificates" or "X_Frontier";
 
-    private static bool IsCamel(string value) =>
-        IssuedCoordinates.Enabled ? IssuedCoordinates.Segment(value, camel: true) : CamelPattern.IsMatch(value);
-
     private static bool IsSafeSegment(string value) =>
-        IssuedCoordinates.Enabled ? IssuedCoordinates.Segment(value, camel: false)
-            : value is not "." and not ".." && SafeSegmentPattern.IsMatch(value);
+        value is not "." and not ".." && SafeSegmentPattern.IsMatch(value);
 }

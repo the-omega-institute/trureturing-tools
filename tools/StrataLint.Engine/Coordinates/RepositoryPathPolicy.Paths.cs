@@ -14,6 +14,17 @@ internal static partial class RepositoryPathPolicy
         out string label,
         out string? reason)
     {
+        if (IssuedCoordinates.Enabled)
+        {
+            var candidate = IssuedGid.Describe(path);
+            label = candidate?.Label ?? string.Empty;
+            gid = candidate?.Gid ?? string.Empty;
+            reason = candidate?.Reason;
+            if (candidate is not null && (candidate.Gid is null) == (reason is null))
+                throw new InvalidDataException("invalid native path description");
+            return candidate is not null;
+        }
+
         gid = string.Empty;
         reason = null;
         if (path.StartsWith("D5/", StringComparison.Ordinal))
