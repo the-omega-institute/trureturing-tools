@@ -18,12 +18,22 @@ internal static class FrozenDependencyMeasurement
         var mathlibOnly = new HashSet<RepoPath>();
         if (reports.Count == 0) return mathlibOnly;
         agentRoot ??= Environment.GetEnvironmentVariable("TRURETURING_AGENT_SCRIPTS_ROOT");
+        var updated = new Dictionary<RepoPath, FrozenStateRecord>();
+        if (Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_MEASUREMENTS") is { Length: > 0 } verifier)
+        {
+            foreach (var batch in reports.Keys.Chunk(16))
+            {
+                var expected = batch.ToDictionary(LeanImportClosure.ModuleName, StringComparer.Ordinal);
+                ReadIssued(root, verifier, refreshMeasurer, agentRoot, expected, reports, records, updated, mathlibOnly);
+            }
+            foreach (var (path, record) in updated) records[path] = record;
+            return mathlibOnly;
+        }
         var command = refreshMeasurer is null
             ? Path.Combine(string.IsNullOrEmpty(agentRoot) ? Path.Combine(root, "build/agent-scripts") : agentRoot,
                 "tools/scripts/agent/frozen-dependencies.sh")
             : "measure-dependencies";
         var temporary = Directory.CreateTempSubdirectory("frozen-dependencies-");
-        var updated = new Dictionary<RepoPath, FrozenStateRecord>();
         try
         {
             var request = Path.Combine(temporary.FullName, "request.json");
@@ -40,11 +50,6 @@ internal static class FrozenDependencyMeasurement
                     throw new InvalidOperationException($"compiled declaration measurement exited {result.ExitCode}\n"
                         + Encoding.UTF8.GetString(result.StandardError) + Encoding.UTF8.GetString(result.StandardOutput));
 
-                if (Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_MEASUREMENTS") is { Length: > 0 } verifier)
-                {
-                    ReadIssued(root, verifier, temporary.FullName, expected, reports, records, updated, mathlibOnly);
-                    continue;
-                }
                 using var document = JsonDocument.Parse(File.ReadAllBytes(output));
                 foreach (var (path, record) in ReadResponse(document.RootElement, expected, reports, records, mathlibOnly))
                     updated.Add(path, record);
@@ -60,7 +65,7 @@ internal static class FrozenDependencyMeasurement
 
     private sealed record Checked(string module, bool mathlib_only, FrozenDeclaration[] declarations);
 
-    private static void ReadIssued(string root, string verifier, string directory,
+    private static void ReadIssued(string root, string verifier, string? refreshMeasurer, string? agentRoot,
         Dictionary<string, RepoPath> expected, IReadOnlyDictionary<RepoPath, LeanFileReport> reports,
         IDictionary<RepoPath, FrozenStateRecord> records, Dictionary<RepoPath, FrozenStateRecord> updated,
         HashSet<RepoPath> mathlibOnly)
@@ -77,14 +82,13 @@ internal static class FrozenDependencyMeasurement
                 statementTypeAddress = row.StatementTypeAddress, axioms = row.Axioms,
             }),
         });
-        File.WriteAllBytes(Path.Combine(directory, "official.json"), JsonSerializer.SerializeToUtf8Bytes(input));
-        var output = Path.Combine(directory, "checked.json");
-        File.Delete(output);
-        var result = BoundedProcessRunner.Run(verifier, ["check-measurements", directory],
-            root, TimeSpan.FromMinutes(20), 1024 * 1024);
+        var tool = refreshMeasurer ?? (string.IsNullOrEmpty(agentRoot) ? Path.Combine(root, "build/agent-scripts") : agentRoot);
+        var result = BoundedProcessRunner.Run(verifier,
+            ["measure-frozen", refreshMeasurer is null ? "--agent-root" : "--pinned", tool],
+            root, TimeSpan.FromMinutes(20), Array.MaxLength, JsonSerializer.SerializeToUtf8Bytes(input));
         if (result.ExitCode != 0)
             throw new FormatException(Encoding.UTF8.GetString(result.StandardError));
-        foreach (var item in JsonSerializer.Deserialize<Checked[]>(File.ReadAllBytes(output))
+        foreach (var item in JsonSerializer.Deserialize<Checked[]>(result.StandardOutput)
             ?? throw new FormatException("missing checked measurements"))
         {
             var path = expected[item.module];
