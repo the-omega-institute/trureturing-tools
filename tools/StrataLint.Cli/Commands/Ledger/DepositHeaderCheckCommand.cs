@@ -1,3 +1,4 @@
+using System.Text.Json;
 using StrataLint.Engine;
 
 namespace StrataLint.Cli;
@@ -14,7 +15,8 @@ internal static class DepositHeaderCheckCommand
         ArgumentNullException.ThrowIfNull(repository);
         ArgumentNullException.ThrowIfNull(leanReportSource);
         ArgumentNullException.ThrowIfNull(arguments);
-        if (!TryParseTarget(arguments, out var target, out var protectedBase))
+        var prepare = arguments.Count == 5 && arguments[4] == "--prepare-header";
+        if (!TryParseTarget(prepare ? arguments.Take(4).ToArray() : arguments, out var target, out var protectedBase))
         {
             return Usage();
         }
@@ -45,6 +47,11 @@ internal static class DepositHeaderCheckCommand
                     $"deposit target is outside the registered SL-012 scope: {target}");
             }
 
+            if (prepare)
+            {
+                return Prepare(targetFile, protectedBase!, current, baseline, statePath, leanReportSource);
+            }
+
             var context = CurrentRuleContext.Create(current, policy, AcceptedLeanClosure.CreateWithoutReport());
             var evaluation = RuleCatalog.Default.EvaluateCurrentSingle(HeaderRuleId, context);
             var diagnostics = evaluation.Diagnostics.Where(diagnostic => diagnostic.Path == target).ToArray();
@@ -56,29 +63,8 @@ internal static class DepositHeaderCheckCommand
                     string.Empty);
             }
 
-            if (!baseline.Files.ContainsKey(statePath))
-            {
-                _ = RepositoryRules.TryHeader(targetFile.Text, out var header);
-                var validation = UtilityDeclarationValidator.Validate(
-                    UtilityValidationPhase.PreDeposit,
-                    targetFile.Path,
-                    header.Utility,
-                    current,
-                    () => LeanReportSourceScope.Load(leanReportSource, current, [targetFile.Path]));
-                if (!validation.IsAccepted)
-                {
-                    return UtilityFailure(target, validation);
-                }
-
-                if (baseline.Files.TryGetValue(targetFile.Path, out var previous)
-                    && UtilityDeclarationValidator.IsClassificationDowngrade(previous, targetFile))
-                {
-                    return UtilityFailure(target, new UtilityValidationResult(validation.Declaration,
-                        UtilityValidationFailure.ClassificationDowngrade, "reason=ordinary-body-unchanged"));
-                }
-            }
-
-            return new ExplicitCommandResult(
+            return CheckUtility(targetFile, current, baseline, statePath, leanReportSource)
+                ?? new ExplicitCommandResult(
                 0,
                 $"DEPOSIT_HEADER_CHECKED {HeaderRuleId.Value} {target}\n",
                 string.Empty);
@@ -94,6 +80,71 @@ internal static class DepositHeaderCheckCommand
                 string.Empty,
                 $"DEPOSIT_HEADER_CHECK_INVALID {exception.Message}\n");
         }
+    }
+
+    private static ExplicitCommandResult Prepare(
+        RepositoryFile file, string protectedBase, RepositorySnapshot current, RepositorySnapshot baseline,
+        RepoPath statePath, ILeanReportSource source)
+    {
+        // Send the original lines even for malformed headers. The packaged caller
+        // owns SL-012 and must be able to reject before reporting utility errors.
+        var lines = file.Text.Split('\n', 8).Take(7).ToArray();
+        var gid = lines[0].StartsWith("/- GID: ", StringComparison.Ordinal)
+            ? lines[0]["/- GID: ".Length..].Trim() : string.Empty;
+        var validGid = Gid.TryParse(gid, out _);
+        var otherOwner = validGid && RepositoryRules.FormalFiles(current).Any(item =>
+            item.Path.Value != file.Path.Value && RepositoryRules.TryHeader(item.File, out var peer)
+            && peer.Gid == gid);
+        string utility;
+        string detail;
+        try
+        {
+            var failure = CheckUtility(file, current, baseline, statePath, source);
+            utility = failure is null ? "accepted" : "rejected";
+            detail = failure?.Output ?? string.Empty;
+        }
+        catch (Exception exception) when (
+            exception is InvalidOperationException or FormatException or ArgumentException or IOException)
+        {
+            utility = "invalid";
+            detail = $"DEPOSIT_HEADER_CHECK_INVALID {exception.Message}\n";
+        }
+
+        return new ExplicitCommandResult(0, JsonSerializer.Serialize(new
+        {
+            target = file.Path.Value, protectedBase, lines, validGid, otherOwner, utility, detail,
+        }) + "\n", string.Empty);
+    }
+
+    private static ExplicitCommandResult? CheckUtility(
+        RepositoryFile targetFile, RepositorySnapshot current, RepositorySnapshot baseline,
+        RepoPath statePath, ILeanReportSource leanReportSource)
+    {
+        if (baseline.Files.ContainsKey(statePath))
+        {
+            return null;
+        }
+
+        _ = RepositoryRules.TryHeader(targetFile.Text, out var header);
+        var validation = UtilityDeclarationValidator.Validate(
+            UtilityValidationPhase.PreDeposit,
+            targetFile.Path,
+            header.Utility,
+            current,
+            () => LeanReportSourceScope.Load(leanReportSource, current, [targetFile.Path]));
+        if (!validation.IsAccepted)
+        {
+            return UtilityFailure(targetFile.Path.Value, validation);
+        }
+
+        if (baseline.Files.TryGetValue(targetFile.Path, out var previous)
+            && UtilityDeclarationValidator.IsClassificationDowngrade(previous, targetFile))
+        {
+            return UtilityFailure(targetFile.Path.Value, new UtilityValidationResult(validation.Declaration,
+                UtilityValidationFailure.ClassificationDowngrade, "reason=ordinary-body-unchanged"));
+        }
+
+        return null;
     }
 
     private static ValidatedPolicy LoadPolicy(RepositorySnapshot snapshot)
