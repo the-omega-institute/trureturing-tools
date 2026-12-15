@@ -30,7 +30,8 @@ internal sealed partial class ProductionCliEnvironment
                 PolicyLoadOutcome.InfrastructureFailure failure => throw new InvalidDataException(failure.Message),
             };
             return RenderStage(timing.Measure("source-prerequisite", () => RuleCatalog.Default.ExecuteSourcePrerequisite(
-                current, policy, baselineRaw is null ? null : Decode(baselineRaw), prepared?.Changes), Blocked), observations);
+                current, policy, baselineRaw is null ? null : Decode(baselineRaw), prepared?.Changes), Blocked),
+                observations, reportBlockingFindings: true);
         }
         catch (Exception exception)
         {
