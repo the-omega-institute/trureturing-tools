@@ -54,7 +54,7 @@ public sealed class LedgerAlignWriterTests
         using var fixture = new AlignFixture(Module("A"));
         using var temporary = new TemporaryDirectory();
         var verifier = Path.Combine(temporary.Path, "closure verifier");
-        File.WriteAllText(verifier, "#!/bin/sh\ncat >/dev/null\nif [ \"$1\" = check-materials ]; then printf 'accepted 1\\n'; fi\n");
+        File.WriteAllText(verifier, "#!/bin/sh\ncat >/dev/null\nif [ \"$1\" = check-scoped-report ] || [ \"$1\" = check-materials ]; then printf 'accepted 1\\n'; fi\n");
         File.SetUnixFileMode(verifier, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         const string variable = "TRURETURING_DEPOSIT_MEASUREMENTS";
         var saved = Environment.GetEnvironmentVariable(variable);
@@ -74,15 +74,18 @@ public sealed class LedgerAlignWriterTests
     }
 
     [Theory]
-    [InlineData("")]
-    [InlineData("accepted 1\\n")]
-    public void IssuedMaterialVerifierMustAcknowledgeEveryDeclaration(string reply)
+    [InlineData("report", "")]
+    [InlineData("report", "accepted 1\\n")]
+    [InlineData("material", "")]
+    [InlineData("material", "accepted 1\\n")]
+    public void IssuedVerifierMustAcknowledgeEveryModuleAndDeclaration(string stage, string reply)
     {
         if (OperatingSystem.IsWindows()) return;
         using var fixture = new AlignFixture(Module("A"), Module("B"));
         using var temporary = new TemporaryDirectory();
         var verifier = Path.Combine(temporary.Path, "material verifier");
-        File.WriteAllText(verifier, $"#!/bin/sh\ncat >/dev/null\nprintf '{reply}'\n");
+        var report = stage == "report" ? reply : "accepted 2\\n";
+        File.WriteAllText(verifier, $"#!/bin/sh\ncat >/dev/null\nif [ \"$1\" = check-scoped-report ]; then printf '{report}'\nelse printf '{reply}'\nfi\n");
         File.SetUnixFileMode(verifier, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         const string variable = "TRURETURING_DEPOSIT_MEASUREMENTS";
         var saved = Environment.GetEnvironmentVariable(variable);
@@ -92,7 +95,8 @@ public sealed class LedgerAlignWriterTests
             Environment.SetEnvironmentVariable(variable, verifier);
             var result = fixture.Align("--add", PathFor("A"), "--add", PathFor("B"));
             Assert.False(result.Success);
-            Assert.Contains("incomplete Golden material verification", result.Error, StringComparison.Ordinal);
+            var check = stage == "report" ? "scoped report" : "material";
+            Assert.Contains($"incomplete Golden {check} verification", result.Error, StringComparison.Ordinal);
             Assert.Equal(before, fixture.Image());
         }
         finally
