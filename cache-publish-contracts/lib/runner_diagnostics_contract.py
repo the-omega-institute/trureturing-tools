@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-REPO = Path(__file__).resolve().parents[4]
+REPO = Path.cwd()
 WRAPPER = REPO / "tools/scripts/report/runner-diagnostics.py"
 PREFIX = "RUNNER_DIAGNOSTICS "
 

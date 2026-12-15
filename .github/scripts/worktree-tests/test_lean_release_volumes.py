@@ -4,6 +4,7 @@ import json
 import os
 import random
 import resource
+import runpy
 import shutil
 import signal
 from pathlib import Path
@@ -76,17 +77,23 @@ class InterfaceInventory(unittest.TestCase):
                         invoke.assert_called_once_with([binary, str(root)], cwd=root)
 
 
+def cache_transport():
+    tool = "trureturing-cache-publish-contracts"
+    entry = run(Path.cwd(), "mise", "-q", "-C", "Meta/cache-publish-contracts", "exec",
+                "http:" + tool, "--", "/usr/bin/which", tool).strip()
+    fixture = Path(entry).resolve().parents[1] / "lib/lean_seed_transport_fake.py"
+    return runpy.run_path(str(fixture))["FAKE_GH"]
+
+
 class SnapshotPublication(unittest.TestCase):
     def test_snapshot_publication_preserves_latest(self):
         import lean_artifact_inventory as inventory
         import lean_cache_release as release
         import lean_release_index as indexed_release
 
-        fixture = Path("tools/tests/StrataLint.ScriptTests/Fixtures").resolve()
-        sys.path.insert(0, str(fixture))
-        self.addCleanup(sys.path.remove, str(fixture))
-        from lean_seed_support import write
-        from lean_seed_transport_fake import FAKE_GH
+        support = runpy.run_path("tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_support.py")
+        write = support["write"]
+        transport = cache_transport()
 
         for indexed in (False, True):
             with self.subTest(indexed=indexed), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
@@ -94,7 +101,7 @@ class SnapshotPublication(unittest.TestCase):
                 source = area / "source"
                 remote = area / "releases"
                 gh = area / "gh"
-                gh.write_text(FAKE_GH)
+                gh.write_text(transport)
                 gh.chmod(0o755)
                 truth = remote / "truth"
                 write(truth / "release.json", json.dumps({"tag_name": "truth", "draft": False}))
@@ -745,15 +752,10 @@ class VolumeReleases(unittest.TestCase):
     def github_transport(self, stack, chunk_bytes, *, real_report=False):
         import lean_cache_release as release
 
-        fixture = Path("tools/tests/StrataLint.ScriptTests/Fixtures").resolve()
-        sys.path.insert(0, str(fixture))
-        self.addCleanup(sys.path.remove, str(fixture))
-        from lean_seed_transport_fake import FAKE_GH
-
         binary = self.area / "bin"
         binary.mkdir()
         gh = binary / "gh"
-        gh.write_text(FAKE_GH)
+        gh.write_text(cache_transport())
         gh.chmod(0o755)
         self.pool.mkdir()
         key = {"report_format": "fixture", "execution_sha256": "e" * 64}
@@ -833,9 +835,9 @@ class VolumeReleases(unittest.TestCase):
 
         with ExitStack() as stack:
             _, key, partition, identity = self.github_transport(stack, 16384, real_report=True)
-            from lean_seed_support import prepare_release_report
+            support = runpy.run_path("tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_support.py")
             self.write("Trureturing.lean", "def rootValue : Nat := 0\n")
-            prepare_release_report(self.project)
+            support["prepare_release_report"](self.project)
             self.write("lakefile.toml", 'name="fixture"\ndefaultTargets=["D5","Trureturing"]\n'
                        '[[lean_lib]]\nname="D5"\nglobs=["D5.+"]\n[[lean_lib]]\nname="Trureturing"\n')
             for directory in ("Reg", "tools/lean-inspector-interface", "tools/lean-inspector-reg"):

@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-REPO = Path(__file__).resolve().parents[4]
+REPO = Path.cwd()
 WRAPPER = "tools/scripts/worktree/lean-cache-run.sh"
 WAITING = "lean-cache-run: waiting for another Lean build to finish"
 
@@ -39,6 +39,15 @@ class LeanBuildLockTests(unittest.TestCase):
         producer.chmod(0o755)
         self.env = dict(os.environ, FULL_BUILD="1", PATH=str(bin_directory) + os.pathsep + os.environ["PATH"],
                         STRATALINT_LEAN_PRODUCER_DLL="", STRATALINT_LEAN_CACHE_DONOR_REPOSITORY="")
+        interface = REPO / ".config/mise/conf.d/reg-interface.toml"
+        if interface.is_file():
+            # The synthetic checkout exercises the build lock. Install only its Make prerequisite.
+            profile = self.directory / "reg-interface"
+            profile.mkdir()
+            shutil.copy2(interface, profile / interface.name)
+            trusted = os.pathsep.join(filter(None, (self.env.get("MISE_TRUSTED_CONFIG_PATHS"), str(profile))))
+            self.env.update(TRURETURING_REG_CONFIG_DIR=str(profile), MISE_TRUSTED_CONFIG_PATHS=trusted,
+                            MISE_QUIET="1", MISE_LOG_LEVEL="error")
         for name in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR",
                      "LEAN_SKIP_LOCK"):
             self.env.pop(name, None)
