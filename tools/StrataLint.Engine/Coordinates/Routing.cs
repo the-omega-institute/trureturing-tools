@@ -1,6 +1,9 @@
 using System.Collections.Immutable;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Dunet;
+using StrataLint.Runtime;
 
 namespace StrataLint.Engine;
 
@@ -257,6 +260,31 @@ public static class RouteEngine
         string? subDomain,
         string module)
     {
+        var match = policy.Domains.FirstOrDefault(
+            item => string.Equals(item.Key.Value, domain, StringComparison.Ordinal));
+        if (Environment.GetEnvironmentVariable("TRURETURING_NATIVE_FORMAL_ROUTE") == "1")
+        {
+            Stratum? stratum = match.Key is null ? null : match.Value;
+            var request = JsonSerializer.SerializeToUtf8Bytes(new
+                { domain, subdomain = subDomain, module, stratum = stratum?.ToString() });
+            var driver = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "trureturing-admission"));
+            var response = BoundedProcessRunner.Run(driver, ["formal-coordinates"], AppContext.BaseDirectory,
+                BoundedProcessRunner.HangDetectionBudget, 1024 * 1024, request);
+            if (response.ExitCode != 0)
+                throw new InvalidDataException("formal coordinates: " + Encoding.UTF8.GetString(response.StandardError));
+            using var result = JsonDocument.Parse(response.StandardOutput);
+            if (result.RootElement.ValueKind == JsonValueKind.String)
+                throw new FormatException(result.RootElement.GetString());
+            var parts = result.RootElement.Deserialize<ImmutableArray<string>>();
+            if (parts.IsDefaultOrEmpty || parts[^1] != module
+                || !(parts is [var zone, _] && zone == domain && subDomain is null
+                        && zone is "X_Assumptions" or "X_Certificates" or "X_Frontier"
+                    || parts.Length >= 3 && stratum.HasValue && parts[0] == stratum.ToString()
+                        && parts[1] == domain && parts[2..^1].SequenceEqual(subDomain?.Split('/') ?? [])))
+                throw new InvalidDataException("invalid formal coordinate response");
+            return (parts, parts.Length == 2 ? null : stratum);
+        }
+
         if (!CamelPattern.IsMatch(module))
         {
             throw new FormatException("module must be CamelCase");
@@ -299,8 +327,6 @@ public static class RouteEngine
             }
         }
 
-        var match = policy.Domains.FirstOrDefault(
-            item => string.Equals(item.Key.Value, domain, StringComparison.Ordinal));
         if (match.Key is null)
         {
             throw new FormatException("formal route requires a controlled domain");
