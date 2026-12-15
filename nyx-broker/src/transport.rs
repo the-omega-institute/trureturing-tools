@@ -6,6 +6,8 @@ use std::io;
 use std::os::unix::{ffi::OsStrExt, process::ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const POOLS_ROUTE: &[&str] = &[
     "proxy",
@@ -25,6 +27,7 @@ const CHAT_ROUTE: &[&str] = &[
     "--stream",
     "--data",
 ];
+const CHAT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 pub fn accessible(path: &Path, mode: libc::c_int) -> bool {
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
@@ -35,6 +38,11 @@ pub fn accessible(path: &Path, mode: libc::c_int) -> bool {
 }
 
 pub struct Transport(PathBuf);
+
+pub struct ChatOutcome {
+    pub exit: i32,
+    pub timed_out: bool,
+}
 
 impl Transport {
     pub fn resolve() -> Result<Self, String> {
@@ -102,16 +110,43 @@ impl Transport {
         request: &OsStr,
         stream: File,
         stderr: File,
-    ) -> Result<i32, String> {
+        timeout: Duration,
+    ) -> Result<ChatOutcome, String> {
         let mut data_arg = OsString::from("@");
         data_arg.push(request);
-        self.command(cwd, CHAT_ROUTE)
+        let deadline = Instant::now() + timeout;
+        let mut child = self
+            .command(cwd, CHAT_ROUTE)
             .arg(data_arg)
             .stdout(stream)
             .stderr(stderr)
-            .status()
-            .map(carrier_exit)
-            .map_err(|error| self.launch_error(error))
+            .spawn()
+            .map_err(|error| self.launch_error(error))?;
+        let wait_error = |error| format!("cannot wait for {}: {error}", self.0.display());
+
+        loop {
+            if let Some(status) = child.try_wait().map_err(wait_error)? {
+                return Ok(ChatOutcome {
+                    exit: carrier_exit(status),
+                    timed_out: false,
+                });
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                // The child may exit between try_wait and kill. Reap it in either case.
+                if let Err(error) = child.kill()
+                    && error.raw_os_error() != Some(libc::ESRCH)
+                {
+                    return Err(format!("cannot kill {}: {error}", self.0.display()));
+                }
+                let status = child.wait().map_err(wait_error)?;
+                return Ok(ChatOutcome {
+                    exit: carrier_exit(status),
+                    timed_out: true,
+                });
+            }
+            thread::sleep(remaining.min(CHAT_POLL_INTERVAL));
+        }
     }
 }
 
