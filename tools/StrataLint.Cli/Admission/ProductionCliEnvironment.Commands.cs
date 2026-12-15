@@ -32,7 +32,8 @@ internal sealed partial class ProductionCliEnvironment
     }
 
     public ExplicitCommandResult DepositHeaderCheck(IReadOnlyList<string> arguments) =>
-        DepositHeaderCheckCommand.Run(repository, leanReportSource, arguments);
+        DepositHeaderCheckCommand.Run(repository, leanReportSource, arguments,
+            includePeers: Environment.GetEnvironmentVariable("STRATALINT_DEPOSIT_HEADER_INPUT") == "peers-v1");
 
     public ExplicitCommandResult LeanUtilityInput(IReadOnlyList<string> arguments) =>
         LeanUtilityInputCommand.Run(repository.ReadCurrent, arguments);
