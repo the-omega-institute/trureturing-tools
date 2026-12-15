@@ -8,6 +8,20 @@ namespace StrataLint.Configuration.Tests;
 
 public sealed class TypeModelTests
 {
+    [Fact]
+    public void DeepAddressesPreserveDeclarationsAndReverseTheModulePath()
+    {
+        var chain = string.Join("/", Enumerable.Range(0, 160).Select(i => i % 2 == 0 ? "Outer" : "Inner"));
+        var module = $"D5/S0/Carrier/{chain}/Ring";
+        Assert.True(Gid.TryParse(module + ".\u03b1_2", out var gid));
+        Assert.Equal(module + ".lean", gid.Path.Value);
+        Assert.Equal(module + ".\u03b1_2", Gid.FromTarget(gid.ToTarget()).Value);
+        Assert.True(RepositoryPathPolicy.TryResolve(gid.Path, out var inverse));
+        Assert.Equal(module, inverse!.Value);
+        Assert.False(Gid.TryParse(module + ".\u0301", out _));
+        Assert.False(Gid.TryParse(module + ".\U00010400", out _));
+    }
+
     [Theory]
     [InlineData("Blueprint/Trureturing.Content.csproj")]
     [InlineData("Blueprint/Another.Content.csproj")]

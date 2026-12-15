@@ -36,14 +36,6 @@ internal static class IssuedCoordinates
         return Invoke!(0, path, path.Length, matches.Length, flags);
     }
 
-    internal static bool Segment(string value, bool camel) =>
-        Invoke!(camel ? 2u : 1u, value, value.Length, 0, 0) switch
-        {
-            0 => false,
-            1 => true,
-            _ => throw new InvalidDataException("invalid native coordinate segment decision"),
-        };
-
     internal static string? Scope(string zone, int depth, bool controlled) =>
         Invoke!(3, zone, zone.Length, depth, controlled ? 1u : 0u) switch
         {
