@@ -2,6 +2,7 @@
 
 import copy
 from dataclasses import replace
+import errno
 import gzip
 import hashlib
 import io
@@ -13,6 +14,7 @@ import subprocess
 import tarfile
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -22,7 +24,7 @@ sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 from lean_artifact_inventory import Module, PROJECT_BUILD, compiler_path, plugin_outputs
 from lean_module_shards import (ARTIFACT_HASH_READER, DEFAULT_CAPACITY, archive_imports, artifact_hash_reader, mismatched_imports,
                                 inspector_publication, lookup_shard, pack_shard,
-                                plan_shards, report_fact_path, report_paths, restore_shard)
+                                plan_shards, report_fact_path, report_paths, restore_shard, stage_artifact)
 
 
 class NamespaceLayout(unittest.TestCase):
@@ -79,13 +81,13 @@ class LakeSeedTransport(unittest.TestCase):
     def artifact_hash(self, data):
         return hashlib.sha256(data).hexdigest()[:16]
 
-    def write_outputs(self, module, *, native=False):
+    def write_outputs(self, module, *, native=False, olean=None):
         descriptors = {}
         for location, suffix in [('lib/lean', 'olean'), ('lib/lean', 'ilean'), ('ir', 'c'),
                                  *([('ir', 'bc')] if native else [])]:
             path = self.build / compiler_path(self.name, module, location, suffix)
             path.parent.mkdir(parents=True, exist_ok=True)
-            data = f'{module.build}/{suffix}'.encode()
+            data = olean if suffix == 'olean' and olean is not None else f'{module.build}/{suffix}'.encode()
             path.write_bytes(data)
             digest = self.artifact_hash(data)
             path.with_name(path.name + '.hash').write_text(digest)
@@ -143,6 +145,141 @@ class LakeSeedTransport(unittest.TestCase):
                 self.assertFalse(dest.exists())
         self.assertEqual(self.restore(descriptor, dest, replace(self.module, build=Path('reg'))), set())
         self.assertFalse(dest.exists())
+
+    def test_mixed_present_and_missing_artifacts_verify_only_staged_files(self):
+        self.write_outputs(self.module)
+        modules = {self.name: self.module}
+        descriptor = pack_shard(self.root, modules, modules, self.archive, self.fingerprint, kind='compiler')
+        olean = compiler_path(self.name, self.module, 'lib/lean', 'olean')
+        present = {olean, olean.with_suffix('.olean.hash'), olean.with_suffix('.trace')}
+        paths = {p.relative_to(self.build) for p in self.build.rglob('*') if p.is_file()}
+        for lake_seeds in (set(), {self.name}):
+            with self.subTest(lake_seeds=lake_seeds):
+                dest = self.root / ('seed' if lake_seeds else 'exact')
+                for path in present:
+                    (dest / path).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(self.build / path, dest / path)
+                inode = (dest / olean).stat().st_ino
+                with patch('lean_module_shards.stage_artifact', wraps=stage_artifact) as stage:
+                    self.assertEqual(restore_shard(self.archive, descriptor, modules, modules, dest,
+                                                   root=self.root, kind='compiler', lake_seeds=lake_seeds), set(modules))
+                self.assertCountEqual([Path(call.args[1].name) for call in stage.call_args_list], paths)
+                self.assertEqual((dest / olean).stat().st_ino, inode)
+                for path in paths:
+                    self.assertEqual((dest / path).read_bytes(), (self.build / path).read_bytes())
+                if lake_seeds:
+                    request = self.requests[-1]
+                    staged = {Path(call.args[1].name): str(call.args[2]) for call in stage.call_args_list}
+                    self.assertCountEqual(request['files'], [staged[path] for path in paths
+                                                           if path.suffix in ('.olean', '.ilean', '.c')])
+                    self.assertEqual(request['traces'], [staged[olean.with_suffix('.trace')]])
+
+    def test_same_size_conflicts_verify_published_bytes_and_install_nothing(self):
+        self.write_outputs(self.module)
+        modules = {self.name: self.module}
+        descriptor = pack_shard(self.root, modules, modules, self.archive, self.fingerprint, kind='compiler')
+        dest = self.root / 'consumer'
+        olean = compiler_path(self.name, self.module, 'lib/lean', 'olean')
+        c_output = compiler_path(self.name, self.module, 'ir', 'c')
+        conflicts = {}
+        for path in (olean, c_output):
+            live = dest / path
+            live.parent.mkdir(parents=True, exist_ok=True)
+            conflicts[path] = b'x' * (self.build / path).stat().st_size
+            live.write_bytes(conflicts[path])
+        trace = olean.with_suffix('.trace')
+        shutil.copyfile(self.build / trace, dest / trace)
+        self.assertEqual(self.restore(descriptor, dest), set())
+        for path, data in conflicts.items():
+            self.assertEqual((dest / path).read_bytes(), data)
+            self.assertNotIn(str(dest / path), self.requests[-1]['files'])
+        self.assertEqual({p.relative_to(dest) for p in dest.rglob('*') if p.is_file()},
+                         conflicts.keys() | {trace})
+
+    def test_install_failure_rolls_back_with_matching_live_artifacts(self):
+        self.write_outputs(self.module)
+        descriptor = pack_shard(self.root, {self.name: self.module}, [self.name], self.archive,
+                                self.fingerprint, kind='compiler')
+        dest = self.root / 'consumer'
+        olean = compiler_path(self.name, self.module, 'lib/lean', 'olean')
+        live = dest / olean
+        live.parent.mkdir(parents=True)
+        shutil.copyfile(self.build / olean, live)
+        before = set(self.root.iterdir())
+        link = os.link
+        installed = []
+
+        def fail_after_first_link(source, target):
+            if installed:
+                raise OSError('install interrupted')
+            link(source, target)
+            installed.append(target)
+
+        with patch('lean_cache_release.os.link', side_effect=fail_after_first_link):
+            with self.assertRaisesRegex(OSError, 'install interrupted'):
+                self.restore(descriptor, dest)
+        self.assertEqual(len(installed), 1)
+        self.assertEqual({p for p in dest.rglob('*') if p.is_file()}, {live})
+        self.assertEqual(live.read_bytes(), (self.build / olean).read_bytes())
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_compiler_disk_floor_precedes_extraction(self):
+        self.write_outputs(self.module)
+        descriptor = pack_shard(self.root, {self.name: self.module}, [self.name], self.archive,
+                                self.fingerprint, kind='compiler')
+        dest = self.root / 'consumer'
+        space = SimpleNamespace(free=1024**2 - 1)
+        with patch.dict(os.environ, {'LEAN_CACHE_COMPILER_RESTORE_MIN_FREE_MIB': '1'}), \
+             patch('lean_module_shards.shutil.disk_usage', return_value=space), \
+             patch('lean_module_shards.tarfile.open') as extract:
+            with self.assertRaises(OSError) as error:
+                self.restore(descriptor, dest)
+        self.assertEqual(error.exception.errno, errno.ENOSPC)
+        extract.assert_not_called()
+        self.assertFalse(dest.exists())
+
+    def test_archive_replaced_by_fifo_at_open_is_rejected(self):
+        self.write_outputs(self.module)
+        descriptor = pack_shard(self.root, {self.name: self.module}, [self.name], self.archive,
+                                self.fingerprint, kind='compiler')
+        dest = self.root / 'consumer'
+        open_file = os.open
+
+        def replace_at_open(path, flags, *args, **kwargs):
+            if Path(path) == self.archive:
+                self.assertTrue(flags & os.O_NONBLOCK)
+                self.assertTrue(flags & os.O_NOFOLLOW)
+                self.archive.unlink()
+                os.mkfifo(self.archive)
+            return open_file(path, flags, *args, **kwargs)
+
+        with patch('lean_module_shards.os.open', side_effect=replace_at_open), \
+             patch('lean_module_shards.tarfile.open') as extract:
+            with self.assertRaisesRegex(ValueError, 'shard length or checksum mismatch'):
+                self.restore(descriptor, dest)
+        extract.assert_not_called()
+        self.assertFalse(dest.exists())
+
+    def test_compiler_disk_floor_charges_rounded_expanded_entries_before_writing(self):
+        block = os.statvfs(self.root).f_frsize
+        olean = b'x' * (64 * block)
+        self.write_outputs(self.module, olean=olean)
+        descriptor = pack_shard(self.root, {self.name: self.module}, [self.name], self.archive,
+                                self.fingerprint, kind='compiler')
+        self.assertLess(descriptor['bytes'], len(olean))
+        dest = self.root / 'consumer'
+        before = set(self.root.iterdir())
+        # Four files precede the olean, each using one block. Its write falls one byte short.
+        space = SimpleNamespace(free=1024**2 + 4 * block + len(olean) - 1)
+        with patch.dict(os.environ, {'LEAN_CACHE_COMPILER_RESTORE_MIN_FREE_MIB': '1'}), \
+             patch('lean_module_shards.shutil.disk_usage', return_value=space), \
+             patch('lean_module_shards.stage_artifact', wraps=stage_artifact) as stage:
+            with self.assertRaises(OSError) as error:
+                self.restore(descriptor, dest)
+        self.assertEqual(error.exception.errno, errno.ENOSPC)
+        self.assertEqual([Path(call.args[1].name).name for call in stage.call_args_list],
+                         ['A.c', 'A.c.hash', 'A.ilean', 'A.ilean.hash'])
+        self.assertEqual(set(self.root.iterdir()), before)
 
     def test_bitcode_and_archived_plugin_facets_remain_for_lake(self):
         self.write_outputs(self.module, native=True)

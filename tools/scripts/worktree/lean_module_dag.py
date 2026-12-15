@@ -16,6 +16,7 @@ import zlib
 import lean_compile_layers as compiler
 from lean_artifact_inventory import import_closure
 from lean_generation_plan import digest
+from lean_module_shards import require_compiler_restore_space
 from lean_release_index import safe_path, valid_digest
 
 UNIT_LIMIT = 32
@@ -458,6 +459,7 @@ class SeedShardArchives:
             return archive
         size = row['bytes']
         self.trim(size)
+        require_compiler_restore_space(scratch.parent, required_bytes=size)
         download(row, scratch)
         if size > self.capacity or shutil.disk_usage(self.directory).free < self.reserve:
             return scratch
@@ -560,6 +562,7 @@ def assigned_units(root, plan, assignment, receipts, remote, modules, output):
                             and row['version'] != ACTIONS_CACHE and not row['asset'].startswith('compiler-unit-')):
                         path = archives.get(row, remote.download, scratch)
                     else:
+                        require_compiler_restore_space(path.parent, required_bytes=row['bytes'])
                         remote.download(row, path)
                 except CompilerCacheMiss:
                     if coherent:
