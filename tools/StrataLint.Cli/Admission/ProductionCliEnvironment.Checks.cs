@@ -45,6 +45,7 @@ internal sealed partial class ProductionCliEnvironment
                     : () => InstalledScribeProjection.Read(projection, repositoryRoot, current, changes)));
             var report = timing.Measure("lean-report-load", () =>
                 ScopedAdmissionReports.Read(repositoryRoot, current, plan.Targets, options.ScopedReports,
+                    Environment.GetEnvironmentVariable("TRURETURING_ADMISSION_REPORT_WORKSPACE"),
                     scopeBase?.GitChangesBeforeReleaseExpansion ?? changes));
             var policy = timing.Measure("policy-load", () => RepositoryPolicyLoader.Load(current) switch
             {
