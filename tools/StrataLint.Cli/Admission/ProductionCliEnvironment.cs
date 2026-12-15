@@ -46,6 +46,10 @@ internal interface IRepositoryGateway
     /// the whole-tree reader is applied.
     RawRepositorySnapshot ReadCurrent(IReadOnlyList<string> paths);
 
+    RawRepositorySnapshot ReadCurrentHost(IReadOnlyList<string> paths) => ReadCurrent(paths);
+    RawRepositorySnapshot ReadCurrentHostProjection(Func<string, bool> readContents) =>
+        ReadCurrentProjection(readContents);
+
     /// Searches current paths without reading their file bodies.
     IReadOnlyList<string> SearchCurrentPaths(IReadOnlyList<string> paths);
 

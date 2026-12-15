@@ -26,7 +26,7 @@ internal static class DepositHeaderCheckCommand
             var statePath = FrozenStatePath.FromModulePath(targetPath);
             var baseline = Decode(repository.ReadTrackedRevision(revision,
                 [":(literal)" + target, ":(literal)" + statePath.Value]));
-            var currentRaw = repository.ReadCurrent(
+            var currentRaw = repository.ReadCurrentHost(
                 [":(glob)D5/**/*.lean", ":(glob)Reg/**/*.lean", "Trureturing.lean",
                     "Meta/FILEMAP.toml", ":(glob)Meta/FILEMAP.*.toml", "Meta/domains.yaml"]);
             var current = Decode(currentRaw);

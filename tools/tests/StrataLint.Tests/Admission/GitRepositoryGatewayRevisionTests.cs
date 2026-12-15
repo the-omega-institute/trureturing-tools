@@ -18,6 +18,25 @@ public sealed class RepositorySnapshotAllocationCollection;
 [Collection("Repository snapshot allocation")]
 public sealed class GitRepositoryGatewayRevisionTests
 {
+    [Fact]
+    public void HostInputsDoNotExpandAnUninstalledRelease()
+    {
+        using var repository = new TemporaryDirectory();
+        var root = repository.Path;
+        InitializeRepository(root);
+        Directory.CreateDirectory(Path.Combine(root, "Meta"));
+        File.WriteAllText(Path.Combine(root, ToolsRelease.PinPath),
+            JsonSerializer.Serialize(new { version = "v1.0.0", sha256 = new string('a', 64) }));
+        File.WriteAllText(Path.Combine(root, "Selected.lean"), "example : True := True.intro\n");
+        TestGit.Run(root, "add", ".");
+        var gateway = new GitRepositoryGateway(root);
+        var projected = gateway.ReadCurrentHostProjection(static path => path.EndsWith(".lean", StringComparison.Ordinal));
+        Assert.False(Assert.Single(projected.Entries, e => e.Path == ToolsRelease.PinPath).ContentWasRead);
+        var actual = gateway.ReadCurrentHost([":(literal)Selected.lean"]);
+        AssertEntry(Assert.Single(actual.Entries), "Selected.lean", "example : True := True.intro\n");
+        Assert.ThrowsAny<IOException>(() => gateway.ReadCurrentProjection(static _ => true));
+    }
+
     [Theory]
     [InlineData("tools/notes.txt", false, false)]
     [InlineData("tools/report-producer.py", true, false)]
