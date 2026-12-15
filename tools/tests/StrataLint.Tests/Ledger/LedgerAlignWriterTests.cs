@@ -17,6 +17,34 @@ public sealed class FrozenMeasurementEnvironmentCollection;
 public sealed class LedgerAlignWriterTests
 {
     [Theory]
+    [InlineData("")]
+    [InlineData("accepted\\n")]
+    public void IssuedVerifierMustAcknowledgeEveryModule(string reply)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var fixture = new AlignFixture(Module("A"), Module("B"));
+        using var temporary = new TemporaryDirectory();
+        var verifier = Path.Combine(temporary.Path, "report verifier");
+        File.WriteAllText(verifier, $"#!/bin/sh\ncat >/dev/null\nprintf '{reply}'\n");
+        File.SetUnixFileMode(verifier, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        const string variable = "TRURETURING_DEPOSIT_IDENTITIES";
+        var saved = Environment.GetEnvironmentVariable(variable);
+        var before = fixture.Image();
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, verifier);
+            var result = fixture.Align("--add", PathFor("A"), "--add", PathFor("B"));
+            Assert.False(result.Success);
+            Assert.Contains("incomplete Golden report verification", result.Error, StringComparison.Ordinal);
+            Assert.Equal(before, fixture.Image());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, saved);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void PreparedPlanReportsOnlyValidatedMathlibOnlyExceptions(bool mathlibOnly)
