@@ -16,6 +16,34 @@ public sealed class LedgerAlignWriterTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void PreparedPlanReportsOnlyValidatedMathlibOnlyExceptions(bool mathlibOnly)
+    {
+        var baseline = Module("A");
+        using var first = new AlignFixture(baseline);
+        Assert.True(first.AlignWithMeasurement(["--add", PathFor("A")]).Success);
+        using var fixture = new AlignFixture(baseline with { StatementMaterial = "True = True" });
+        Directory.CreateDirectory(Path.GetDirectoryName(fixture.StateFile("A"))!);
+        File.Copy(first.StateFile("A"), fixture.StateFile("A"));
+        var before = fixture.Image();
+        var plan = fixture.AlignWithMeasurement(["--prepare-add", "--add", PathFor("A")], response =>
+        {
+            var module = response[0]!;
+            module["strictEligible"] = false;
+            if (mathlibOnly) module["mathlibOnly"] = new JsonArray(module["module"]!.GetValue<string>());
+            module["declarations"]![0]!.AsObject().Remove("strict_omega");
+        });
+        Assert.True(plan.Success, plan.Error);
+        Assert.Equal(before, fixture.Image());
+        using var json = JsonDocument.Parse(plan.Output);
+        var entry = json.RootElement;
+        Assert.Equal(mathlibOnly, entry.GetProperty("mathlib_only").GetBoolean());
+        Assert.Contains("strict_omega", entry.GetProperty("previous").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("strict_omega", entry.GetProperty("candidate").GetString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void PreparedSingleAddProducesTheExactWriteWithoutChangingState(bool existing)
     {
         var original = Module("A");
@@ -28,6 +56,7 @@ public sealed class LedgerAlignWriterTests
         Assert.Equal(before, fixture.Image());
         using var json = JsonDocument.Parse(plan.Output);
         Assert.Equal(PathFor("A"), json.RootElement.GetProperty("module").GetString());
+        Assert.False(json.RootElement.GetProperty("mathlib_only").GetBoolean());
         Assert.Equal(previous, json.RootElement.GetProperty("previous").GetString());
         var applied = fixture.Align("--add", PathFor("A"));
         Assert.True(applied.Success, applied.Error);
