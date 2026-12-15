@@ -23,6 +23,10 @@ internal static class GitRepositorySnapshotReader
         Func<string, bool>? readContents = null, IReadOnlyList<string>? pathspecs = null)
         => ReadCurrentCore(repositoryRoot, include, null, readContents, pathspecs);
 
+    internal static RawRepositorySnapshot ReadCurrentHost(string repositoryRoot, Func<string, bool>? readContents = null,
+        IReadOnlyList<string>? pathspecs = null) =>
+        ReadCurrentCore(repositoryRoot, null, null, readContents, pathspecs, expandTools: false);
+
     internal static RawRepositorySnapshot ReadCurrentProjection(string repositoryRoot,
         Func<string, bool> readContents, Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null)
     {
@@ -43,11 +47,11 @@ internal static class GitRepositorySnapshotReader
     private static RawRepositorySnapshot ReadCurrentCore(string repositoryRoot, Func<string, bool>? include,
         Action<RawRepositoryEntry>? visit, Func<string, bool>? readContents = null,
         IReadOnlyList<string>? pathspecs = null,
-        Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null)
+        Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null, bool expandTools = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
         var root = Path.GetFullPath(repositoryRoot);
-        var read = Collect(root, include, visit, readContents, pathspecs, observeContentDigest);
+        var read = Collect(root, include, visit, readContents, pathspecs, observeContentDigest, expandTools);
         if (pathspecs is not null)
         {
             // A referent that is not itself an enumerated path may lie wholly or partly
@@ -63,7 +67,7 @@ internal static class GitRepositorySnapshotReader
                 .ToArray();
             if (missing.Length > 0)
                 read = Collect(root, include, visit, readContents,
-                    [.. pathspecs, .. missing.Select(static referent => ":(literal)" + referent)], observeContentDigest);
+                    [.. pathspecs, .. missing.Select(static referent => ":(literal)" + referent)], observeContentDigest, expandTools);
         }
 
         FileMapSymlinkPolicy.ValidateSnapshot(read.Entries, read.Links, read.Paths, path =>
@@ -79,7 +83,7 @@ internal static class GitRepositorySnapshotReader
         ImmutableArray<RepositoryPathInventoryEntry>.Builder Inventory, HashSet<string> Links, string[] Paths,
         HashSet<string> InspectedDirectories) Collect(string root, Func<string, bool>? include,
         Action<RawRepositoryEntry>? visit, Func<string, bool>? readContents, IReadOnlyList<string>? pathspecs,
-        Action<string, ReadOnlyMemory<byte>>? observeContentDigest)
+        Action<string, ReadOnlyMemory<byte>>? observeContentDigest, bool expandTools)
     {
         var scopes = EnumerationScopes(pathspecs).ToArray();
         var tracked = GitIndexRepositoryFiles.Read(root, scopes[0]);
@@ -100,7 +104,7 @@ internal static class GitRepositorySnapshotReader
         foreach (var scope in UntrackedEnumerationScopes(root, pathspecs))
             untracked.UnionWith(ParseNulStrings(Git(root,
                 ["ls-files", "--others", "--exclude-standard", "-z", .. scope])));
-        var release = ToolsRelease.Current(root);
+        var release = expandTools ? ToolsRelease.Current(root) : null;
         var releasePaths = release?.Files.Keys.Where(path => pathspecs is null || pathspecs.Count == 0
             || pathspecs.Any(selection => MatchesRevisionSelection(path, selection))).ToArray() ?? [];
         if (releasePaths.Any(tracked.ContainsKey))

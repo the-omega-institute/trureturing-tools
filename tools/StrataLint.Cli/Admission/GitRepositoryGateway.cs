@@ -251,6 +251,13 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
 
     public RawRepositorySnapshot ReadCurrent() => GitRepositorySnapshotReader.ReadCurrent(root);
 
+    public RawRepositorySnapshot ReadCurrentHost(IReadOnlyList<string> paths) =>
+        GitRepositorySnapshotReader.ReadCurrentHost(root,
+            pathspecs: [.. paths, AdmissionPlanePolicy.FileMapPath, "Meta/FILEMAP.*.toml"]);
+
+    public RawRepositorySnapshot ReadCurrentHostProjection(Func<string, bool> readContents) =>
+        GitRepositorySnapshotReader.ReadCurrentHost(root, readContents);
+
     public RawRepositorySnapshot ReadCurrentProjection(Func<string, bool> readContents,
         Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null) =>
         GitRepositorySnapshotReader.ReadCurrentProjection(root, readContents, observeContentDigest);

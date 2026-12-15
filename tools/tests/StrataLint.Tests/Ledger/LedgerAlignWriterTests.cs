@@ -16,6 +16,65 @@ public sealed class FrozenMeasurementEnvironmentCollection;
 [Collection("Frozen measurement environment")]
 public sealed class LedgerAlignWriterTests
 {
+    [Fact]
+    public void PreparedRepinChecksTheDeclaredInterfaceOnAnUnbundledHost()
+    {
+        using var fixture = new AlignFixture(Module("A"));
+        fixture.Install(BuildCatalog(Module("A")));
+        var before = fixture.Image();
+        const string variable = "TRURETURING_FROZEN_INTERFACE_INVENTORY";
+        var previous = Environment.GetEnvironmentVariable(variable);
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, "relative-inventory");
+            var plan = fixture.Align("--prepare-repin", "--selector", PathFor("A"));
+            Assert.False(plan.Success);
+            Assert.Contains("frozen interface inventory requires an absolute executable path",
+                plan.Error, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, previous);
+        }
+        Assert.Equal(before, fixture.Image());
+    }
+
+    [Fact]
+    public void PreparedRepinIsReadOnlyAndMatchesTheCompleteWriteSet()
+    {
+        var original = Module("A");
+        var other = Module("B");
+        using var fixture = new AlignFixture(original with { StatementMaterial = "True = True" }, other);
+        fixture.Install(BuildCatalog(original, other));
+        var before = fixture.Image();
+        string[] selectors = ["--selector", PathFor("B"), "--selector", PathFor("A")];
+        var plan = fixture.Align(["--prepare-repin", .. selectors]);
+        Assert.True(plan.Success, plan.Error);
+        Assert.Equal(before, fixture.Image());
+        using var json = JsonDocument.Parse(plan.Output);
+        var entries = json.RootElement.EnumerateArray().ToArray();
+        string[] names = ["A", "B"];
+        Assert.Equal(names.Select(PathFor), entries.Select(item => item.GetProperty("module").GetString()));
+        foreach (var (entry, name) in entries.Zip(names))
+            Assert.Equal(File.ReadAllText(fixture.StateFile(name)), entry.GetProperty("previous").GetString());
+        var applied = fixture.Align(selectors);
+        Assert.True(applied.Success, applied.Error);
+        foreach (var (entry, name) in entries.Zip(names))
+            Assert.Equal(File.ReadAllText(fixture.StateFile(name)), entry.GetProperty("candidate").GetString());
+    }
+
+    [Fact]
+    public void PreparedRepinRequiresRegisteredSelectorsOnly()
+    {
+        using var fixture = new AlignFixture(Module("A"), Module("B"));
+        fixture.Install(BuildCatalog(Module("A")));
+        var before = fixture.Image();
+        foreach (var option in new[] { "--add", "--retire-registration", "--selector" })
+            Assert.False(fixture.Align("--prepare-repin", "--selector", PathFor("A"), option, PathFor("B")).Success);
+        Assert.False(fixture.Align("--prepare-repin", "--refresh-annotations", "--selector", PathFor("A")).Success);
+        Assert.Equal(before, fixture.Image());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

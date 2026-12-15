@@ -21,16 +21,21 @@ internal static class DagLedgerCommandPreparation
     {
         var inventoryTool = frozenRoot is null ? null
             : Environment.GetEnvironmentVariable("TRURETURING_FROZEN_INTERFACE_INVENTORY");
-        var raw = Ask(() => repository.ReadCurrentProjection(path =>
-            IsLedgerInput(path)
-                && (requireAllSources || !path.EndsWith(".lean", StringComparison.Ordinal)
-                    || !string.IsNullOrEmpty(inventoryTool) && IsFrozenInterface(path))));
+        var supplied = !string.IsNullOrEmpty(inventoryTool);
+        bool ReadInput(string path) => IsLedgerInput(path) &&
+            (requireAllSources || !path.EndsWith(".lean", StringComparison.Ordinal)
+                || supplied && IsFrozenInterface(path));
+        var raw = Ask(() => supplied
+            ? repository.ReadCurrentHostProjection(ReadInput)
+            : repository.ReadCurrentProjection(ReadInput));
         var inventory = Decode(string.IsNullOrEmpty(inventoryTool) ? raw
             : SupplyFrozenInterface(raw, frozenRoot!, inventoryTool));
         var scope = LeanReportScope.Create(inventory, requestedTargets, path =>
         {
             if (inventory.Files[path].ContentWasRead) return inventory.Files[path];
-            var source = Decode(Ask(() => repository.ReadCurrent([":(literal)" + path.Value])));
+            var source = Decode(Ask(() => supplied
+                ? repository.ReadCurrentHost([":(literal)" + path.Value])
+                : repository.ReadCurrent([":(literal)" + path.Value])));
             return source.Files.TryGetValue(path, out var file) ? file
                 : throw new InvalidOperationException("scoped Lean report source bytes are unavailable: " + path.Value);
         });
@@ -74,8 +79,9 @@ internal static class DagLedgerCommandPreparation
             // The paired package describes the original source of a bundled host.
             // A different installed interface keeps its own report inputs.
             var installed = raw.Entries.Where(entry => IsFrozenInterface(entry.Path)).ToArray();
-            if (installed.Length != sources.Count || installed.Any(entry => !sources.TryGetValue(entry.Path, out var source)
-                || !entry.Bytes.AsSpan().SequenceEqual(source.Bytes.AsSpan())))
+            if (installed.Length > 0 && (installed.Length != sources.Count ||
+                installed.Any(entry => !sources.TryGetValue(entry.Path, out var source)
+                    || !entry.Bytes.AsSpan().SequenceEqual(source.Bytes.AsSpan()))))
                 return raw;
         }
         return RawRepositorySnapshot.Create(raw.Entries.Where(entry => !IsFrozenInterface(entry.Path))
