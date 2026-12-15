@@ -128,7 +128,7 @@ impl Transport {
             if let Some(status) = child.try_wait().map_err(wait_error)? {
                 return Ok(ChatOutcome {
                     exit: carrier_exit(status),
-                    timed_out: false,
+                    timed_out: Instant::now() >= deadline,
                 });
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
