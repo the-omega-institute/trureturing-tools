@@ -127,7 +127,9 @@ internal static partial class RawLeanReportArtifact
         using var document = ParseReport(bytes);
         var root = document.RootElement;
         RequireCanonicalBytes(root, bytes);
-        RequireProperties(root, ["modules", "schema"], scope is null ? "raw Lean report" : "scoped Lean report");
+        var issued = scope is not null && materialVerifier is not null;
+        if (!issued)
+            RequireProperties(root, ["modules", "schema"], scope is null ? "raw Lean report" : "scoped Lean report");
         var expectedSchema = scope is null ? Schema : ScopedSchema;
         var schema = RequiredString(root, "schema");
         var protectedRows = scope is not null && schema == ScopedFactSchema ? ReadProtectedRows() : null;
@@ -136,6 +138,8 @@ internal static partial class RawLeanReportArtifact
         {
             throw new FormatException($"Lean report schema must be {expectedSchema}.");
         }
+        if (issued)
+            VerifyReport(materialVerifier!, bytes, RequiredArray(root, "modules").GetArrayLength());
 
         var expected = scope is null
             ? ExpectedModules(snapshot)
@@ -157,13 +161,16 @@ internal static partial class RawLeanReportArtifact
         string? previousModule = null;
         foreach (var moduleElement in RequiredArray(root, "modules").EnumerateArray())
         {
-            var moduleProperties = new List<string> { "declarations", "imports", "module", "source_path", "source_sha256" };
-            if (moduleElement.TryGetProperty("information_templates", out _)) moduleProperties.Add("information_templates");
-            if (moduleElement.TryGetProperty("utility_refutation", out _)) moduleProperties.Add("utility_refutation");
-            if (moduleElement.TryGetProperty("information_registration_errors", out _)) moduleProperties.Add("information_registration_errors");
-            RequireProperties(moduleElement, moduleProperties, "raw Lean module");
             var module = RequiredString(moduleElement, "module");
-            RequireStrictOrder(previousModule, module, "modules");
+            if (!issued)
+            {
+                var moduleProperties = new List<string> { "declarations", "imports", "module", "source_path", "source_sha256" };
+                if (moduleElement.TryGetProperty("information_templates", out _)) moduleProperties.Add("information_templates");
+                if (moduleElement.TryGetProperty("utility_refutation", out _)) moduleProperties.Add("utility_refutation");
+                if (moduleElement.TryGetProperty("information_registration_errors", out _)) moduleProperties.Add("information_registration_errors");
+                RequireProperties(moduleElement, moduleProperties, "raw Lean module");
+                RequireStrictOrder(previousModule, module, "modules");
+            }
             previousModule = module;
             var sourcePath = RequiredString(moduleElement, "source_path");
             if (!expected.TryGetValue(module, out var source))
@@ -191,18 +198,18 @@ internal static partial class RawLeanReportArtifact
                     throw new FormatException("Scoped report differs from protected module: " + module);
                 verifiedPaths.Add(sourcePath);
             }
-            var imports = ReadSortedStrings(RequiredArray(moduleElement, "imports"), "imports");
+            var imports = ReadSortedStrings(RequiredArray(moduleElement, "imports"), "imports", issued);
             if (scope is not null && identityVerifier is null) ValidateScopedImports(source.File, imports);
             var declarations = ReadDeclarations(
                 RequiredArray(moduleElement, "declarations"),
-                materialArchive);
+                materialArchive, issued);
             if (!reports.TryAdd(sourcePath, new LeanFileReport(imports, declarations)
                 {
                     Refutation = ReadRefutation(moduleElement, source.File, snapshot),
                     InformationTemplates = moduleElement.TryGetProperty("information_templates", out var templates)
                         ? templates.Clone() : null,
                     InformationRegistrationErrors = moduleElement.TryGetProperty("information_registration_errors", out _)
-                        ? ReadSortedStrings(RequiredArray(moduleElement, "information_registration_errors"), "information_registration_errors")
+                        ? ReadSortedStrings(RequiredArray(moduleElement, "information_registration_errors"), "information_registration_errors", issued)
                         : null,
                 }))
             {
@@ -230,6 +237,19 @@ internal static partial class RawLeanReportArtifact
         return scope is null
             ? LeanAxiomReport.Create(reports)
             : LeanAxiomReport.CreateScoped(reports);
+    }
+
+    private static void VerifyReport(string executable, ReadOnlyMemory<byte> bytes, int modules)
+    {
+        if (!Path.IsPathFullyQualified(executable) || !File.Exists(executable))
+            throw new FormatException("missing installed Golden scoped report verifier");
+        var result = BoundedProcessRunner.Run(executable, ["check-scoped-report"],
+            Directory.GetCurrentDirectory(), BoundedProcessRunner.HangDetectionBudget,
+            1024 * 1024, bytes);
+        if (result.ExitCode != 0)
+            throw new FormatException(StrictUtf8.GetString(result.StandardError));
+        if (StrictUtf8.GetString(result.StandardOutput) != FormattableString.Invariant($"accepted {modules}\n"))
+            throw new FormatException("incomplete Golden scoped report verification");
     }
 
     private static void VerifyIdentities(string executable,
@@ -480,13 +500,13 @@ internal static partial class RawLeanReportArtifact
 
     private static ImmutableArray<LeanDeclaration> ReadDeclarations(
         JsonElement declarations,
-        StatementMaterialArchive? materialArchive)
+        StatementMaterialArchive? materialArchive, bool issued)
     {
         var builder = ImmutableArray.CreateBuilder<LeanDeclaration>();
         string? previousNameKey = null;
         foreach (var declarationElement in declarations.EnumerateArray())
         {
-            RequireProperties(
+            if (!issued) RequireProperties(
                 declarationElement,
                 [
                     "axioms", "include_in_statement", "kind", "name", "name_key",
@@ -494,12 +514,12 @@ internal static partial class RawLeanReportArtifact
                 ],
                 "raw Lean declaration");
             var nameKey = RequiredString(declarationElement, "name_key");
-            RequireStrictOrder(previousNameKey, nameKey, "declarations");
+            if (!issued) RequireStrictOrder(previousNameKey, nameKey, "declarations");
             previousNameKey = nameKey;
             var statementTypeAddress = RequiredString(declarationElement, "type_sha256");
             var statementId = RequiredString(declarationElement, "statement_id");
-            if (!FrozenHashSyntax.IsSha256(statementTypeAddress)
-                || !FrozenHashSyntax.IsSha256(statementId))
+            if (!issued && (!FrozenHashSyntax.IsSha256(statementTypeAddress)
+                || !FrozenHashSyntax.IsSha256(statementId)))
             {
                 throw new FormatException(
                     "Raw Lean declaration statement addresses must be canonical SHA-256 values.");
@@ -510,7 +530,7 @@ internal static partial class RawLeanReportArtifact
                 RequiredString(declarationElement, "kind"),
                 statementTypeAddress,
                 statementId,
-                ReadSortedStrings(RequiredArray(declarationElement, "axioms"), "axioms"),
+                ReadSortedStrings(RequiredArray(declarationElement, "axioms"), "axioms", issued),
                 materialArchive is null
                     ? () => throw new InvalidDataException(
                         "Lean declaration has no statement material source; read the report from its file path.")
@@ -845,7 +865,7 @@ internal static partial class RawLeanReportArtifact
     private static string StatementTypeAddress(string value) =>
         FrozenContentHash.Compute(FrozenHashDomains.Statement, StrictUtf8.GetBytes(value));
 
-    private static ImmutableArray<string> ReadSortedStrings(JsonElement array, string context)
+    private static ImmutableArray<string> ReadSortedStrings(JsonElement array, string context, bool issued = false)
     {
         var builder = ImmutableArray.CreateBuilder<string>();
         string? previous = null;
@@ -856,7 +876,7 @@ internal static partial class RawLeanReportArtifact
                 throw new FormatException($"Raw Lean report {context} must contain strings.");
             }
 
-            RequireStrictOrder(previous, value, context);
+            if (!issued) RequireStrictOrder(previous, value, context);
             previous = value;
             builder.Add(value);
         }
