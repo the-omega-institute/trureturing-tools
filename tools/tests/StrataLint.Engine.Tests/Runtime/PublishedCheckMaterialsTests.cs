@@ -92,6 +92,23 @@ public sealed class PublishedCheckMaterialsTests
     }
 
     [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}")]
+    public void AnUnrecognizedPinCannotSupplyTowerOrLockFiles(string pin)
+    {
+        using var package = new Package();
+        var bindings = JsonSerializer.Serialize(new Dictionary<string, string>
+        {
+            [Tower] = package.Write(Tower, "missing_required: []\n"u8.ToArray()),
+            [CliLock] = package.Write(CliLock, "{}\n"u8.ToArray()),
+        });
+        var candidate = Snapshot(bindings, [CliLock], [Tower], (ToolsRelease.PinPath, pin));
+        Assert.Empty(CheckLedger(candidate, package.Root));
+        AssertMissing(candidate, "SL-015", Tower, package.Root);
+        AssertMissing(candidate, "SL-003", CliLock, package.Root);
+    }
+
+    [Theory]
     [InlineData("{", "invalid JSON:")]
     [InlineData("{\"dependencies\":[{\"formula\":\"unbound\",\"refs\":{}}]}", "unbound formula ref unbound")]
     public void FormulaTraversesPackagedJsonWhenAllowedByPathPolicy(string text, string diagnostic)
