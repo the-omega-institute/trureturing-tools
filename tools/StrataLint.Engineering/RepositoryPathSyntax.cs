@@ -3,7 +3,8 @@ namespace StrataLint.Engineering;
 internal static class RepositoryPathSyntax
 {
     internal static bool IsValid(string? value) =>
-        !string.IsNullOrEmpty(value)
+        IssuedEngineering.Enabled ? value is not null && IssuedEngineering.ValidPath(value)
+        : !string.IsNullOrEmpty(value)
             && !value.StartsWith("/", StringComparison.Ordinal)
             && value.IndexOf('\\') < 0
             && value.IndexOf('\0') < 0

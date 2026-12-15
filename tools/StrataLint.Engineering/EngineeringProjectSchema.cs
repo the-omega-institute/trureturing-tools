@@ -58,6 +58,12 @@ internal static class EngineeringProjectSchema
 
     internal static void ValidateInputPaths(string[] paths, string registration)
     {
+        if (IssuedEngineering.Enabled)
+        {
+            if (!IssuedEngineering.ValidInputs(paths))
+                throw new InvalidDataException($"invalid or duplicate input registration: {registration}");
+            return;
+        }
         if (paths is null || paths.Distinct(StringComparer.Ordinal).Count() != paths.Length
             || paths.Any(path => path is null || !RepositoryPathSyntax.IsValid(path) || path != path.Trim()
                 || path.Any(character => character is ':' or '*' or '?' || character < 32 || character > 126)))
@@ -66,6 +72,11 @@ internal static class EngineeringProjectSchema
 
     internal static void ValidateDeclarations(IEnumerable<EngineeringProjectDeclaration> projects)
     {
+        if (IssuedEngineering.Enabled)
+        {
+            IssuedEngineering.Validate(projects.ToArray());
+            return;
+        }
         var paths = new HashSet<string>(StringComparer.Ordinal);
         foreach (var project in projects)
         {
