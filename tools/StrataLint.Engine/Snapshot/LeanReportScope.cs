@@ -1,4 +1,7 @@
 using System.Collections.Immutable;
+using System.Text;
+using System.Text.Json;
+using StrataLint.Runtime;
 
 namespace StrataLint.Engine;
 
@@ -22,6 +25,49 @@ internal sealed class LeanReportScope
     internal ImmutableHashSet<RepoPath> Paths { get; }
 
     internal ImmutableArray<RepoPath> Targets { get; }
+
+    internal static LeanReportScope CreateIssued(RepositorySnapshot inventory, IEnumerable<RepoPath> targets,
+        string root, string executable)
+    {
+        var requested = targets.Distinct().OrderBy(path => path.Value, StringComparer.Ordinal).ToImmutableArray();
+        var dependencies = LeanReportDependencySources.Select(inventory).ToHashSet();
+        var paths = inventory.Files.Keys.Where(path =>
+            LeanClosureValidator.IsReportLean(path.Value) || dependencies.Contains(path)).ToArray();
+        var request = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            targets = requested.Select(path => path.Value),
+            paths = paths.Select(path => path.Value),
+            dependencies = dependencies.Select(path => path.Value),
+            supplied = paths.Where(path => inventory.Files[path].ContentWasRead)
+                .ToDictionary(path => path.Value, path => inventory.Files[path].Text, StringComparer.Ordinal),
+        });
+        var response = BoundedProcessRunner.Run(executable, ["scope-frozen"], root,
+            BoundedProcessRunner.HangDetectionBudget, Array.MaxLength, request);
+        if (response.ExitCode != 0)
+            throw new InvalidOperationException(Encoding.UTF8.GetString(response.StandardError).TrimEnd());
+        using var document = JsonDocument.Parse(response.StandardOutput);
+        var result = document.RootElement;
+        if (!result.GetProperty("targets").EnumerateArray().Select(item => item.GetString())
+                .SequenceEqual(requested.Select(path => path.Value), StringComparer.Ordinal))
+            throw new InvalidDataException("issued scope changed the requested targets");
+        var files = inventory.Files.ToBuilder();
+        foreach (var item in result.GetProperty("loaded").EnumerateObject())
+        {
+            var path = RepoPath.CreateKnown(item.Name);
+            if (!files.TryGetValue(path, out var file) || file.ContentWasRead
+                || !(LeanClosureValidator.IsReportLean(path.Value) || dependencies.Contains(path)))
+                throw new InvalidDataException("unexpected source in issued scope: " + item.Name);
+            var text = item.Value.GetString() ?? throw new InvalidDataException("expected source text");
+            files[path] = new RepositoryFile(path, ImmutableArray.CreateRange(Encoding.UTF8.GetBytes(text)), text);
+        }
+        var selected = result.GetProperty("paths").EnumerateArray()
+            .Select(item => RepoPath.CreateKnown(item.GetString()!)).ToImmutableHashSet();
+        if (selected.Count != result.GetProperty("paths").GetArrayLength()
+            || !selected.IsSupersetOf(requested) || selected.Any(path => !LeanClosureValidator.IsReportLean(path.Value)
+                || !files.TryGetValue(path, out var file) || !file.ContentWasRead))
+            throw new InvalidDataException("incomplete issued report scope");
+        return new(RepositorySnapshot.Create(files.ToImmutable(), inventory.PathInventory), requested, selected);
+    }
 
     internal static LeanReportScope Create(
         RepositorySnapshot sourceSnapshot,
