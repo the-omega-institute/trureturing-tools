@@ -17,6 +17,29 @@ public sealed class FrozenMeasurementEnvironmentCollection;
 public sealed class LedgerAlignWriterTests
 {
     [Fact]
+    public void PreparedRepinChecksTheDeclaredInterfaceOnAnUnbundledHost()
+    {
+        using var fixture = new AlignFixture(Module("A"));
+        fixture.Install(BuildCatalog(Module("A")));
+        var before = fixture.Image();
+        const string variable = "TRURETURING_FROZEN_INTERFACE_INVENTORY";
+        var previous = Environment.GetEnvironmentVariable(variable);
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, "relative-inventory");
+            var plan = fixture.Align("--prepare-repin", "--selector", PathFor("A"));
+            Assert.False(plan.Success);
+            Assert.Contains("frozen interface inventory requires an absolute executable path",
+                plan.Error, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, previous);
+        }
+        Assert.Equal(before, fixture.Image());
+    }
+
+    [Fact]
     public void PreparedRepinIsReadOnlyAndMatchesTheCompleteWriteSet()
     {
         var original = Module("A");
