@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using StrataLint.Runtime;
 using Trureturing.Truth;
 
 namespace StrataLint.Engine;
@@ -54,7 +55,8 @@ internal static partial class RawLeanReportArtifact
     internal static LeanAxiomReport ReadFileForScope(
         string path,
         LeanReportScope scope,
-        bool validateMaterials = false)
+        bool validateMaterials = false,
+        string? identityVerifier = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(scope);
@@ -64,7 +66,8 @@ internal static partial class RawLeanReportArtifact
             scope.SourceSnapshot,
             MaterialsPath(fullPath),
             validateMaterials,
-            scope);
+            scope,
+            identityVerifier);
     }
 
     internal static LeanAxiomReport ReadForScope(
@@ -113,7 +116,8 @@ internal static partial class RawLeanReportArtifact
         RepositorySnapshot snapshot,
         string? materialPath,
         bool validateMaterials,
-        LeanReportScope? scope)
+        LeanReportScope? scope,
+        string? identityVerifier = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         Reading.Value?.Invoke();
@@ -135,6 +139,8 @@ internal static partial class RawLeanReportArtifact
             : ExpectedModules(snapshot).Where(item => scope.Paths.Contains(item.Value.Path))
                 .ToDictionary(static item => item.Key, static item => item.Value, StringComparer.Ordinal);
         var reports = new Dictionary<string, LeanFileReport>(StringComparer.Ordinal);
+        if (identityVerifier is not null)
+            VerifyIdentities(identityVerifier, expected, RequiredArray(root, "modules"));
         var materialArchive = materialPath is null
             ? null
             : StatementMaterialArchive.Open(
@@ -162,14 +168,13 @@ internal static partial class RawLeanReportArtifact
                 throw new FormatException($"Raw Lean report contains unknown module {module}.");
             }
 
-            if (!string.Equals(source.Path.Value, sourcePath, StringComparison.Ordinal))
+            if (identityVerifier is null && !string.Equals(source.Path.Value, sourcePath, StringComparison.Ordinal))
             {
                 throw new FormatException($"Raw Lean report maps {module} to unexpected path {sourcePath}.");
             }
 
             var sourceSha256 = RequiredString(moduleElement, "source_sha256");
-            var expectedSourceSha256 = Sha256(source.File.RawBytes.AsSpan());
-            if (!string.Equals(sourceSha256, expectedSourceSha256, StringComparison.Ordinal))
+            if (identityVerifier is null && !string.Equals(sourceSha256, Sha256(source.File.RawBytes.AsSpan()), StringComparison.Ordinal))
             {
                 throw new FormatException($"Raw Lean report source hash does not match {sourcePath}.");
             }
@@ -184,7 +189,7 @@ internal static partial class RawLeanReportArtifact
                 verifiedPaths.Add(sourcePath);
             }
             var imports = ReadSortedStrings(RequiredArray(moduleElement, "imports"), "imports");
-            if (scope is not null) ValidateScopedImports(source.File, imports);
+            if (scope is not null && identityVerifier is null) ValidateScopedImports(source.File, imports);
             var declarations = ReadDeclarations(
                 RequiredArray(moduleElement, "declarations"),
                 materialArchive);
@@ -221,6 +226,54 @@ internal static partial class RawLeanReportArtifact
         return scope is null
             ? LeanAxiomReport.Create(reports)
             : LeanAxiomReport.CreateScoped(reports);
+    }
+
+    private static void VerifyIdentities(string executable,
+        Dictionary<string, (RepoPath Path, RepositoryFile File)> expected, JsonElement modules)
+    {
+        if (!Path.IsPathFullyQualified(executable) || !File.Exists(executable))
+            throw new FormatException("missing installed Golden report verifier");
+        using var input = new MemoryStream();
+        JsonSerializer.Serialize(input, expected.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new
+        {
+            module = pair.Key,
+            source_path = pair.Value.Path.Value,
+            source_sha256 = Sha256(pair.Value.File.RawBytes.AsSpan()),
+            imports = LeanSourceCatalog.ParseFileImports(pair.Value.File, includeImplicitInit: true).Order(StringComparer.Ordinal),
+        }));
+        input.WriteByte(10);
+        foreach (var row in modules.EnumerateArray())
+        {
+            JsonSerializer.Serialize(input, new
+            {
+                module = RequiredString(row, "module"),
+                source_path = RequiredString(row, "source_path"),
+                source_sha256 = RequiredString(row, "source_sha256"),
+                imports = RequiredArray(row, "imports"),
+            });
+            input.WriteByte(10);
+        }
+        var result = BoundedProcessRunner.Run(executable, ["--verify-identities"],
+            Directory.GetCurrentDirectory(), BoundedProcessRunner.HangDetectionBudget,
+            Math.Max(1024 * 1024, checked(expected.Count * 9)),
+            input.GetBuffer().AsMemory(0, checked((int)input.Length)));
+        if (result.ExitCode != 0)
+        {
+            // Explain the rejected row without allowing a second decision to accept the report.
+            foreach (var row in modules.EnumerateArray())
+            {
+                var module = RequiredString(row, "module");
+                if (!expected.TryGetValue(module, out var source)) break;
+                var path = source.Path.Value;
+                if (!string.Equals(RequiredString(row, "source_sha256"), Sha256(source.File.RawBytes.AsSpan()), StringComparison.Ordinal))
+                    throw new FormatException($"Raw Lean report source hash does not match {path}.");
+                ValidateScopedImports(source.File, ReadSortedStrings(RequiredArray(row, "imports"), "imports"));
+            }
+            throw new FormatException("Golden report verification failed: " + StrictUtf8.GetString(result.StandardError));
+        }
+        if (result.StandardOutput.Length != checked(expected.Count * 9)
+            || !StrictUtf8.GetString(result.StandardOutput).Equals(string.Concat(Enumerable.Repeat("accepted\n", expected.Count)), StringComparison.Ordinal))
+            throw new FormatException("incomplete Golden report verification");
     }
 
     private static Dictionary<string, string>? ReadProtectedRows()
