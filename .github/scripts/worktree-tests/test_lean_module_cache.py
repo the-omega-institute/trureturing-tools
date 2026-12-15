@@ -558,12 +558,62 @@ class ColdReportShards(unittest.TestCase):
 
 
 class SeedArchiveBudget(unittest.TestCase):
+    def test_assignment_download_rejects_archive_that_would_use_restore_reserve(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            output = root / 'units'
+            row = dict(version='v1', asset='warm.tar.gz', bytes=128)
+            plan = dict(compiler_dag=dict(units={}, coherent=True,
+                                          seeds=dict(owners={'D5.A': 'warm'}, rows={'warm': row})))
+            remote = Mock()
+            install, installed, _, _ = assigned_units(root, plan, [], {}, remote, {}, output)
+            with patch.dict(os.environ, {'LEAN_CACHE_COMPILER_RESTORE_MIN_FREE_MIB': '1'}), \
+                 patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=1024**2 + 127)):
+                with self.assertRaises(OSError) as error:
+                    install({'D5.A'})
+            self.assertEqual(error.exception.errno, errno.ENOSPC)
+            remote.download.assert_not_called()
+            self.assertEqual(installed, set())
+            self.assertEqual(list(output.iterdir()), [])
+
+    def test_seed_download_checks_restore_reserve_after_trimming(self):
+        self.enterContext(patch.dict(os.environ, {'LEAN_CACHE_COMPILER_RESTORE_MIN_FREE_MIB': '1'}))
+        first = dict(key='a', asset='a', version='v1', sha256='a', bytes=64)
+        incoming = dict(key='b', asset='b', version='v1', sha256='b', bytes=128)
+        for extra in (127, 128):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as folder:
+                directory = Path(folder)
+                retained = SeedShardArchives(directory)
+                retained.reserve = 2 * 1024**2
+                scratch = directory / 'download'
+                download = Mock(side_effect=lambda row, path: path.write_bytes(b'x' * row['bytes']))
+                with patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=4 * 1024**2)):
+                    archive = retained.get(first, download, scratch)
+                download.reset_mock()
+
+                def disk_usage(_):
+                    occupied = first['bytes'] if archive.exists() else 0
+                    return SimpleNamespace(free=1024**2 + extra - occupied)
+
+                with patch.object(shutil, 'disk_usage', side_effect=disk_usage):
+                    if extra == 127:
+                        with self.assertRaises(OSError) as error:
+                            retained.get(incoming, download, scratch)
+                        self.assertEqual(error.exception.errno, errno.ENOSPC)
+                        download.assert_not_called()
+                        self.assertFalse(scratch.exists())
+                    else:
+                        self.assertEqual(retained.get(incoming, download, scratch), scratch)
+                        download.assert_called_once_with(incoming, scratch)
+                self.assertFalse(archive.exists())
+                self.assertEqual(retained.bytes, 0)
+
     def test_eviction_preserves_hot_archives_and_handles_scratch_downloads(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
             retained = SeedShardArchives(directory)
             retained.capacity = 32
-            retained.reserve = 64
+            retained.reserve = 2 * 1024**2
             scratch = directory / 'download'
             def fetch(name, size, *, failure=False):
                 row = dict(key=name, asset=name, version='v1', sha256=name, bytes=size)
@@ -572,7 +622,8 @@ class SeedArchiveBudget(unittest.TestCase):
                         raise FileNotFoundError(name)
                     output.write_bytes(name.encode() * size)
                 return retained.get(row, download, scratch)
-            with patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=4096)):
+            self.enterContext(patch.dict(os.environ, {'LEAN_CACHE_COMPILER_RESTORE_MIN_FREE_MIB': '1'}))
+            with patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=4 * 1024**2)):
                 first = fetch('a', 16)
                 second = fetch('b', 16)
                 self.assertEqual(fetch('a', 16, failure=True), first)
@@ -583,10 +634,61 @@ class SeedArchiveBudget(unittest.TestCase):
                 self.assertFalse(second.exists())
                 self.assertEqual(first.read_bytes(), b'a' * 16)
                 self.assertEqual((retained.hits, retained.reused_bytes), (1, 16))
-            with patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=0)):
+            with patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=1024**2 + 16)):
                 self.assertEqual(fetch('a', 16), scratch)
                 self.assertFalse(first.exists())
                 self.assertEqual(retained.bytes, 0)
+
+
+class SharedOverlayBudget(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.build = Path(directory.name)
+        self.name = 'D5.A'
+        self.artifact = Path('lib/lean/D5/A.olean')
+        overlays = (Path('omega-strict'), Path('omega-common'))
+        self.modules = {self.name: Module('trureturing', Path('D5/A.lean'), Path('.'), shared_builds=overlays)}
+        self.source = self.build / self.artifact
+        self.source.parent.mkdir(parents=True)
+        self.source.write_bytes(b'ordinary')
+        self.targets = [self.build / overlay / self.artifact for overlay in overlays]
+        for target in self.targets:
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b'previous overlay')
+        self.enterContext(patch.dict(os.environ, {'LEAN_CACHE_COMPILER_RESTORE_MIN_FREE_MIB': '1'}))
+
+    def test_each_overlay_checks_space_for_the_staged_copy(self):
+        first, second = self.targets
+        allocated = os.statvfs(first.parent).f_frsize
+        with patch.object(shutil, 'disk_usage', side_effect=[
+                SimpleNamespace(free=1024**2 + allocated), SimpleNamespace(free=1024**2 + allocated - 1),
+        ]) as disk_usage, patch.object(shutil, 'copy2', wraps=shutil.copy2) as copy:
+            with self.assertRaises(OSError) as error:
+                cache.materialize_shared(self.build, self.modules, {self.name})
+        self.assertEqual(error.exception.errno, errno.ENOSPC)
+        self.assertEqual([call.args for call in disk_usage.call_args_list], [(first.parent,), (second.parent,)])
+        copy.assert_called_once()
+        self.assertEqual(first.read_bytes(), b'ordinary')
+        self.assertEqual(second.read_bytes(), b'previous overlay')
+        self.assertEqual(list(second.parent.iterdir()), [second])
+
+    def test_failed_overlay_copy_preserves_target_and_cleans_staging_file(self):
+        target = self.targets[0]
+        for failure in (errno.EIO, errno.ENOSPC):
+            def fail_copy(source, staged):
+                if failure == errno.ENOSPC:
+                    staged.write_bytes(source.read_bytes()[:1])
+                raise OSError(failure, 'overlay copy failed')
+
+            with self.subTest(failure=failure), \
+                 patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=2 * 1024**2)), \
+                 patch.object(shutil, 'copy2', side_effect=fail_copy):
+                with self.assertRaises(OSError) as error:
+                    cache.materialize_shared(self.build, self.modules, {self.name})
+                self.assertEqual(error.exception.errno, failure)
+                self.assertEqual(target.read_bytes(), b'previous overlay')
+                self.assertEqual(list(target.parent.iterdir()), [target])
 
 
 class ModuleReleases(unittest.TestCase):

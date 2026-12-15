@@ -161,12 +161,16 @@ def materialize_shared(build, modules, names):
                 continue
             if source.is_symlink() or has_unsafe_parent(build, artifact):
                 raise ValueError(f'unsafe ordinary compiler output: {artifact}')
+            size = source.stat().st_size
             for overlay in module.shared_builds:
                 relative = overlay / artifact.relative_to(module.build)
                 target = build / relative
                 if target.is_symlink() or has_unsafe_parent(build, relative):
                     raise ValueError(f'unsafe shared compiler output: {relative}')
                 target.parent.mkdir(parents=True, exist_ok=True)
+                block_size = os.statvfs(target.parent).f_frsize
+                allocated = (size + block_size - 1) // block_size * block_size
+                require_compiler_restore_space(target.parent, required_bytes=allocated)
                 # Replace atomically. An overlay may be left over from an older checkout.
                 with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as staged:
                     path = Path(staged.name)
