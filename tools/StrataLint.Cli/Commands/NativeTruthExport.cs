@@ -9,7 +9,7 @@ namespace StrataLint.Cli;
 internal static class NativeTruthExport
 {
     internal static ImmutableArray<byte> Generate(string executable, RepositorySnapshot snapshot,
-        TruthDagProjection graph, ImmutableArray<byte> report, string source, string tree)
+        TruthDagProjection graph, Stream report, string source, string tree)
     {
         var temporary = Directory.CreateTempSubdirectory("truth-export-");
         try
@@ -51,7 +51,7 @@ internal static class NativeTruthExport
                 start.ArgumentList.Add(arg);
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the Truth exporter.");
             using (var inputStream = process.StandardInput.BaseStream)
-                inputStream.Write(report.AsSpan());
+                report.CopyTo(inputStream);
             process.WaitForExit();
             if (process.ExitCode != 0)
                 throw new InvalidOperationException($"Truth exporter exited with {process.ExitCode}.");

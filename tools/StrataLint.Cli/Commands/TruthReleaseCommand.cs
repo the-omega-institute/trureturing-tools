@@ -31,8 +31,8 @@ internal static class TruthReleaseCommand
             var snapshot = Decode(DagLedgerCommandPreparation.Ask(
                 () => repository.ReadRevisionProjection(identity.Revision, IsReleaseInput,
                     (path, hash) => contentHashes.Add(path, hash))));
-            var report = RawLeanReportArtifact.ReadFile(
-                options.CandidateLeanReport, snapshot, out var rawLeanReportBytes, validateMaterials: false);
+            using var rawLeanReport = File.OpenRead(options.CandidateLeanReport);
+            var report = RawLeanReportArtifact.ReadForPublication(rawLeanReport, snapshot, out var rawLeanReportDigest);
             var prior = TruthReleaseBase.Open(options.BaseRelease, options.ProducerPackageCommit, identity.Revision, repository);
             var truth = new TruthContext(snapshot, DagLedgerCommandPreparation.ValidateLean(snapshot, report), report);
             var states = LeanTruthStates.Resolve(snapshot, truth.Lean);
@@ -43,8 +43,9 @@ internal static class TruthReleaseCommand
             if (options.NativeExporter is { } exporter)
             {
                 FrozenContentAddress.ValidateStateEvidence(truth.Snapshot, truth.Lean, states);
+                rawLeanReport.Position = 0;
                 truthExportBytes = NativeTruthExport.Generate(exporter, snapshot, projection,
-                    rawLeanReportBytes, identity.Revision, sourceTree);
+                    rawLeanReport, identity.Revision, sourceTree);
                 truthExport = TruthExportJsonReader.Read(truthExportBytes.AsSpan());
             }
             else
@@ -53,7 +54,7 @@ internal static class TruthReleaseCommand
                 truthExportBytes = TruthExportJsonWriter.Write(truthExport);
             }
             var truthGraph = AssembleTruthGraph(
-                contentHashes, truth, projection, rawLeanReportBytes, suppliedDefinitions, out var unresolvedReferences);
+                contentHashes, truth, projection, rawLeanReportDigest, suppliedDefinitions, out var unresolvedReferences);
             truthGraph = TruthGraphModelBuilder.WithDeclarationMarkers(truthGraph, truthExport, prior?.ReusedGraphNodes);
             var truthGraphBytes = TruthGraphJsonWriter.Write(truthGraph);
             var dagMarkdownBytes = CanonicalDagWriter.Write(projection, truthGraph.Truth);
@@ -64,15 +65,16 @@ internal static class TruthReleaseCommand
                 SourceRepository,
                 options.ProducerPackageCommit,
                 truthGraphBytes,
-                rawLeanReportBytes,
+                rawLeanReportDigest,
                 dagMarkdownBytes,
                 truthExportBytes);
+            rawLeanReport.Position = 0;
             var digest = TruthReleaseBundleWriter.WriteBundle(
                 options.OutDirectory,
                 new TruthReleaseBundleInput(
                     sourceSnapshot,
                     truthGraphBytes,
-                    rawLeanReportBytes,
+                    default,
                     truthExportBytes,
                     blueprintIndexBytes,
                     new TruthReleaseSource(SourceRepository, identity.Revision, sourceTree),
@@ -84,7 +86,7 @@ internal static class TruthReleaseCommand
                     options.ProducedAt)
                 {
                     ManifestSchema = TruthReleaseManifestReader.ScheduledSchema,
-                });
+                }, rawLeanReport);
             if (options.DagOutput is not null)
             {
                 using var dagOutput = new FileStream(options.DagOutput, FileMode.CreateNew, FileAccess.Write);
@@ -140,14 +142,14 @@ internal static class TruthReleaseCommand
         IReadOnlyDictionary<string, ReadOnlyMemory<byte>> contentHashes,
         TruthContext truth,
         TruthDagProjection projection,
-        ImmutableArray<byte> rawLeanReportBytes,
+        string rawLeanReportDigest,
         IReadOnlyList<DocumentDefinition> suppliedDefinitions, out int unresolvedReferences)
     {
         var provenance = new TruthGraphProvenance(
             SnapshotContentDigest.ComputeContentHashes(
                 contentHashes,
                 suppliedDefinitions.Select(static definition => definition.RelativePath.Value)),
-            RawLeanReportArtifact.ContentAddress(rawLeanReportBytes.AsSpan()));
+            rawLeanReportDigest);
         return TruthGraphModelBuilder.Create(
             projection,
             provenance,
