@@ -38,8 +38,9 @@ public sealed partial class LeanCacheEnsureCommandTests
         var request = Path.Combine(setup.Path, "native-setup.json");
         File.WriteAllText(request, JsonSerializer.Serialize(files));
         var root = TestRepositoryLayout.FindRoot();
-        var result = TestProcessRunner.Run("python3", ["-B",
-            Path.Combine(root, "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_contract.py"),
+        var result = TestProcessRunner.Run("mise",
+            ["-C", Path.Combine(root, "Meta/cache-publish-contracts"), "exec", "http:trureturing-cache-publish-contracts", "--",
+            "trureturing-cache-publish-contracts", "release", "--repository", root,
             backup ? "--ensure-backup-cleanup" : "--ensure-cleanup", Path.Combine(root, "tools/StrataLint.Cli/bin/Release/net10.0/StrataLint.dll"),
             request, warm ? "warm" : "cold"], root, TimeSpan.FromSeconds(90), 1024 * 1024);
         Assert.True(result.ExitCode == 0, System.Text.Encoding.UTF8.GetString(result.StandardOutput)

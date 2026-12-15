@@ -75,6 +75,10 @@ public sealed class UtilityDepositEntryTests
             """);
         WriteExecutable(root, "dotnet", """
             #!/usr/bin/env bash
+            if [[ ${1:-} == */managed/StrataLint.dll && -f $1 ]]; then
+                shift
+                exec "$UTILITY_TEST_CLI" "$@"
+            fi
             while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
             shift
             exec "$UTILITY_TEST_CLI" "$@"
