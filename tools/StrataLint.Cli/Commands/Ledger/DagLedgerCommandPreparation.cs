@@ -55,17 +55,30 @@ internal static class DagLedgerCommandPreparation
     private static RawRepositorySnapshot SupplyFrozenInterface(RawRepositorySnapshot raw, string root, string binary)
     {
         var hasAggregate = raw.Entries.Any(entry => entry.Path == "Meta/tools-release.json");
-        if (!hasAggregate && (raw.Entries.Any(entry => IsFrozenInterface(entry.Path))
-            || !raw.PathInventory.IsDefault && raw.PathInventory.Any(entry => IsFrozenInterface(entry.Path))))
+        var installed = raw.Entries.Where(entry => IsFrozenInterface(entry.Path)).ToArray();
+        var listed = !raw.PathInventory.IsDefault && raw.PathInventory.Any(entry => IsFrozenInterface(entry.Path));
+        var reader = Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_MEASUREMENTS");
+        var issued = !string.IsNullOrEmpty(reader);
+        if (!issued && !hasAggregate && (installed.Length > 0 || listed))
             return raw;
-        if (!Path.IsPathFullyQualified(binary))
+        if (!Path.IsPathFullyQualified(issued ? reader! : binary))
             throw new InvalidOperationException("the frozen interface inventory requires an absolute executable path");
-        var output = BoundedProcessRunner.Run(binary, ["--ledger-sources", root], root,
-            BoundedProcessRunner.HangDetectionBudget, 16 * 1024 * 1024);
+        var output = issued
+            ? BoundedProcessRunner.Run(reader!, ["select-frozen-interface", binary], root,
+                BoundedProcessRunner.HangDetectionBudget, 16 * 1024 * 1024,
+                JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    aggregate = hasAggregate,
+                    listed,
+                    installed = installed.Select(entry => new { path = entry.Path, bytes = entry.Bytes }),
+                }))
+            : BoundedProcessRunner.Run(binary, ["--ledger-sources", root], root,
+                BoundedProcessRunner.HangDetectionBudget, 16 * 1024 * 1024);
         if (output.ExitCode != 0)
             throw new InvalidDataException("frozen interface inventory failed: "
                 + Encoding.UTF8.GetString(output.StandardError).TrimEnd());
         using var document = JsonDocument.Parse(output.StandardOutput);
+        if (issued && document.RootElement.ValueKind == JsonValueKind.Null) return raw;
         var sources = new Dictionary<string, RawRepositoryEntry>(StringComparer.Ordinal);
         foreach (var source in document.RootElement.EnumerateArray())
         {
@@ -78,11 +91,10 @@ internal static class DagLedgerCommandPreparation
         }
         if (sources.Count == 0)
             throw new InvalidDataException("the frozen interface inventory returned no sources");
-        if (hasAggregate)
+        if (!issued && hasAggregate)
         {
             // The paired package describes the original source of a bundled host.
             // A different installed interface keeps its own report inputs.
-            var installed = raw.Entries.Where(entry => IsFrozenInterface(entry.Path)).ToArray();
             if (installed.Length > 0 && (installed.Length != sources.Count ||
                 installed.Any(entry => !sources.TryGetValue(entry.Path, out var source)
                     || !entry.Bytes.AsSpan().SequenceEqual(source.Bytes.AsSpan()))))
