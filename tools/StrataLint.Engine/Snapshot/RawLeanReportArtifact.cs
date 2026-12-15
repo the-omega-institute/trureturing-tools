@@ -62,14 +62,27 @@ internal static partial class RawLeanReportArtifact
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(scope);
         var fullPath = Path.GetFullPath(path);
+        if (materialVerifier is not null)
+        {
+            if (!Path.IsPathFullyQualified(materialVerifier) || !File.Exists(materialVerifier))
+                throw new FormatException("missing installed Golden scoped report verifier");
+            var result = BoundedProcessRunner.Run(materialVerifier, ["read-scoped-report", fullPath],
+                Directory.GetCurrentDirectory(), BoundedProcessRunner.HangDetectionBudget,
+                Array.MaxLength, JsonSerializer.SerializeToUtf8Bytes(scope.Targets.Select(target => target.Value)));
+            if (result.ExitCode != 0)
+                throw new InvalidDataException(StrictUtf8.GetString(result.StandardError));
+            ReadOnlyMemory<byte> payload = result.StandardOutput;
+            var modules = Receipt(ref payload, "scoped report");
+            var declarations = Receipt(ref payload, "material");
+            return Read(payload, scope.SourceSnapshot, null, false, scope, identityVerifier, (modules, declarations));
+        }
         return Read(
             File.ReadAllBytes(fullPath),
             scope.SourceSnapshot,
             MaterialsPath(fullPath),
             validateMaterials,
             scope,
-            identityVerifier,
-            materialVerifier);
+            identityVerifier);
     }
 
     internal static LeanAxiomReport ReadForScope(
@@ -120,13 +133,13 @@ internal static partial class RawLeanReportArtifact
         bool validateMaterials,
         LeanReportScope? scope,
         string? identityVerifier = null,
-        string? materialVerifier = null)
+        (string Modules, string Declarations)? receipt = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         Reading.Value?.Invoke();
         using var document = ParseReport(bytes);
         var root = document.RootElement;
-        var issued = scope is not null && materialVerifier is not null;
+        var issued = receipt.HasValue;
         if (!issued)
         {
             RequireCanonicalBytes(root, bytes);
@@ -134,14 +147,16 @@ internal static partial class RawLeanReportArtifact
         }
         var expectedSchema = scope is null ? Schema : ScopedSchema;
         var schema = RequiredString(root, "schema");
-        var protectedRows = scope is not null && schema == ScopedFactSchema ? ReadProtectedRows() : null;
+        var facts = scope is not null && schema == ScopedFactSchema;
+        var protectedRows = !issued && facts ? ReadProtectedRows() : null;
         var verifiedPaths = new HashSet<string>(StringComparer.Ordinal);
-        if (schema != expectedSchema && protectedRows is null)
+        if (schema != expectedSchema && protectedRows is null && !(issued && facts))
         {
             throw new FormatException($"Lean report schema must be {expectedSchema}.");
         }
-        if (issued)
-            VerifyReport(materialVerifier!, bytes, RequiredArray(root, "modules").GetArrayLength());
+        if (receipt is { } checkedReport && checkedReport.Modules !=
+            FormattableString.Invariant($"accepted {RequiredArray(root, "modules").GetArrayLength()}"))
+            throw new FormatException("incomplete Golden scoped report verification");
 
         var expected = scope is null
             ? ExpectedModules(snapshot)
@@ -230,28 +245,28 @@ internal static partial class RawLeanReportArtifact
                 "Raw Lean report is missing modules: " + string.Join(", ", missing));
         }
 
+        if (receipt is { } checkedMaterials && checkedMaterials.Declarations !=
+            FormattableString.Invariant($"accepted {reports.Values.Sum(row => row.Declarations.Length)}"))
+            throw new FormatException("incomplete Golden material verification");
         if (validateMaterials)
         {
             if (scope is null) materialArchive!.ValidateAll();
             else materialArchive!.ValidateScopedStatementIdentities(
-                reports.Where(row => !verifiedPaths.Contains(row.Key)), materialVerifier);
+                reports.Where(row => !verifiedPaths.Contains(row.Key)));
         }
         return scope is null
             ? LeanAxiomReport.Create(reports)
             : LeanAxiomReport.CreateScoped(reports);
     }
 
-    private static void VerifyReport(string executable, ReadOnlyMemory<byte> bytes, int modules)
+    private static string Receipt(ref ReadOnlyMemory<byte> payload, string check)
     {
-        if (!Path.IsPathFullyQualified(executable) || !File.Exists(executable))
-            throw new FormatException("missing installed Golden scoped report verifier");
-        var result = BoundedProcessRunner.Run(executable, ["check-scoped-report"],
-            Directory.GetCurrentDirectory(), BoundedProcessRunner.HangDetectionBudget,
-            1024 * 1024, bytes);
-        if (result.ExitCode != 0)
-            throw new FormatException(StrictUtf8.GetString(result.StandardError));
-        if (StrictUtf8.GetString(result.StandardOutput) != FormattableString.Invariant($"accepted {modules}\n"))
-            throw new FormatException("incomplete Golden scoped report verification");
+        var end = payload.Span.IndexOf((byte)'\n');
+        if (end < 0 || end > 32 || !payload.Span.StartsWith("accepted "u8))
+            throw new FormatException($"incomplete Golden {check} verification");
+        var line = StrictUtf8.GetString(payload.Span[..end]);
+        payload = payload[(end + 1)..];
+        return line;
     }
 
     private static void VerifyIdentities(string executable,
@@ -689,15 +704,9 @@ internal static partial class RawLeanReportArtifact
                 _ = ReadCore("sha256:" + name[EntryPrefix.Length..], materialize: false);
         }
 
-        internal void ValidateScopedStatementIdentities(IEnumerable<KeyValuePair<string, LeanFileReport>> reports,
-            string? verifier)
+        internal void ValidateScopedStatementIdentities(IEnumerable<KeyValuePair<string, LeanFileReport>> reports)
         {
             _ = addressesValidated.Value;
-            if (verifier is not null)
-            {
-                VerifyMaterials(verifier, reports);
-                return;
-            }
             var bytes = new byte[64 * 1024];
             var chars = new char[StrictUtf8.GetMaxCharCount(bytes.Length)];
             foreach (var (path, report) in reports)
@@ -717,53 +726,6 @@ internal static partial class RawLeanReportArtifact
                     }
                 }
             }
-        }
-
-        private void VerifyMaterials(string verifier, IEnumerable<KeyValuePair<string, LeanFileReport>> reports)
-        {
-            if (!Path.IsPathFullyQualified(verifier) || !File.Exists(verifier))
-                throw new InvalidDataException("missing installed Golden material verifier");
-            var expected = reports.Sum(row => row.Value.Declarations.Length);
-            var archive = contents.Value;
-            var result = BoundedProcessRunner.Run(verifier, ["check-materials"],
-                Directory.GetCurrentDirectory(), BoundedProcessRunner.HangDetectionBudget, 1024 * 1024,
-                writeInput: (input, cancellation) =>
-                {
-                    var buffer = new byte[64 * 1024];
-                    foreach (var (path, report) in reports)
-                    foreach (var declaration in report.Declarations)
-                    {
-                        var address = declaration.StatementTypeAddress;
-                        var entry = GetEntry(archive, address);
-                        JsonSerializer.Serialize(input, new
-                        {
-                            path,
-                            kind = declaration.Kind,
-                            name_key = declaration.NameKey,
-                            address,
-                            statement_id = declaration.PrecomputedStatementId,
-                            length = entry.Length,
-                        });
-                        input.WriteByte(10);
-                        lock (archive.Gate)
-                        {
-                            using var source = entry.Open();
-                            var remaining = (int)entry.Length;
-                            while (remaining > 0)
-                            {
-                                cancellation.ThrowIfCancellationRequested();
-                                var chunk = buffer.AsSpan(0, Math.Min(remaining, buffer.Length));
-                                source.ReadExactly(chunk);
-                                input.Write(chunk);
-                                remaining -= chunk.Length;
-                            }
-                        }
-                    }
-                });
-            if (result.ExitCode != 0)
-                throw new InvalidDataException(StrictUtf8.GetString(result.StandardError));
-            if (StrictUtf8.GetString(result.StandardOutput) != FormattableString.Invariant($"accepted {expected}\n"))
-                throw new InvalidDataException("incomplete Golden material verification");
         }
 
         private void AppendScopedMaterial(string address, byte[] bytes, char[] chars, IncrementalHash statement)
