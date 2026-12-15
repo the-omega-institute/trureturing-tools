@@ -57,6 +57,33 @@ public sealed class EngineeringProjectSchemaTests
     }
 
     [Fact]
+    public void RepositoryPathsRetainEmbeddedCodeUnitsAndSegmentBoundaries()
+    {
+        foreach (var path in new[] { "", "/", "/a", "a/", ".", "..", "a//b", "a/./b", "a/..", "x\\y", "a\0b" })
+            Assert.False(RepositoryPathSyntax.IsValid(path), path);
+        foreach (var path in new[] { "a", "...", "a/.b/c", "a/\U0001f680", "\ud800" })
+            Assert.True(RepositoryPathSyntax.IsValid(path), path);
+    }
+
+    [Fact]
+    public void DuplicateHistoricalProjectPreservesTheOffendingPath()
+    {
+        var manifest = JsonNode.Parse(Manifest())!;
+        manifest["historical_projects"] = manifest["projects"]!.DeepClone();
+        var error = Assert.Throws<InvalidDataException>(() => EngineeringProjectSchema.Parse(manifest.ToJsonString()));
+        Assert.Equal("invalid or duplicate engineering project registration: odd/Program.csproj", error.Message);
+    }
+
+    [Fact]
+    public void RuleInputsRequireUniquePrintableRelativePaths()
+    {
+        EngineeringProjectSchema.ValidateInputPaths(["a.cs", "A.cs"], "fixture");
+        foreach (var input in new[] { "a?", "b*", "../a", "a\tb", " a", "a ", "a:b", "a.cs" })
+            Assert.Throws<InvalidDataException>(() =>
+                EngineeringProjectSchema.ValidateInputPaths(["a.cs", input], "fixture"));
+    }
+
+    [Fact]
     public void HistoricalProjectionSkipsOnlyUnconsumedFields()
     {
         var manifest = JsonNode.Parse(Manifest())!;
