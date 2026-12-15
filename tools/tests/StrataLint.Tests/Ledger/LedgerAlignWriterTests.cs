@@ -28,7 +28,7 @@ public sealed class LedgerAlignWriterTests
         var item = new { path = PathFor("A"), state = "Closed", statement_id = Sha256("valid"), declarations = Array.Empty<string>() };
         var response = JsonSerializer.Serialize(duplicate ? new[] { item, item } : new[] { item });
         File.WriteAllText(verifier, "#!/bin/sh\ncat >/dev/null\nif [ \"$1\" = project-frozen ]; then printf '%s' '"
-            + response + "'\nelse printf 'accepted 2\\n'\nfi\n");
+            + response + "'\nelif [ \"$1\" = read-scoped-report ]; then printf 'accepted 2\\naccepted 2\\n'; cat \"$2\"\nelse printf 'accepted 2\\n'\nfi\n");
         File.SetUnixFileMode(verifier, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         const string variable = "TRURETURING_DEPOSIT_MEASUREMENTS";
         var saved = Environment.GetEnvironmentVariable(variable);
@@ -54,7 +54,7 @@ public sealed class LedgerAlignWriterTests
         using var fixture = new AlignFixture(Module("A"));
         using var temporary = new TemporaryDirectory();
         var verifier = Path.Combine(temporary.Path, "closure verifier");
-        File.WriteAllText(verifier, "#!/bin/sh\ncat >/dev/null\nif [ \"$1\" = check-scoped-report ] || [ \"$1\" = check-materials ]; then printf 'accepted 1\\n'; fi\n");
+        File.WriteAllText(verifier, "#!/bin/sh\ncat >/dev/null\nif [ \"$1\" = read-scoped-report ]; then printf 'accepted 1\\naccepted 1\\n'; cat \"$2\"; fi\n");
         File.SetUnixFileMode(verifier, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         const string variable = "TRURETURING_DEPOSIT_MEASUREMENTS";
         var saved = Environment.GetEnvironmentVariable(variable);
@@ -85,7 +85,8 @@ public sealed class LedgerAlignWriterTests
         using var temporary = new TemporaryDirectory();
         var verifier = Path.Combine(temporary.Path, "material verifier");
         var report = stage == "report" ? reply : "accepted 2\\n";
-        File.WriteAllText(verifier, $"#!/bin/sh\ncat >/dev/null\nif [ \"$1\" = check-scoped-report ]; then printf '{report}'\nelse printf '{reply}'\nfi\n");
+        var materials = report.Length == 0 ? "" : stage == "material" ? reply : "accepted 2\\n";
+        File.WriteAllText(verifier, $"#!/bin/sh\ncat >/dev/null\nprintf '{report}{materials}'\ncat \"$2\"\n");
         File.SetUnixFileMode(verifier, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         const string variable = "TRURETURING_DEPOSIT_MEASUREMENTS";
         var saved = Environment.GetEnvironmentVariable(variable);
