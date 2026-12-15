@@ -76,8 +76,8 @@ public sealed class UtilityDepositEntryTests
         WriteExecutable(root, "dotnet", """
             #!/usr/bin/env bash
             if [[ ${1:-} == */managed/StrataLint.dll && -f $1 ]]; then
-                shift
-                exec "$UTILITY_TEST_CLI" "$@"
+                # Keep the reader paired with the packaged command's protocol.
+                PATH="$UTILITY_TEST_PATH" exec dotnet "$@"
             fi
             while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
             shift
@@ -89,6 +89,7 @@ public sealed class UtilityDepositEntryTests
             $"MISE_TRUSTED_CONFIG_PATHS={root}",
             "PATH=" + Path.Combine(root, "bin") + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"),
             "UTILITY_TEST_CLI=" + cli,
+            "UTILITY_TEST_PATH=" + Environment.GetEnvironmentVariable("PATH"),
             "PLAYBOOK_TEST_CALLS=" + Path.Combine(root, "calls"),
             "PLAYBOOK_TEST_FREEZE_PROBES=" + Path.Combine(root, "freeze-probes"),
             "STRATALINT_LEAN_REPORT=" + report,
