@@ -54,8 +54,8 @@ internal static class RegisteredCheckMaterials
         {
             var check = ReadDeclaration(file, id);
             Dictionary<string, string>? publishedHashes = null;
-            if (path == ManifestPath && id is ("SL-003" or "SL-015") && !HasToolsReleasePin(snapshot))
-                publishedHashes = ReadPublishedMaterialHashes(file.Text);
+            if (path == ManifestPath && id is ("SL-003" or "SL-015"))
+                publishedHashes = PublishedHashes(snapshot, file, check);
             var published = ReadPublishedMembers(snapshot, check, publishedHashes, applicationDirectory);
             var paths = snapshot.Files.Keys.Select(path => path.Value).Concat(published.Keys);
             var selector = Environment.GetEnvironmentVariable("TRURETURING_CHECK_MATERIALS");
@@ -114,7 +114,7 @@ internal static class RegisteredCheckMaterials
     internal static RepositoryFile? TryReadPublishedTower(RepositorySnapshot snapshot, string applicationDirectory)
     {
         const string tower = RepositoryRules.TowerManifestPath;
-        if (snapshot.TryGetFile(tower, out _) || IsIndexed(snapshot, tower) || HasToolsReleasePin(snapshot)
+        if (snapshot.TryGetFile(tower, out _) || IsIndexed(snapshot, tower)
             || !snapshot.TryGetFile(ManifestPath, out var registration))
             return null;
 
@@ -122,7 +122,7 @@ internal static class RegisteredCheckMaterials
         {
             var check = ReadDeclaration(registration, "SL-015");
             if (!check.Materials.Contains(tower, StringComparer.Ordinal)
-                || ReadPublishedMaterialHashes(registration.Text) is not { } hashes
+                || PublishedHashes(snapshot, registration, check) is not { } hashes
                 || !hashes.TryGetValue(tower, out var hash))
                 return null;
             return ReadPublishedCheckMember(applicationDirectory, tower, hash);
@@ -132,6 +132,36 @@ internal static class RegisteredCheckMaterials
             // SL-015 reports registration and authentication failures for its required literal.
             return null;
         }
+    }
+
+    private static Dictionary<string, string>? PublishedHashes(RepositorySnapshot snapshot, RepositoryFile registration,
+        MaterialDeclaration check)
+    {
+        const string tower = RepositoryRules.TowerManifestPath;
+        if (!HasToolsReleasePin(snapshot)) return ReadPublishedMaterialHashes(registration.Text);
+        if (check.Id != "SL-015" || !check.Materials.Contains(tower, StringComparer.Ordinal)
+            || snapshot.TryGetFile(tower, out _) || !snapshot.TryGetFile(ToolsRelease.PinPath, out var pin)
+            || !pin.ContentWasRead || Environment.GetEnvironmentVariable("TRURETURING_NATIVE_TOWER") != "1")
+            return null;
+
+        // Rust authenticates archive membership. The managed reader still checks
+        // the registered literal, member type, SHA-256 and encoding for both rules.
+        var request = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            pin = pin.Text,
+            tracked = IsIndexed(snapshot, tower),
+            observed = !snapshot.PathInventory.IsDefaultOrEmpty && snapshot.PathInventory.Any(item => item.Path == tower),
+        });
+        var selector = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "trureturing-admission"));
+        var result = BoundedProcessRunner.Run(selector, ["published-tower"], AppContext.BaseDirectory,
+            BoundedProcessRunner.HangDetectionBudget, 64 * 1024, request);
+        if (result.ExitCode != 0)
+            throw new InvalidDataException("TOWER membership: " + Encoding.UTF8.GetString(result.StandardError).TrimEnd());
+        if (!JsonSerializer.Deserialize<bool>(result.StandardOutput)
+            || ReadPublishedMaterialHashes(registration.Text) is not { } hashes
+            || !hashes.TryGetValue(tower, out var hash))
+            return null;
+        return new Dictionary<string, string>(StringComparer.Ordinal) { [tower] = hash };
     }
 
     private static MaterialDeclaration ReadDeclaration(RepositoryFile file, string id)
