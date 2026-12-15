@@ -39,6 +39,7 @@ internal static class UtilityAdmissionRule
             modules[modulePath] = UtilityValidationPhase.FirstFreeze;
         }
 
+        var issued = FirstFreezeAdmission.Evaluate(context, modules);
         foreach (var (modulePath, phase) in modules.OrderBy(static item => item.Key.Value, StringComparer.Ordinal))
         {
             AddClassificationFindings(context, modulePath, findings);
@@ -49,6 +50,14 @@ internal static class UtilityAdmissionRule
                 findings.Add(new RuleFinding(
                     modulePath.Value,
                     $"UTILITY-MISSING module={modulePath.Value}"));
+                continue;
+            }
+
+            if (issued.TryGetValue(modulePath, out var finding))
+            {
+                _ = UtilitySyntax.TryParse(header.Utility, out var declaration, out _);
+                AddObservation(findings, modulePath, declaration);
+                if (finding is not null) findings.Add(new RuleFinding(modulePath.Value, finding));
                 continue;
             }
 

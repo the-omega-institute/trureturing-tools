@@ -63,6 +63,24 @@ public sealed class UtilityAdmissionReachabilityTests
     }
 
     [Fact]
+    public void ReachableConsumerWinsOverMissingImportInSameClosure()
+    {
+        const string missing = "D5/S0/Carrier/Absent.lean";
+        var fixture = new RuleFixture();
+        fixture.Files[RuleFixture.RingPath] = WithUtility(
+            fixture.Files[RuleFixture.RingPath],
+            "kind=numeric-reduction; basis=consumer=D5/S0/Carrier/ValuesBinding.fixtureValue; premises=D5/S0/Carrier/Ring.goldenRing");
+        fixture.Files[missing] = fixture.Files[RuleFixture.RingPath].Replace(
+            "D5/S0/Carrier/Ring", "D5/S0/Carrier/Absent", StringComparison.Ordinal);
+        fixture.Reports[RuleFixture.ValuesBindingPath] = fixture.Reports[RuleFixture.ValuesBindingPath] with
+        {
+            Imports = ["D5.S0.Carrier.Absent", "D5.S0.Carrier.Ring"],
+        };
+        Assert.DoesNotContain(EvaluateFirstFreeze(fixture, validateLean: false),
+            item => item.AdmissionEffect is AdmissionEffect.Block);
+    }
+
+    [Fact]
     public void MissingIntermediateReportIsUnknownNotUnreachable()
     {
         const string intermediatePath = "D5/S0/Carrier/Intermediate.lean";
