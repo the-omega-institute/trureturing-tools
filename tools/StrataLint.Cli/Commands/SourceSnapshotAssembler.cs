@@ -13,7 +13,7 @@ internal static class SourceSnapshotAssembler
         string sourceRepository,
         string producerPackageCommit,
         ImmutableArray<byte> truthGraphBytes,
-        ImmutableArray<byte> rawLeanReportBytes,
+        string rawLeanReportDigest,
         ImmutableArray<byte> dagMarkdownBytes,
         ImmutableArray<byte> truthExportBytes)
     {
@@ -31,7 +31,7 @@ internal static class SourceSnapshotAssembler
             MathlibRevision(snapshot),
             producerPackageCommit,
             Digest(truthGraphBytes),
-            Digest(rawLeanReportBytes),
+            rawLeanReportDigest,
             Digest(dagMarkdownBytes),
             Digest(truthExportBytes));
     }

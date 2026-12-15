@@ -23,6 +23,39 @@ public sealed class RawLeanReportArtifactTests
         + "\"schema\": \"stratalint-raw-lean-report-v4\"}\n";
 
     [Fact]
+    public void PublicationReaderCrossesBufferBoundariesAndBindsExactBytes()
+    {
+        var bytes = Encoding.UTF8.GetBytes(CanonicalReport.Replace(
+            "\"information_registration_errors\": []",
+            "\"information_registration_errors\": [\"" + new string('x', 400_000) + "\"]",
+            StringComparison.Ordinal));
+        using var input = new MemoryStream(bytes);
+        var snapshot = Snapshot();
+        var read = RawLeanReportArtifact.ReadForPublication(input, snapshot, out var digest);
+
+        Assert.Equal(RawLeanReportArtifact.ContentAddress(bytes), digest);
+        Assert.Equal(bytes, RawLeanReportArtifact.Write(snapshot, read).ToArray());
+    }
+
+    [Fact]
+    public void PublicationReaderRejectsInvalidBytesAndModuleCoverage()
+    {
+        var module = CanonicalReport["{\"modules\": [".Length..CanonicalReport.IndexOf("], \"schema\":", StringComparison.Ordinal)];
+        foreach (var invalid in new[]
+        {
+            CanonicalReport.TrimEnd(),
+            CanonicalReport.Replace("\"declarations\": ", "\"declarations\":", StringComparison.Ordinal),
+            CanonicalReport.Replace(module, "", StringComparison.Ordinal),
+            CanonicalReport.Replace(module, module + ", " + module, StringComparison.Ordinal),
+            CanonicalReport + " ",
+        })
+        {
+            using var input = new MemoryStream(Encoding.UTF8.GetBytes(invalid));
+            Assert.Throws<FormatException>(() => RawLeanReportArtifact.ReadForPublication(input, Snapshot(), out _));
+        }
+    }
+
+    [Fact]
     public void ReportRoundTripPreservesDeclarationsAndRegistrationEvidence()
     {
         const string templates = "{\"inventory\": [], \"records\": [], \"registered\": [], \"schema_version\": 1}";
