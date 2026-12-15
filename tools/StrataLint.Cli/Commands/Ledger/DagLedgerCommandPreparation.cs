@@ -28,7 +28,7 @@ internal static class DagLedgerCommandPreparation
         var verifier = leanReportSource is FileLeanReportSource
             ? Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_MEASUREMENTS") : null;
         var raw = Ask(() => supplied && verifier is not null && repository is GitRepositoryGateway git
-            ? git.ReadIssuedHostProjection(ReadInput, verifier)
+            ? git.ReadIssuedHostProjection(requireAllSources, verifier)
             : supplied ? repository.ReadCurrentHostProjection(ReadInput) : repository.ReadCurrentProjection(ReadInput));
         var inventory = Decode(string.IsNullOrEmpty(inventoryTool) ? raw
             : SupplyFrozenInterface(raw, frozenRoot!, inventoryTool));
