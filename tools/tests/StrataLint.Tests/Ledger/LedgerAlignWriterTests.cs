@@ -13,6 +13,37 @@ namespace StrataLint.Tests;
 [Collection("Lean report environment")]
 public sealed class LedgerAlignWriterTests
 {
+    [Theory]
+    [InlineData(false, "missing projected frozen module")]
+    [InlineData(true, "unexpected or duplicate frozen module")]
+    public void ProjectionMustCoverEverySelectedModuleOnce(bool duplicate, string diagnostic)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var fixture = new AlignFixture(Module("A"), Module("B"));
+        using var temporary = new TemporaryDirectory();
+        var verifier = Path.Combine(temporary.Path, "projection verifier");
+        var item = new { path = PathFor("A"), state = "Closed", statement_id = Sha256("valid"), declarations = Array.Empty<string>() };
+        var response = JsonSerializer.Serialize(duplicate ? new[] { item, item } : new[] { item });
+        File.WriteAllText(verifier, "#!/bin/sh\ncat >/dev/null\nif [ \"$1\" = project-frozen ]; then printf '%s' '"
+            + response + "'\nelse printf 'accepted 2\\n'\nfi\n");
+        File.SetUnixFileMode(verifier, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        const string variable = "TRURETURING_DEPOSIT_MEASUREMENTS";
+        var saved = Environment.GetEnvironmentVariable(variable);
+        var before = fixture.Image();
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, verifier);
+            var result = fixture.Align("--add", PathFor("A"), "--add", PathFor("B"));
+            Assert.False(result.Success);
+            Assert.Contains(diagnostic, result.Error, StringComparison.Ordinal);
+            Assert.Equal(before, fixture.Image());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, saved);
+        }
+    }
+
     [Fact]
     public void IssuedClosureRequiresACompleteReceiptBeforeWrite()
     {
