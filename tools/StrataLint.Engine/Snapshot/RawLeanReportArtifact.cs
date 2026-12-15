@@ -126,10 +126,12 @@ internal static partial class RawLeanReportArtifact
         Reading.Value?.Invoke();
         using var document = ParseReport(bytes);
         var root = document.RootElement;
-        RequireCanonicalBytes(root, bytes);
         var issued = scope is not null && materialVerifier is not null;
         if (!issued)
+        {
+            RequireCanonicalBytes(root, bytes);
             RequireProperties(root, ["modules", "schema"], scope is null ? "raw Lean report" : "scoped Lean report");
+        }
         var expectedSchema = scope is null ? Schema : ScopedSchema;
         var schema = RequiredString(root, "schema");
         var protectedRows = scope is not null && schema == ScopedFactSchema ? ReadProtectedRows() : null;
