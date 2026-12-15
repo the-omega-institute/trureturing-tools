@@ -22,8 +22,9 @@ import zipfile
 sys.path.append(str(Path("tools/scripts/worktree").resolve()))
 
 from lean_artifact_inventory import Module, PROJECT_BUILD, compiler_path, plugin_outputs
-from lean_module_shards import (ARTIFACT_HASH_READER, DEFAULT_CAPACITY, archive_imports, artifact_hash_reader, mismatched_imports,
-                                inspector_publication, lookup_shard, pack_shard,
+from lean_module_shards import (ARTIFACT_HASH_READER, CLONE_FALLBACK_ERRORS, DEFAULT_CAPACITY, archive_imports,
+                                artifact_hash_reader, compiler_cloner, inspector_publication, lookup_shard, mismatched_imports,
+                                open_confined_artifact, pack_shard,
                                 plan_shards, report_fact_path, report_paths, restore_shard, stage_artifact)
 
 
@@ -60,7 +61,7 @@ class LakeSeedTransport(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.build = self.root / PROJECT_BUILD
         self.name = 'D5.A'
         self.module = Module('trureturing', Path('D5/A.lean'), Path('.'))
@@ -80,6 +81,27 @@ class LakeSeedTransport(unittest.TestCase):
 
     def artifact_hash(self, data):
         return hashlib.sha256(data).hexdigest()[:16]
+
+    def artifact_state(self, path):
+        info = path.stat()
+        return (path.read_bytes(), info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
+                info.st_uid, info.st_gid, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    def require_cloning(self):
+        clone = compiler_cloner()
+        if clone is None:
+            self.skipTest('native file cloning is unavailable')
+        probe = self.root / 'clone-source'
+        target = self.root / 'clone-target'
+        probe.write_bytes(b'clone support probe')
+        try:
+            with open_confined_artifact(probe) as fd:
+                clone(fd, target)
+        except OSError as error:
+            if error.errno not in CLONE_FALLBACK_ERRORS:
+                raise
+            self.skipTest(f'native file cloning is unavailable on the fixture filesystem: {error}')
+        self.assertNotEqual(probe.stat().st_ino, target.stat().st_ino)
 
     def write_outputs(self, module, *, native=False, olean=None):
         descriptors = {}
@@ -146,7 +168,7 @@ class LakeSeedTransport(unittest.TestCase):
         self.assertEqual(self.restore(descriptor, dest, replace(self.module, build=Path('reg'))), set())
         self.assertFalse(dest.exists())
 
-    def test_mixed_present_and_missing_artifacts_verify_only_staged_files(self):
+    def test_unsupported_clone_stages_all_artifacts_and_verifies_private_files(self):
         self.write_outputs(self.module)
         modules = {self.name: self.module}
         descriptor = pack_shard(self.root, modules, modules, self.archive, self.fingerprint, kind='compiler')
@@ -160,41 +182,91 @@ class LakeSeedTransport(unittest.TestCase):
                     (dest / path).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(self.build / path, dest / path)
                 inode = (dest / olean).stat().st_ino
-                with patch('lean_module_shards.stage_artifact', wraps=stage_artifact) as stage:
+                unsupported = OSError(errno.ENOTSUP, 'cloning unavailable')
+                with patch('lean_module_shards.stage_artifact', wraps=stage_artifact) as stage, \
+                     patch('lean_module_shards.compiler_cloner') as cloner, \
+                     patch('lean_module_shards.tarfile.open', wraps=tarfile.open) as open_tar:
+                    cloner.return_value.side_effect = unsupported
                     self.assertEqual(restore_shard(self.archive, descriptor, modules, modules, dest,
                                                    root=self.root, kind='compiler', lake_seeds=lake_seeds), set(modules))
-                self.assertCountEqual([Path(call.args[1].name) for call in stage.call_args_list], paths)
+                    self.assertEqual(cloner.return_value.call_count, len(present))
+                    open_tar.assert_called_once()
+                staged = {Path(call.args[1].name): call.args[2] for call in stage.call_args_list}
+                self.assertEqual(staged.keys(), paths)
                 self.assertEqual((dest / olean).stat().st_ino, inode)
                 for path in paths:
                     self.assertEqual((dest / path).read_bytes(), (self.build / path).read_bytes())
                 if lake_seeds:
                     request = self.requests[-1]
-                    staged = {Path(call.args[1].name): str(call.args[2]) for call in stage.call_args_list}
-                    self.assertCountEqual(request['files'], [staged[path] for path in paths
+                    self.assertCountEqual(request['files'], [str(staged[path]) for path in paths
                                                            if path.suffix in ('.olean', '.ilean', '.c')])
-                    self.assertEqual(request['traces'], [staged[olean.with_suffix('.trace')]])
+                    self.assertEqual(request['traces'], [str(staged[olean.with_suffix('.trace')])])
 
     def test_same_size_conflicts_verify_published_bytes_and_install_nothing(self):
+        self.require_cloning()
         self.write_outputs(self.module)
         modules = {self.name: self.module}
         descriptor = pack_shard(self.root, modules, modules, self.archive, self.fingerprint, kind='compiler')
         dest = self.root / 'consumer'
         olean = compiler_path(self.name, self.module, 'lib/lean', 'olean')
+        ilean = compiler_path(self.name, self.module, 'lib/lean', 'ilean')
         c_output = compiler_path(self.name, self.module, 'ir', 'c')
         conflicts = {}
-        for path in (olean, c_output):
+        for path in (olean, ilean):
             live = dest / path
             live.parent.mkdir(parents=True, exist_ok=True)
             conflicts[path] = b'x' * (self.build / path).stat().st_size
             live.write_bytes(conflicts[path])
         trace = olean.with_suffix('.trace')
-        shutil.copyfile(self.build / trace, dest / trace)
-        self.assertEqual(self.restore(descriptor, dest), set())
+        for path in (c_output, trace):
+            (dest / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.build / path, dest / path)
+        with patch('lean_module_shards.stage_artifact', wraps=stage_artifact) as stage, \
+             patch('lean_module_shards.tarfile.open', wraps=tarfile.open) as open_tar:
+            self.assertEqual(self.restore(descriptor, dest), set())
+        staged = {Path(call.args[1].name): call.args[2] for call in stage.call_args_list}
+        self.assertEqual(staged.keys(), {p.relative_to(self.build) for p in self.build.rglob('*') if p.is_file()}
+                         - {c_output, trace})
+        self.assertEqual(open_tar.call_count, 2)
+        self.assertIs(open_tar.call_args_list[0].kwargs['fileobj'], open_tar.call_args_list[1].kwargs['fileobj'])
+        first_bundle = stage.call_args_list[0].args[0]
+        self.assertCountEqual([Path(call.args[1].name) for call in stage.call_args_list
+                               if call.args[0] is not first_bundle], conflicts)
+        private_stage = staged[olean].parents[len(olean.parts) - 1]
+        self.assertCountEqual(self.requests[-1]['files'], [str(private_stage / path) for path in (olean, ilean, c_output)])
+        self.assertEqual(self.requests[-1]['traces'], [str(private_stage / trace)])
         for path, data in conflicts.items():
             self.assertEqual((dest / path).read_bytes(), data)
             self.assertNotIn(str(dest / path), self.requests[-1]['files'])
         self.assertEqual({p.relative_to(dest) for p in dest.rglob('*') if p.is_file()},
-                         conflicts.keys() | {trace})
+                         conflicts.keys() | {c_output, trace})
+
+    def test_cloned_artifact_replacement_after_verification_prevents_install(self):
+        self.require_cloning()
+        self.write_outputs(self.module)
+        modules = {self.name: self.module}
+        descriptor = pack_shard(self.root, modules, modules, self.archive, self.fingerprint, kind='compiler')
+        dest = self.root / 'consumer'
+        olean = compiler_path(self.name, self.module, 'lib/lean', 'olean')
+        live = dest / olean
+        live.parent.mkdir(parents=True)
+        shutil.copyfile(self.build / olean, live)
+        replacement = self.root / 'replacement'
+        shutil.copyfile(live, replacement)
+
+        def replace_after_hashing(command, **options):
+            result = self.read_hashes(command, **options)
+            staged_olean = next(Path(path) for path in self.requests[-1]['files'] if Path(path).suffix == '.olean')
+            self.assertNotIn(dest, staged_olean.parents)
+            self.assertNotEqual(staged_olean.stat().st_ino, live.stat().st_ino)
+            replacement.replace(live)
+            return result
+
+        self.hash_reader.side_effect = replace_after_hashing
+        with self.assertRaisesRegex(ValueError, 'local compiler artifact changed during restore'):
+            self.restore(descriptor, dest)
+        self.assertEqual({p for p in dest.rglob('*') if p.is_file()}, {live})
+        self.assertEqual(live.read_bytes(), (self.build / olean).read_bytes())
 
     def test_install_failure_rolls_back_with_matching_live_artifacts(self):
         self.write_outputs(self.module)
@@ -205,11 +277,14 @@ class LakeSeedTransport(unittest.TestCase):
         live = dest / olean
         live.parent.mkdir(parents=True)
         shutil.copyfile(self.build / olean, live)
+        original = self.artifact_state(live)
         before = set(self.root.iterdir())
         link = os.link
         installed = []
 
         def fail_after_first_link(source, target):
+            self.assertIn(dest, target.parents)
+            self.assertNotIn(dest, source.parents)
             if installed:
                 raise OSError('install interrupted')
             link(source, target)
@@ -220,7 +295,7 @@ class LakeSeedTransport(unittest.TestCase):
                 self.restore(descriptor, dest)
         self.assertEqual(len(installed), 1)
         self.assertEqual({p for p in dest.rglob('*') if p.is_file()}, {live})
-        self.assertEqual(live.read_bytes(), (self.build / olean).read_bytes())
+        self.assertEqual(self.artifact_state(live), original)
         self.assertEqual(set(self.root.iterdir()), before)
 
     def test_compiler_disk_floor_precedes_extraction(self):
@@ -280,6 +355,47 @@ class LakeSeedTransport(unittest.TestCase):
         self.assertEqual([Path(call.args[1].name).name for call in stage.call_args_list],
                          ['A.c', 'A.c.hash', 'A.ilean', 'A.ilean.hash'])
         self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_matching_compiler_artifacts_use_no_staging_budget_with_local_diagnostics(self):
+        self.require_cloning()
+        block = os.statvfs(self.root).f_frsize
+        self.write_outputs(self.module, olean=b'x' * (2 * 1024**2 + 1))
+        for build in self.paired.extra_builds:
+            self.write_outputs(replace(self.module, build=build))
+        olean = compiler_path(self.name, self.module, 'lib/lean', 'olean')
+        trace = olean.with_suffix('.trace')
+        published_trace = json.loads((self.build / trace).read_bytes())
+        published_trace.update(schemaVersion='2025-09-10', inputs=[], synthetic=True,
+                               log=[dict(level='info', message='producer checkout')])
+        (self.build / trace).write_text(json.dumps(published_trace))
+        modules = {self.name: self.paired}
+        descriptor = pack_shard(self.root, modules, modules, self.archive, self.fingerprint, kind='compiler')
+        dest = self.root / 'consumer'
+        matching = {olean, olean.with_suffix('.olean.hash'), compiler_path(self.name, self.module, 'ir', 'c')}
+        for path in matching:
+            (dest / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.build / path, dest / path)
+        local_trace = dict(published_trace, log=[dict(level='info', message='consumer checkout')])
+        (dest / trace).write_text(json.dumps(local_trace))
+        self.assertNotEqual((dest / trace).read_bytes(), (self.build / trace).read_bytes())
+        self.assertEqual((dest / trace).stat().st_size, (self.build / trace).stat().st_size)
+        existing = {path: self.artifact_state(dest / path) for path in matching | {trace}}
+        missing = {p.relative_to(self.build): p.stat().st_size
+                   for p in self.build.rglob('*') if p.is_file() and p.relative_to(self.build) not in existing}
+        expected_staging = missing | {trace: (self.build / trace).stat().st_size}
+        budget = sum((size + block - 1) // block * block for size in expected_staging.values())
+        space = SimpleNamespace(free=1024**2 + budget)
+        with patch.dict(os.environ, {'LEAN_CACHE_COMPILER_RESTORE_MIN_FREE_MIB': '1'}), \
+             patch('lean_module_shards.shutil.disk_usage', return_value=space), \
+             patch('lean_module_shards.stage_artifact', wraps=stage_artifact) as stage:
+            self.assertEqual(restore_shard(self.archive, descriptor, modules, modules, dest,
+                                           root=self.root, kind='compiler'), {self.name})
+        self.assertCountEqual([(Path(call.args[1].name), call.args[1].size) for call in stage.call_args_list],
+                              expected_staging.items())
+        self.assertEqual(Path(stage.call_args_list[-1].args[1].name), trace)
+        self.assertEqual({path: self.artifact_state(dest / path) for path in existing}, existing)
+        for path in missing:
+            self.assertEqual((dest / path).read_bytes(), (self.build / path).read_bytes())
 
     def test_bitcode_and_archived_plugin_facets_remain_for_lake(self):
         self.write_outputs(self.module, native=True)

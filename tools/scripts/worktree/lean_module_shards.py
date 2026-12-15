@@ -414,6 +414,109 @@ def stage_artifact(bundle, entry, target):
     target.chmod(entry.mode & 0o777)
 
 
+def compare_compiler_entry(bundle, entry, source):
+    with bundle.extractfile(entry) as published:
+        remaining = entry.size
+        while remaining:
+            block = published.read(min(remaining, 1024 * 1024))
+            if not block:
+                raise ValueError('truncated compiler artifact')
+            if block != source.read(len(block)):
+                return False
+            remaining -= len(block)
+    return True
+
+
+@contextmanager
+def open_confined_artifact(path):
+    """Pin every component before opening the next one, starting from the filesystem root."""
+    anchor, *parts = path.absolute().parts
+    if '..' in parts:
+        raise OSError(errno.EINVAL, 'cannot clone through a parent traversal', path)
+    directories = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as opened:
+        parent = os.open(anchor, directories)
+        opened.callback(os.close, parent)
+        for component in parts[:-1]:
+            parent = os.open(component, directories, dir_fd=parent)
+            opened.callback(os.close, parent)
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        opened.callback(os.close, fd)
+        yield fd
+
+
+def compiler_cloner():
+    if sys.platform == 'darwin':
+        import ctypes
+
+        clone = getattr(ctypes.CDLL(None, use_errno=True), 'fclonefileat', None)
+        if clone is None:
+            return None
+        clone.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        clone.restype = ctypes.c_int
+
+        def clone_file(source, target):
+            parent = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                if clone(source, parent, os.fsencode(target.name), 0x0002) != 0:  # CLONE_NOOWNERCOPY
+                    error = ctypes.get_errno()
+                    raise OSError(error, os.strerror(error), target)
+            finally:
+                os.close(parent)
+
+        return clone_file
+
+    if sys.platform == 'linux':
+        import fcntl
+
+        if not hasattr(fcntl, 'FICLONE'):
+            return None
+
+        def clone_file(source, target):
+            with target.open('xb') as output:
+                try:
+                    fcntl.ioctl(output.fileno(), fcntl.FICLONE, source)
+                except OSError:
+                    target.unlink()
+                    raise
+
+        return clone_file
+    return None
+
+
+CLONE_FALLBACK_ERRORS = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EACCES, errno.EPERM,
+                         errno.EXDEV, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOTTY, errno.EINVAL}
+
+
+def clone_compiler_entry(bundle, entry, live, target, clone_file):
+    """Keep a matching private clone, or flag a consumed mismatch for replay."""
+    try:
+        with open_confined_artifact(live) as fd:
+            info = os.fstat(fd)
+            # Darwin clones file flags too. Leave flagged files to archive extraction.
+            if (not stat.S_ISREG(info.st_mode) or info.st_size != entry.size or getattr(info, 'st_flags', 0)):
+                return None, False
+            target.parent.mkdir(parents=True, exist_ok=True)
+            clone_file(fd, target)
+            identity = file_identity(info)
+            stable = file_identity(os.fstat(fd)) == identity
+    except OSError as error:
+        if error.errno not in CLONE_FALLBACK_ERRORS:
+            raise
+        return None, False
+
+    if not stable or target.stat().st_size != entry.size:
+        target.unlink()
+        return None, False
+    target.chmod(0o600)
+    with target.open('rb') as source:
+        if compare_compiler_entry(bundle, entry, source):
+            target.chmod(entry.mode & 0o777)
+            return identity, False
+    target.unlink()
+    return None, True
+
+
 def stage_report_candidates(stage, destination, names, proofs):
     """Expose authenticated archive bytes to the independent verifier outside Lake's live cache."""
     import fcntl
@@ -483,6 +586,18 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
             budget = require_compiler_restore_space(destination.parent)
             block_size = os.statvfs(destination.parent).f_frsize
         stage = Path(opened.enter_context(tempfile.TemporaryDirectory(dir=destination.parent)))
+        clone_file = compiler_cloner() if kind == 'compiler' and destination.is_dir() else None
+        cloned = {}
+        replay = set()
+
+        def extract_entry(bundle, entry, path):
+            nonlocal budget
+            if kind == 'compiler':
+                # Charge the rounded allocation even if the filesystem reports free space optimistically.
+                allocated = (entry.size + block_size - 1) // block_size * block_size
+                budget = require_compiler_restore_space(stage, required_bytes=allocated, budget=budget)
+            stage_artifact(bundle, entry, stage / path)
+
         with tarfile.open(fileobj=raw, mode='r|gz') as bundle:
             entries = iter(bundle)
             header = next(entries, None)
@@ -562,12 +677,30 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
                 if owner is None or entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or entry.size < 0:
                     raise ValueError('invalid archived compiler artifact: ' + str(path))
                 if owner in selected and path in grouped[owner]:
-                    if kind == 'compiler':
-                        # Charge the full expanded entry even if the filesystem reports space optimistically.
-                        allocated = (entry.size + block_size - 1) // block_size * block_size
-                        budget = require_compiler_restore_space(stage, required_bytes=allocated, budget=budget)
-                    stage_artifact(bundle, entry, stage / path)
+                    if clone_file is not None:
+                        identity, consumed = clone_compiler_entry(bundle, entry, destination / path, stage / path, clone_file)
+                        if identity is not None:
+                            cloned[path] = identity
+                            continue
+                        if consumed:
+                            replay.add(path)
+                            continue
+                    extract_entry(bundle, entry, path)
             if owners:
+                raise ValueError('shard omits indexed compiler artifacts')
+
+        # A stream cannot rewind a consumed mismatch. Replay only those entries.
+        if replay:
+            raw.seek(0)
+            with tarfile.open(fileobj=raw, mode='r|gz') as bundle:
+                for entry in bundle:
+                    path = safe_path(entry.name)
+                    if path in replay:
+                        extract_entry(bundle, entry, path)
+                        replay.remove(path)
+                        if not replay:
+                            break
+            if replay:
                 raise ValueError('shard omits indexed compiler artifacts')
 
         if file_identity(os.fstat(raw.fileno())) != file_identity(archive_info):
@@ -619,16 +752,24 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
             reports = set(report_paths(name)) if module.report else set()
             for path in grouped[name]:
                 live = destination / path
+                staged = stage / path
+                semantic_trace = ((module.extra_builds or module.conditional_backends or module.plugin_input or module.report)
+                                  and path.suffix == '.trace')
+                if path in cloned:
+                    # Matching clones are verifier inputs only. Never install one.
+                    if semantic_trace and not traces_match(staged, staged):
+                        conflicts.add(path)
+                    continue
                 if live.is_symlink() or has_unsafe_parent(destination, path):
                     raise ValueError('unsafe local compiler artifact: ' + str(path))
                 if not live.exists():
                     missing.add(path)
                 elif not live.is_file():
                     conflicts.add(path)
-                elif (module.extra_builds or module.conditional_backends or module.plugin_input or module.report) and path.suffix == '.trace':
-                    if live in invalid_local or not traces_match(live, stage / path):
+                elif semantic_trace:
+                    if live in invalid_local or not traces_match(live, staged):
                         conflicts.add(path)
-                elif archive_sha(live, None) != archive_sha(stage / path, None):
+                elif archive_sha(live, None) != archive_sha(staged, None):
                     conflicts.add(path)
             if not conflicts:
                 install.update(missing)
@@ -636,6 +777,14 @@ def restore_shard(archive, descriptor, members, modules, destination, *, root=Pa
             elif kind == 'combined' and compiler_hits is not None and conflicts <= reports:
                 install.update(missing - reports)
                 partial.add(name)
+        for path, identity in cloned.items():
+            try:
+                with open_confined_artifact(destination / path) as fd:
+                    stable = file_identity(os.fstat(fd)) == identity
+            except OSError as error:
+                raise ValueError('local compiler artifact changed during restore: ' + str(path)) from error
+            if not stable:
+                raise ValueError('local compiler artifact changed during restore: ' + str(path))
         install_scoped(destination, stage, install, None)
         proofs = ({n: manifest[n]['classification'] for n in wanted if 'classification' in manifest[n]}
                   if kind == 'report' and archived_kind == 'report' and projection_receipts else {})
