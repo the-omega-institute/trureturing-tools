@@ -21,6 +21,9 @@ internal static class DagLedgerAlignWriter
                     frozenRoot: options.RefreshAnnotations || options.PrepareRepin || !options.Adds.IsEmpty ? root : null)
                 : null;
             var snapshot = truth?.Snapshot ?? DagLedgerCommandPreparation.ReadRetirementSources(repository);
+            if (options.PrepareRepin && measure is null && truth is not null
+                && Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_MEASUREMENTS") is { Length: > 0 } planner)
+                return PrepareIssued(root, planner, truth, selected, repin: true);
             var projected = truth is not null && Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_MEASUREMENTS") is { } verifier
                 ? Project(verifier, truth, selected) : null;
             var states = truth is null || projected is not null ? null : LeanTruthStates.Resolve(snapshot, truth.Lean);
@@ -177,6 +180,40 @@ internal static class DagLedgerAlignWriter
             .Where(static declaration => declaration.Axioms is not null || declaration.Libraries is not null)
             .Select(static declaration => declaration.Identity).ToHashSet();
         return candidate.Declarations.Any(declaration => measuredIdentities.Contains(declaration.Identity));
+    }
+
+    private static CommandResult PrepareIssued(string root, string verifier, TruthContext truth,
+        RepoPath[] selected, bool repin)
+    {
+        var plans = new List<JsonElement>();
+        foreach (var batch in selected.Chunk(16))
+        {
+            var rows = batch.Select(path => new
+            {
+                path = path.Value,
+                source = truth.Snapshot.Files[path].Text,
+                imports = truth.Report.Files[path].Imports,
+                declarations = truth.Report.Files[path].Declarations.Select(d => new
+                {
+                    name_key = d.NameKey, kind = d.Kind, statement_id = d.PrecomputedStatementId,
+                    include_in_statement = d.IncludeInStatement, axioms = d.Axioms,
+                    type_sha256 = d.StatementTypeAddress,
+                }),
+            });
+            var result = StrataLint.Runtime.BoundedProcessRunner.Run(verifier,
+                ["prepare-frozen", repin ? "--repin" : "--add"], root, TimeSpan.FromMinutes(20),
+                Array.MaxLength, JsonSerializer.SerializeToUtf8Bytes(rows));
+            if (result.ExitCode != 0)
+                throw new FormatException(Encoding.UTF8.GetString(result.StandardError));
+            using var response = JsonDocument.Parse(result.StandardOutput);
+            if (!repin) return new(true, response.RootElement.GetRawText() + "\n", string.Empty);
+            var items = response.RootElement.EnumerateArray().ToArray();
+            if (items.Length != batch.Length || !items.Select(item => item.GetProperty("module").GetString())
+                .SequenceEqual(batch.Select(path => path.Value), StringComparer.Ordinal))
+                throw new FormatException("incomplete or unordered frozen plan");
+            plans.AddRange(items.Select(item => item.Clone()));
+        }
+        return new(true, JsonSerializer.Serialize(plans) + "\n", string.Empty);
     }
 
     private static Dictionary<RepoPath, (TruthState State, FrozenStateRecord Record)> Project(
