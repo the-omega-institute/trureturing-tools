@@ -114,7 +114,8 @@ internal static class DagLedgerCommandPreparation
     {
         public LeanAxiomReport Load(LeanReportScope scope) =>
             RawLeanReportArtifact.ReadFileForScope(path, scope, validateMaterials: true,
-                identityVerifier: Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_IDENTITIES"));
+                identityVerifier: Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_IDENTITIES"),
+                materialVerifier: Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_MEASUREMENTS"));
     }
 
     internal static RepositorySnapshot ReadRetirementSources(IRepositoryGateway repository) =>
