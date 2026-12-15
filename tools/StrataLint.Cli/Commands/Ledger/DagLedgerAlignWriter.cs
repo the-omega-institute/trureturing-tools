@@ -22,7 +22,9 @@ internal static class DagLedgerAlignWriter
                     requireAllSources: !options.Retirements.IsEmpty, interfaceRoot: useDeclaredTools ? root : null)
                 : null;
             var snapshot = truth?.Snapshot ?? DagLedgerCommandPreparation.ReadRetirementSources(repository);
-            var states = truth is null ? null : LeanTruthStates.Resolve(snapshot, truth.Lean);
+            var projected = truth is not null && Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_MEASUREMENTS") is { } verifier
+                ? Project(verifier, truth, selected) : null;
+            var states = truth is null || projected is not null ? null : LeanTruthStates.Resolve(snapshot, truth.Lean);
             var planned = new Dictionary<RepoPath, FrozenStateRecord>();
             var measurementReports = new Dictionary<RepoPath, LeanFileReport>();
             var previousPairs = new Dictionary<RepoPath, HashSet<(string, string)>>();
@@ -35,11 +37,12 @@ internal static class DagLedgerAlignWriter
                     throw new InvalidOperationException($"selector {path.Value} is not a registered frozen-state member");
                 var existing = current is { } bytes ? LoadState(path, bytes) : null;
                 if (!snapshot.Files.ContainsKey(path)) throw new InvalidOperationException($"module {path.Value} does not exist");
-                if (!states!.TryGetValue(path, out var state) || state is not TruthState.Closed)
+                var state = projected is null ? default : projected[path].State;
+                if ((projected is null && !states!.TryGetValue(path, out state)) || state is not TruthState.Closed)
                     throw new InvalidOperationException($"module {path.Value} has TruthState={state}, expected Closed");
                 if (!truth!.Report.Files.TryGetValue(path, out var report))
                     throw new InvalidOperationException($"module {path.Value} has no current Lean report");
-                var record = FrozenStateRecord.FromReport(path, report);
+                var record = projected is null ? FrozenStateRecord.FromReport(path, report) : projected[path].Record;
                 if (existing is not null)
                 {
                     var pairs = existing.Declarations.Where(static declaration => declaration.StrictOmega is not null)
@@ -151,6 +154,60 @@ internal static class DagLedgerAlignWriter
             return new(false, Summary(0, 0, 0, 0, 1), "LEDGER_ALIGN_FAILED " + exception.Message
                 + (exception.InnerException is null ? string.Empty : " Cause: " + exception.InnerException.Message) + "\n");
         }
+    }
+
+    private static Dictionary<RepoPath, (TruthState State, FrozenStateRecord Record)> Project(
+        string executable, TruthContext truth, RepoPath[] selected)
+    {
+        var pending = selected.ToDictionary(path => path.Value, StringComparer.Ordinal);
+        var result = StrataLint.Runtime.BoundedProcessRunner.Run(executable, ["project-frozen"],
+            Directory.GetCurrentDirectory(), StrataLint.Runtime.BoundedProcessRunner.HangDetectionBudget,
+            64 * 1024 * 1024, writeInput: (input, cancellation) =>
+            {
+                foreach (var path in selected)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    JsonSerializer.Serialize(input, new
+                    {
+                        path = path.Value,
+                        source = truth.Snapshot.Files[path].Text,
+                        declarations = truth.Report.Files[path].Declarations.Select(d => new
+                        {
+                            name_key = d.NameKey,
+                            kind = d.Kind,
+                            statement_id = d.PrecomputedStatementId,
+                            include_in_statement = d.IncludeInStatement,
+                            axioms = d.Axioms,
+                        }),
+                    });
+                    input.WriteByte(10);
+                }
+            });
+        if (result.ExitCode != 0)
+            throw new FormatException(Encoding.UTF8.GetString(result.StandardError));
+        using var document = JsonDocument.Parse(result.StandardOutput);
+        var records = new Dictionary<RepoPath, (TruthState, FrozenStateRecord)>();
+        foreach (var item in document.RootElement.EnumerateArray())
+        {
+            var name = item.GetProperty("path").GetString();
+            if (name is null || !pending.Remove(name, out var path))
+                throw new FormatException("unexpected or duplicate frozen module");
+            var state = item.GetProperty("state").GetString() switch
+            {
+                "Closed" => TruthState.Closed,
+                "Tail" => TruthState.Tail,
+                "Open" => TruthState.Open,
+                _ => throw new FormatException("invalid projected truth state"),
+            };
+            var id = item.GetProperty("statement_id").GetString();
+            if (id is null || !FrozenHashSyntax.IsSha256(id))
+                throw new FormatException("invalid projected statement address");
+            var declarations = item.GetProperty("declarations").Deserialize<ImmutableArray<FrozenDeclaration>>();
+            if (state is TruthState.Closed) FrozenStateRecord.ValidateDeclarations(declarations);
+            records.Add(path, (state, new FrozenStateRecord(StatementId.Create(id), declarations)));
+        }
+        if (pending.Count != 0) throw new FormatException("missing projected frozen module");
+        return records;
     }
 
     private static FrozenStateRecord LoadState(RepoPath path, ImmutableArray<byte> bytes) =>
