@@ -329,9 +329,15 @@ internal sealed partial class TransactionFixture
         case "${parts[0]:-}" in
           deposit-header-check)
             if [[ ${parts[1]:-} != --target \
-                || ${parts[2]:-} != "${PLAYBOOK_TARGET_MODULE:-}" ]]; then
+                || ${parts[2]:-} != "${PLAYBOOK_TARGET_MODULE:-}" \
+                || ${parts[3]:-} != --protected-base ]]; then
               echo 'DEPOSIT_HEADER_CHECK_INVALID synthetic target transport mismatch' >&2
               exit 96
+            fi
+            if [[ ${parts[5]:-} == --prepare-header ]]; then
+              printf '{"target":"%s","protectedBase":"%s","lines":%s,"validGid":true,"otherOwner":false,"utility":"accepted","detail":""}\n' \
+                "${parts[2]}" "${parts[4]}" "$PLAYBOOK_HEADER_LINES"
+              exit 0
             fi
             if [[ ${PLAYBOOK_REJECT_DEPOSIT_HEADER:-0} == 1 ]]; then
               printf 'SL-012 %s: expected the canonical Lean header at byte zero (six-line legacy header or seven-line header with utility)\n' \
@@ -385,6 +391,12 @@ internal sealed partial class TransactionFixture
               statement_pin=3333333333333333333333333333333333333333333333333333333333333333
             fi
             state_pin="Golden/Frozen/state/${target_module}.json"
+            if [[ ${parts[5]:-} == --prepare-add ]]; then
+              [[ ${parts[1]} == --add && ! -e $state_pin ]] || exit 97
+              printf '{"module":"%s","previous":null,"candidate":"{\\"statement_id\\":\\"sha256:%s\\",\\"declarations\\":[]}\\n"}\n' \
+                "$target_module" "$statement_pin"
+              exit 0
+            fi
             mkdir -p "$(dirname "$state_pin")"
             printf '{"statement_id":"sha256:%s","declarations":[]}\n' "$statement_pin" > "$state_pin"
             printf '0\n' > .ledger-frozen-status
@@ -452,6 +464,7 @@ internal sealed partial class TransactionFixture
                 $"PLAYBOOK_CROSS_SCRIBE_SCOPE={(crossScribeScope ? "1" : "0")}",
                 $"PLAYBOOK_COVER_DISPOSITION_FAILURE={(coverDispositionFailure ? "1" : "0")}",
                 $"PLAYBOOK_TARGET_MODULE={(gid == SecondaryGid ? SecondaryLeanPath : gid == NewGid ? NewLeanPath : LeanPath)}",
+                $"PLAYBOOK_HEADER_LINES={HeaderLines(gid)}",
                 $"PLAYBOOK_REJECT_DEPOSIT_HEADER={(rejectDepositHeader ? "1" : "0")}",
                 $"PLAYBOOK_USE_CANONICAL_FROZEN_QUERY={(realCliPath is not null ? "1" : "0")}",
                 $"PLAYBOOK_REAL_CLI={(realCliPath is null ? "" : RealCliPath(realCliPath))}",
@@ -497,6 +510,12 @@ internal sealed partial class TransactionFixture
 
 internal sealed partial class TransactionFixture
 {
+    private string HeaderLines(string gid)
+    {
+        var path = Path.Combine(Root, gid == SecondaryGid ? SecondaryLeanPath : gid == NewGid ? NewLeanPath : LeanPath);
+        return System.Text.Json.JsonSerializer.Serialize(File.ReadAllText(path).Split('\n', 8).Take(7));
+    }
+
     internal void ChangeFormalizationToSevenLineWrappedDigest()
     {
         WriteFile(LeanPath, SevenLineWrappedDigest(
