@@ -43,6 +43,38 @@ public sealed class DepositHeaderCommandTests
         Assert.Equal(duplicate, facts.GetProperty("otherOwner").GetBoolean());
         Assert.Equal("accepted", facts.GetProperty("utility").GetString());
         Assert.Equal(0, report.CallCount);
+
+        var inputs = DepositHeaderCheckCommand.Run(repository, report, [.. arguments, "--prepare-header"], includePeers: true);
+        Assert.Equal(0, inputs.ExitCode);
+        using var candidate = JsonDocument.Parse(inputs.Output);
+        Assert.False(candidate.RootElement.TryGetProperty("validGid", out _));
+        Assert.False(candidate.RootElement.TryGetProperty("otherOwner", out _));
+        var peers = candidate.RootElement.GetProperty("peers");
+        Assert.Equal(duplicate ? 1 : 0, peers.GetArrayLength());
+        if (duplicate)
+        {
+            Assert.Equal("D5/S0/Carrier/Other.lean", peers[0].GetProperty("path").GetString());
+            Assert.Equal(text.Split('\n').Take(7), peers[0].GetProperty("lines").EnumerateArray().Select(line => line.GetString()));
+        }
+    }
+
+    [Fact]
+    public void PreparePeersIncludesNoncanonicalMatchesButNotOtherModuleIds()
+    {
+        var fixture = new RuleFixture();
+        fixture.Files[RuleFixture.RingPath] = ExactSixLineLean("D5/S0/Carrier/Other.def", "def x := 0\n");
+        fixture.Files["D5/S0/Carrier/Peer.lean"] = "/- GID:   D5/S0/Carrier/Other   \ninvalid\n";
+        fixture.Files["D5/S0/Carrier/Peer2.lean"] = "/- GID: D5/S0/Carrier/Other2\ninvalid\n";
+        var snapshot = UtilityAdmissionTestSupport.Raw(fixture.Files);
+        var repository = new FakeRepositoryGateway(RawChangeSet.Create([RuleFixture.RingPath]), snapshot, snapshot);
+        var inputs = DepositHeaderCheckCommand.Run(repository, new FakeLeanReportSource(null),
+            ["--target", RuleFixture.RingPath, "--protected-base", new string('b', 40), "--prepare-header"],
+            includePeers: true);
+        Assert.Equal(0, inputs.ExitCode);
+        using var candidate = JsonDocument.Parse(inputs.Output);
+        var peer = Assert.Single(candidate.RootElement.GetProperty("peers").EnumerateArray());
+        Assert.Equal("D5/S0/Carrier/Peer.lean", peer.GetProperty("path").GetString());
+        Assert.Equal("invalid", peer.GetProperty("lines")[1].GetString());
     }
 
     [Fact]

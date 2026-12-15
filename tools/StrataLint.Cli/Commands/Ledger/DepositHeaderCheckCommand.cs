@@ -10,7 +10,8 @@ internal static class DepositHeaderCheckCommand
     internal static ExplicitCommandResult Run(
         IRepositoryGateway repository,
         ILeanReportSource leanReportSource,
-        IReadOnlyList<string> arguments)
+        IReadOnlyList<string> arguments,
+        bool includePeers = false)
     {
         ArgumentNullException.ThrowIfNull(repository);
         ArgumentNullException.ThrowIfNull(leanReportSource);
@@ -49,7 +50,7 @@ internal static class DepositHeaderCheckCommand
 
             if (prepare)
             {
-                return Prepare(targetFile, protectedBase!, current, baseline, statePath, leanReportSource);
+                return Prepare(targetFile, protectedBase!, current, baseline, statePath, leanReportSource, includePeers);
             }
 
             var context = CurrentRuleContext.Create(current, policy, AcceptedLeanClosure.CreateWithoutReport());
@@ -84,17 +85,13 @@ internal static class DepositHeaderCheckCommand
 
     private static ExplicitCommandResult Prepare(
         RepositoryFile file, string protectedBase, RepositorySnapshot current, RepositorySnapshot baseline,
-        RepoPath statePath, ILeanReportSource source)
+        RepoPath statePath, ILeanReportSource source, bool peers)
     {
         // Send the original lines even for malformed headers. The packaged caller
         // owns SL-012 and must be able to reject before reporting utility errors.
         var lines = file.Text.Split('\n', 8).Take(7).ToArray();
         var gid = lines[0].StartsWith("/- GID: ", StringComparison.Ordinal)
             ? lines[0]["/- GID: ".Length..].Trim() : string.Empty;
-        var validGid = Gid.TryParse(gid, out _);
-        var otherOwner = validGid && RepositoryRules.FormalFiles(current).Any(item =>
-            item.Path.Value != file.Path.Value && RepositoryRules.TryHeader(item.File, out var peer)
-            && peer.Gid == gid);
         string utility;
         string detail;
         try
@@ -110,10 +107,42 @@ internal static class DepositHeaderCheckCommand
             detail = $"DEPOSIT_HEADER_CHECK_INVALID {exception.Message}\n";
         }
 
+        if (peers)
+        {
+            // The consumer decides which current headers are canonical. A matching
+            // path never needs a peer lookup. Only materialize matching candidates.
+            var candidates = new List<object>();
+            if (gid.Length != 0 && file.Path.Value != gid + ".lean")
+            {
+                foreach (var (path, candidate) in RepositoryRules.FormalFiles(current))
+                {
+                    if (path.Value == file.Path.Value || !HasGid(candidate, gid)) continue;
+                    candidates.Add(new { path = path.Value, lines = candidate.Text.Split('\n', 8).Take(7) });
+                }
+            }
+            return new ExplicitCommandResult(0, JsonSerializer.Serialize(new
+            {
+                target = file.Path.Value, protectedBase, lines, peers = candidates, utility, detail,
+            }) + "\n", string.Empty);
+        }
+
+        var validGid = Gid.TryParse(gid, out _);
+        var otherOwner = validGid && RepositoryRules.FormalFiles(current).Any(item =>
+            item.Path.Value != file.Path.Value && RepositoryRules.TryHeader(item.File, out var peer)
+            && peer.Gid == gid);
         return new ExplicitCommandResult(0, JsonSerializer.Serialize(new
         {
             target = file.Path.Value, protectedBase, lines, validGid, otherOwner, utility, detail,
         }) + "\n", string.Empty);
+    }
+
+    private static bool HasGid(RepositoryFile candidate, string gid)
+    {
+        const string prefix = "/- GID: ";
+        var bytes = candidate.RawBytes.AsSpan();
+        var end = bytes.IndexOf((byte)'\n');
+        if (end < 0 || !bytes.StartsWith("/- GID: "u8)) return false;
+        return System.Text.Encoding.UTF8.GetString(bytes[prefix.Length..end]).Trim() == gid;
     }
 
     private static ExplicitCommandResult? CheckUtility(
