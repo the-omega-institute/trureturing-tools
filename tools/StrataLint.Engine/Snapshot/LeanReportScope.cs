@@ -30,16 +30,15 @@ internal sealed class LeanReportScope
         string root, string executable)
     {
         var requested = targets.Distinct().OrderBy(path => path.Value, StringComparer.Ordinal).ToImmutableArray();
-        var dependencies = LeanReportDependencySources.Select(inventory).ToHashSet();
-        var paths = inventory.Files.Keys.Where(path =>
-            LeanClosureValidator.IsReportLean(path.Value) || dependencies.Contains(path)).ToArray();
         var request = JsonSerializer.SerializeToUtf8Bytes(new
         {
             targets = requested.Select(path => path.Value),
-            paths = paths.Select(path => path.Value),
-            dependencies = dependencies.Select(path => path.Value),
-            supplied = paths.Where(path => inventory.Files[path].ContentWasRead)
-                .ToDictionary(path => path.Value, path => inventory.Files[path].Text, StringComparer.Ordinal),
+            paths = inventory.Files.Keys.Select(path => path.Value),
+            manifest = inventory.TryGetFile(ReportProducerScope.InputManifest, out var declaration) ? declaration.Text : null,
+            unavailable = inventory.Files.Values.Where(item => item.RawBytes.IsDefault).Select(item => item.Path.Value),
+            supplied = inventory.Files.Values.Where(item => item.ContentWasRead
+                    && item.Path.Value.EndsWith(".lean", StringComparison.Ordinal))
+                .ToDictionary(item => item.Path.Value, item => item.Text, StringComparer.Ordinal),
         });
         var response = BoundedProcessRunner.Run(executable, ["scope-frozen"], root,
             BoundedProcessRunner.HangDetectionBudget, Array.MaxLength, request);
@@ -51,6 +50,11 @@ internal sealed class LeanReportScope
                 .SequenceEqual(requested.Select(path => path.Value), StringComparer.Ordinal))
             throw new InvalidDataException("issued scope changed the requested targets");
         var files = inventory.Files.ToBuilder();
+        var dependencies = result.GetProperty("dependencies").EnumerateArray()
+            .Select(item => RepoPath.CreateKnown(item.GetString()!)).ToImmutableHashSet();
+        if (dependencies.Any(path => !path.Value.EndsWith(".lean", StringComparison.Ordinal)
+            || !files.TryGetValue(path, out var dependency) || dependency.RawBytes.IsDefault))
+            throw new InvalidDataException("unexpected dependency in issued scope");
         foreach (var item in result.GetProperty("loaded").EnumerateObject())
         {
             var path = RepoPath.CreateKnown(item.Name);
