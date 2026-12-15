@@ -29,9 +29,13 @@ public static class StructuredCanonicalWriter
     }
 
     public static void WriteJson(JsonElement element, Action<ReadOnlySpan<byte>> write)
+        => WriteJson(element, write, appendLineFeed: true);
+
+    public static void WriteJson(JsonElement element, Action<ReadOnlySpan<byte>> write, bool appendLineFeed)
     {
         WriteJsonValue(write, element);
-        write("\n"u8);
+        if (appendLineFeed)
+            write("\n"u8);
     }
 
     public static ImmutableArray<byte> WriteJson(IReadOnlyDictionary<string, string?> properties)
