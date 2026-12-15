@@ -59,9 +59,9 @@ public sealed partial class DepositCoverWorkflowScriptTests
                 .. probes,
             ],
             fixture.CallKinds());
-        Assert.Contains(
-            $"dotnet:deposit-header-check --target {TransactionFixture.LeanPath} --protected-base {fixture.HeadRevision()}",
-            fixture.Calls());
+        var header = $"dotnet:deposit-header-check --target {TransactionFixture.LeanPath} --protected-base {fixture.HeadRevision()}";
+        Assert.Contains(fixture.Calls(), call => call == header
+            || (throughMake && fixture.PackagedMake && call == header + " --prepare-header"));
         Assert.Contains(
             $"PLAYBOOK_DEPOSIT_FROZEN gid={TransactionFixture.Gid}",
             Diagnostics(result), StringComparison.Ordinal);
