@@ -3,6 +3,7 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 const FAKE: &str = r#"#!/bin/sh
 set -eu
@@ -15,8 +16,21 @@ case "$*" in
   'proxy request oracle api/v1/oracle/openai/v1/chat/completions --method POST --stream --data @out.request.json')
     printf 'chat\n' >> calls
     cmp expected.request.json out.request.json
+    if [ "${RECOVER_CARRIER:-}" = 1 ]; then
+      if [ ! -f first-attempt ]; then
+        touch first-attempt
+        printf 'data: malformed\n'
+        exit 0
+      fi
+      printf 'data: {"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}],"oracle":{"task_id":"task"}}\ndata: [DONE]\n'
+      exit 0
+    fi
     printf 'data: {"choices":[{"delta":{"content":"partial"}}]}\n'
     printf 'carrier diagnostic\n' >&2
+    if [ "${STALL_CARRIER:-}" = 1 ]; then
+      printf ': keepalive\n\n'
+      exec sleep 8
+    fi
     if [ "${SIGNAL_CARRIER:-}" = 1 ]; then kill -TERM "$$"; fi
     exit 4
     ;;
@@ -120,6 +134,95 @@ fn invalid_bounds_list_once_then_publish_config_failure_without_dispatching() {
         assert_eq!(fixture.calls(), "pools\n");
         assert!(!fixture.path().join("out.request.json").exists());
     }
+}
+
+#[test]
+fn invalid_chat_timeouts_are_rejected_before_invoking_the_carrier() {
+    for value in [
+        "",
+        "0",
+        "-1",
+        "3601",
+        "18446744073709551616",
+        "1.0",
+        "+1",
+        " 1",
+    ] {
+        let fixture = Fixture::new();
+        fixture.assert_exit(fixture.ask().env("NYX_CHAT_TIMEOUT_SECONDS", value), 1);
+        let status = fixture.status();
+        assert_eq!(status["reason_code"], "CONFIG_INVALID", "value = {value:?}");
+        assert_eq!(status["attempts"], 0);
+        assert_eq!(status["carrier_exit"], Value::Null);
+        assert!(!fixture.path().join("calls").exists());
+        assert!(!fixture.path().join("out.request.json").exists());
+    }
+}
+
+#[test]
+fn chat_timeout_preserves_partial_artifacts_and_ends_the_request() {
+    let fixture = Fixture::new();
+    let started = Instant::now();
+    let output = fixture.assert_exit(
+        fixture
+            .ask()
+            .env("NYX_CHAT_TIMEOUT_SECONDS", "1")
+            .env("NYX_RECONNECT_ATTEMPTS", "1")
+            .env("STALL_CARRIER", "1"),
+        1,
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        (Duration::from_secs(1)..Duration::from_secs(6)).contains(&elapsed),
+        "unexpected broker runtime: {elapsed:?}"
+    );
+    let status = fixture.status();
+    assert_eq!(status["schema_version"], 1);
+    assert_eq!(status["status"], "NOT_COMPLETE");
+    assert_eq!(status["reason_code"], "CARRIER_TIMEOUT");
+    assert_eq!(status["carrier_exit"], -libc::SIGKILL);
+    assert_eq!(status["attempts"], 1);
+    assert_eq!(status["reconnects"], 0);
+    assert_eq!(status["reconnect_limit"], 1);
+    assert_eq!(status["request_ref"], "out.request.json");
+    assert_eq!(status["stream_ref"], "out.stream");
+    assert_eq!(status["stderr_ref"], "out.stderr");
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .starts_with("NYX_RESULT status=NOT_COMPLETE reason=CARRIER_TIMEOUT ")
+    );
+    assert_eq!(fixture.calls(), "pools\nchat\n");
+    assert_eq!(
+        fs::read(fixture.path().join("out.stream")).unwrap(),
+        b"data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n: keepalive\n\n"
+    );
+    assert_eq!(
+        fs::read(fixture.path().join("out.stderr")).unwrap(),
+        b"carrier diagnostic\n"
+    );
+    assert!(!fixture.path().join("out").exists());
+}
+
+#[test]
+fn a_configured_chat_timeout_allows_reconnect_after_a_completed_malformed_stream() {
+    let fixture = Fixture::new();
+    fixture.assert_exit(
+        fixture
+            .ask()
+            .env("NYX_CHAT_TIMEOUT_SECONDS", "3600")
+            .env("NYX_RECONNECT_ATTEMPTS", "1")
+            .env("RECOVER_CARRIER", "1"),
+        0,
+    );
+    let status = fixture.status();
+    assert_eq!(status["status"], "COMPLETE");
+    assert_eq!(status["pool"], "test");
+    assert_eq!(status["carrier_exit"], 0);
+    assert_eq!(status["attempts"], 2);
+    assert_eq!(status["reconnects"], 1);
+    assert_eq!(status["task_id"], "task");
+    assert_eq!(fixture.calls(), "pools\nchat\nchat\n");
+    assert_eq!(fs::read(fixture.path().join("out")).unwrap(), b"answer");
 }
 
 #[test]

@@ -12,10 +12,13 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 use transport::{Transport, choose_pool};
 use unicode_general_category::{GeneralCategory, get_general_category};
 
 const MAX_RECONNECTS: u8 = 100;
+const DEFAULT_CHAT_TIMEOUT_SECONDS: u64 = 600;
+const MAX_CHAT_TIMEOUT_SECONDS: u64 = 3600;
 const USAGE: &str =
     "usage: trureturing-nyx-broker ask <brief> <out> | trureturing-nyx-broker pools";
 
@@ -278,6 +281,25 @@ fn reconnect_limit() -> Result<u8, Error> {
     Ok(value)
 }
 
+fn chat_timeout() -> Result<Duration, Error> {
+    let Some(raw) = env::var_os("NYX_CHAT_TIMEOUT_SECONDS") else {
+        return Ok(Duration::from_secs(DEFAULT_CHAT_TIMEOUT_SECONDS));
+    };
+    raw.to_str()
+        .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|seconds| (1..=MAX_CHAT_TIMEOUT_SECONDS).contains(seconds))
+        .map(Duration::from_secs)
+        .ok_or_else(|| {
+            Error::Failure(
+                "CONFIG_INVALID",
+                format!(
+                    "NYX_CHAT_TIMEOUT_SECONDS must be an ASCII decimal integer between 1 and {MAX_CHAT_TIMEOUT_SECONDS}"
+                ),
+            )
+        })
+}
+
 fn dispatch<'a>(brief: &Path, paths: &'a Artifacts, status: &mut Status<'a>) -> Result<(), Error> {
     let text = String::from_utf8(fs::read(brief)?).map_err(|error| {
         Error::Failure(
@@ -285,6 +307,7 @@ fn dispatch<'a>(brief: &Path, paths: &'a Artifacts, status: &mut Status<'a>) -> 
             format!("the brief is not UTF-8: {}", error.utf8_error()),
         )
     })?;
+    let timeout = chat_timeout()?;
     let cwd = parent(&paths.answer);
     let carrier = Transport::resolve().map_err(Error::broker)?;
     let pools = carrier.pools(cwd).map_err(Error::broker)?;
@@ -316,17 +339,27 @@ fn dispatch<'a>(brief: &Path, paths: &'a Artifacts, status: &mut Status<'a>) -> 
         let (stream_file, stderr) = paths.start_attempt()?;
         status.stream_ref = Some(&paths.stream);
         status.stderr_ref = Some(&paths.stderr);
-        let exit = carrier
-            .chat(cwd, request_name, stream_file, stderr)
+        let outcome = carrier
+            .chat(cwd, request_name, stream_file, stderr, timeout)
             .map_err(Error::broker)?;
         status.attempts = reconnects + 1;
-        status.carrier_exit = Some(exit);
+        status.carrier_exit = Some(outcome.exit);
+        if outcome.timed_out {
+            status.broker_error = None;
+            return Err(Error::Failure(
+                "CARRIER_TIMEOUT",
+                format!(
+                    "chat attempt exceeded its {}-second deadline",
+                    timeout.as_secs()
+                ),
+            ));
+        }
 
         let mut seen = stream::observe(&fs::read(&paths.stream)?);
         status.broker_error = seen.error.take();
         let task_id = seen.task_id();
         let reason = policy::decide(
-            exit,
+            outcome.exit,
             seen.parses,
             status.broker_error.is_some(),
             seen.done,
