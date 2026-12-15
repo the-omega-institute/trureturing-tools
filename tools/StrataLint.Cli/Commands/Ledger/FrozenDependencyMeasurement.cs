@@ -40,6 +40,11 @@ internal static class FrozenDependencyMeasurement
                     throw new InvalidOperationException($"compiled declaration measurement exited {result.ExitCode}\n"
                         + Encoding.UTF8.GetString(result.StandardError) + Encoding.UTF8.GetString(result.StandardOutput));
 
+                if (Environment.GetEnvironmentVariable("TRURETURING_DEPOSIT_MEASUREMENTS") is { Length: > 0 } verifier)
+                {
+                    ReadIssued(root, verifier, temporary.FullName, expected, reports, records, updated, mathlibOnly);
+                    continue;
+                }
                 using var document = JsonDocument.Parse(File.ReadAllBytes(output));
                 foreach (var (path, record) in ReadResponse(document.RootElement, expected, reports, records, mathlibOnly))
                     updated.Add(path, record);
@@ -51,6 +56,48 @@ internal static class FrozenDependencyMeasurement
         {
             temporary.Delete(recursive: true);
         }
+    }
+
+    private sealed record Checked(string module, bool mathlib_only, FrozenDeclaration[] declarations);
+
+    private static void ReadIssued(string root, string verifier, string directory,
+        Dictionary<string, RepoPath> expected, IReadOnlyDictionary<RepoPath, LeanFileReport> reports,
+        IDictionary<RepoPath, FrozenStateRecord> records, Dictionary<RepoPath, FrozenStateRecord> updated,
+        HashSet<RepoPath> mathlibOnly)
+    {
+        if (!Path.IsPathFullyQualified(verifier))
+            throw new FormatException("measurement verifier requires an absolute path");
+        var input = expected.Select(pair => new
+        {
+            module = pair.Key,
+            imports = reports[pair.Value].Imports,
+            declarations = reports[pair.Value].Declarations.Select(row => new
+            {
+                nameKey = row.NameKey, kind = row.Kind, includeInStatement = row.IncludeInStatement,
+                statementTypeAddress = row.StatementTypeAddress, axioms = row.Axioms,
+            }),
+        });
+        File.WriteAllBytes(Path.Combine(directory, "official.json"), JsonSerializer.SerializeToUtf8Bytes(input));
+        var output = Path.Combine(directory, "checked.json");
+        File.Delete(output);
+        var result = BoundedProcessRunner.Run(verifier, ["check-measurements", directory],
+            root, TimeSpan.FromMinutes(20), 1024 * 1024);
+        if (result.ExitCode != 0)
+            throw new FormatException(Encoding.UTF8.GetString(result.StandardError));
+        foreach (var item in JsonSerializer.Deserialize<Checked[]>(File.ReadAllBytes(output))
+            ?? throw new FormatException("missing checked measurements"))
+        {
+            var path = expected[item.module];
+            expected.Remove(item.module);
+            var record = records[path];
+            var measured = item.declarations.ToDictionary(row => row.Identity);
+            updated.Add(path, record with
+            {
+                Declarations = record.Declarations.Select(row => measured[row.Identity]).ToImmutableArray(),
+            });
+            if (item.mathlib_only) mathlibOnly.Add(path);
+        }
+        if (expected.Count != 0) throw new FormatException("missing checked measurements");
     }
 
     private static Dictionary<RepoPath, FrozenStateRecord> ReadResponse(JsonElement response,
