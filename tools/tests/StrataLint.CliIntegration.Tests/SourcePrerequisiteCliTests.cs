@@ -194,6 +194,7 @@ public sealed class SourcePrerequisiteCliTests
     [InlineData("Library/notes/Note.md", 3000, RawChangeKind.Modified, 0)]
     [InlineData("Library/notes/Note.md", 3001, RawChangeKind.Modified, 1)]
     [InlineData("Library/notes/Note.md", 3001, RawChangeKind.Deleted, 0)]
+    [InlineData("Library/notes/Note.md", 3001, RawChangeKind.Copied, 0)]
     public void LibraryRespectsChangeScopeAndLineLimits(string path, int lines, RawChangeKind kind, int expected)
     {
         var fixture = new RuleFixture();
@@ -202,6 +203,29 @@ public sealed class SourcePrerequisiteCliTests
         var changes = RawChangeSet.CreateWithKinds([(path, kind)]);
         Assert.Equal(expected, Source(fixture, changes, delta: true).ExitCode);
         Assert.Equal(0, Source(fixture, changes, delta: false).ExitCode);
+    }
+
+    [Fact]
+    public void LibraryLineLimitIgnoresExtensionCase()
+    {
+        var fixture = new RuleFixture();
+        const string path = "Library/notes/Note.MD";
+        fixture.Files[path] = new string('\n', 3001);
+        var result = Source(fixture, RawChangeSet.Create([path]), delta: true);
+        using var json = JsonDocument.Parse(result.Output);
+        Assert.Contains(json.RootElement.GetProperty("diagnostics").EnumerateArray(), d =>
+            d.GetProperty("RuleId").GetProperty("Value").GetString() == "SL-003"
+            && d.GetProperty("Path").GetString() == path
+            && d.GetProperty("Message").GetString()!.Contains("3001 lines", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DeltaIgnoresMissingLibraryBody()
+    {
+        var fixture = new RuleFixture();
+        const string path = "Library/notes/Missing.md";
+        fixture.Baseline[path] = new string('\n', 3001);
+        Assert.Equal(0, Source(fixture, RawChangeSet.Create([path]), delta: true).ExitCode);
     }
 
     [Fact]

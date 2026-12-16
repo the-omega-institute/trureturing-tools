@@ -233,11 +233,30 @@ internal static partial class RepositoryRules
     internal static ImmutableArray<RuleFinding> Capacity(
         RepositorySnapshot current, RepositorySnapshot baseline, RawChangeSet changes)
     {
-        var findings = ImmutableArray.CreateBuilder<RuleFinding>();
-        findings.AddRange(LibraryCapacity(current, changes));
         var directories = CapacityPathsByDirectory(current.Files.Keys);
         var baselineDirectories = CapacityPathsByDirectory(baseline.Files.Keys);
+        if (Environment.GetEnvironmentVariable("TRURETURING_CURRENT_CAPACITY") is { } evaluator)
+            return InstalledCapacity(evaluator, "delta-capacity", new
+            {
+                document = LibraryDocumentLineLimit,
+                limit = DirectoryFileLimit,
+                tolerance = DirectoryToleranceLimit,
+                changes = changes.Entries.Select(change => new
+                {
+                    path = change.Path.Value,
+                    kind = change.Kind.ToString(),
+                    lines = current.Files.TryGetValue(change.Path, out var file)
+                        ? CountArtifactLines(file.Text) : (int?)null,
+                }),
+                directories = directories.Select(item =>
+                {
+                    var baselinePaths = baselineDirectories.GetValueOrDefault(item.Key);
+                    return new { path = item.Key, present = item.Value.Select(path => baselinePaths?.Contains(path) ?? false) };
+                }),
+            });
 
+        var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+        findings.AddRange(LibraryCapacity(current, changes));
         // Count the whole candidate but report only touched directories. An overfull
         // bucket blocks exactly when its current membership is not a subset of the
         // protected baseline. Non-growing overfull buckets retain Observe diagnostics.
