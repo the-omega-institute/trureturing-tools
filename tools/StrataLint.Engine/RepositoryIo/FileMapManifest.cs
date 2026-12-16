@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using StrataLint.Engine;
 using Tomlyn.Model;
@@ -91,8 +93,66 @@ internal sealed record FileMapEntry
     internal bool Matches(string path) => glob.IsMatch(path) && !exclusions.Any(value => value.IsMatch(path));
 }
 
+internal sealed class IssuedFileMapIndex : SafeHandle
+{
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate IntPtr Open(byte[] data, int length);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void CloseIndex(IntPtr handle);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    private delegate int Lookup(IssuedFileMapIndex index, string path, int length, [Out] int[] result, int capacity);
+
+    private static readonly IntPtr Library =
+        NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+    private static readonly Open Create = Marshal.GetDelegateForFunctionPointer<Open>(
+        NativeLibrary.GetExport(Library, "trureturing_filemap_open_v1"));
+    private static readonly CloseIndex Release = Marshal.GetDelegateForFunctionPointer<CloseIndex>(
+        NativeLibrary.GetExport(Library, "trureturing_filemap_close_v1"));
+    private static readonly Lookup Query = Marshal.GetDelegateForFunctionPointer<Lookup>(
+        NativeLibrary.GetExport(Library, "trureturing_filemap_match_v1"));
+
+    internal IssuedFileMapIndex(ImmutableArray<FileMapEntry> entries) : base(IntPtr.Zero, true)
+    {
+        var data = JsonSerializer.SerializeToUtf8Bytes(entries.Select(row => new
+        {
+            pattern = row.Pattern,
+            judge = row.AdmissionPlane == FileMapAdmissionPlane.Judge,
+            exclude = row.Exclude,
+        }));
+        SetHandle(Create(data, data.Length));
+        if (IsInvalid) throw new InvalidDataException("native FILEMAP index creation failed");
+    }
+
+    public override bool IsInvalid => handle == IntPtr.Zero;
+
+    protected override bool ReleaseHandle()
+    {
+        Release(handle);
+        return true;
+    }
+
+    internal ImmutableArray<FileMapEntry> Match(ImmutableArray<FileMapEntry> entries, string path)
+    {
+        var indices = new int[4];
+        var count = Query(this, path, path.Length, indices, indices.Length);
+        if (count < 0 || count > entries.Length) throw new InvalidDataException("invalid native FILEMAP match count");
+        if (count > indices.Length)
+        {
+            indices = new int[count];
+            if (Query(this, path, path.Length, indices, indices.Length) != count)
+                throw new InvalidDataException("inconsistent native FILEMAP match count");
+        }
+        var matches = ImmutableArray.CreateBuilder<FileMapEntry>(count);
+        for (var i = 0; i < count; i++) matches.Add(entries[indices[i]]);
+        return matches.MoveToImmutable();
+    }
+}
+
 internal sealed class FileMapManifest
 {
+    private readonly IssuedFileMapIndex? index;
     private readonly Dictionary<string, ImmutableArray<FileMapEntry>> entriesByRoot;
     private readonly ImmutableArray<FileMapEntry> unrootedEntries;
 
@@ -104,6 +164,13 @@ internal sealed class FileMapManifest
         ResidencePolicy = residencePolicy;
         Entries = entries;
         ArtifactKinds = artifactKinds;
+        if (Environment.GetEnvironmentVariable("TRURETURING_NATIVE_FILEMAP_INDEX") == "1")
+        {
+            index = new IssuedFileMapIndex(entries);
+            entriesByRoot = new(StringComparer.Ordinal);
+            unrootedEntries = [];
+            return;
+        }
         var groups = entries.Select((entry, index) => (Entry: entry, Index: index))
             .GroupBy(item => LiteralRoot(item.Entry.Pattern)).ToArray();
         var unrooted = groups.Where(group => group.Key is null).SelectMany(group => group).ToArray();
@@ -122,6 +189,7 @@ internal sealed class FileMapManifest
 
     internal ImmutableArray<FileMapEntry> Match(string path)
     {
+        if (index is not null && path is not null) return index.Match(Entries, path);
         // Candidate buckets depend only on this immutable manifest. Entry matching
         // still decides glob/exclusion semantics and preserves declaration order.
         var candidates = Entries;
