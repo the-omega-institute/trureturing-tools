@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using System.Text;
+using System.Text.Json;
+using StrataLint.Runtime;
 using Tomlyn.Model;
 
 namespace StrataLint.Engine;
@@ -85,6 +87,11 @@ internal static class FileMapSymlinkPolicy
     {
         if (linkPaths.Count == 0) return;
         var byPath = entries.ToDictionary(entry => entry.Path, StringComparer.Ordinal);
+        if (Environment.GetEnvironmentVariable("TRURETURING_ISSUED_SNAPSHOT_LINKS") == "1")
+        {
+            ValidateIssued(byPath, linkPaths, discoveredPaths, isPresent);
+            return;
+        }
         if (!byPath.TryGetValue(AdmissionPlanePolicy.FileMapPath, out var fileMap)
             || linkPaths.Contains(AdmissionPlanePolicy.FileMapPath))
             throw Rejected(AdmissionPlanePolicy.FileMapPath, "a plain FILEMAP must be present in the same snapshot");
@@ -128,6 +135,60 @@ internal static class FileMapSymlinkPolicy
                     || members.Any(member => !byPath.ContainsKey(member) || linkPaths.Contains(member)))
                     throw Rejected(path, "target directory must contain plain files, all present in the same snapshot");
             }
+        }
+    }
+
+    private static void ValidateIssued(
+        IReadOnlyDictionary<string, RawRepositoryEntry> entries,
+        IReadOnlySet<string> linkPaths,
+        IReadOnlyCollection<string> discoveredPaths,
+        Func<string, bool>? isPresent)
+    {
+        var regular = entries.Keys.Where(path => !linkPaths.Contains(path)).ToArray();
+        var links = linkPaths.Select(path =>
+        {
+            try
+            {
+                return new[] { path, StrictUtf8.GetString(entries[path].Bytes.AsSpan()) };
+            }
+            catch (DecoderFallbackException)
+            {
+                throw Rejected(path, "symlink target must exactly match its FILEMAP declaration");
+            }
+        }).ToArray();
+        var documents = regular.Where(FileMapDocuments.IsPolicyPath).Select(path =>
+            new[] { path, StrictUtf8.GetString(entries[path].Bytes.AsSpan()) });
+        byte[] request;
+        try
+        {
+            request = JsonSerializer.SerializeToUtf8Bytes(new { regular, links, documents });
+        }
+        catch (DecoderFallbackException exception)
+        {
+            throw new InvalidOperationException("non-regular repository entry: FILEMAP bytes are not strict UTF-8", exception);
+        }
+        var selector = Path.Combine(AppContext.BaseDirectory, "trureturing-ci-check");
+        var result = BoundedProcessRunner.Run(selector, ["filemap-snapshot-links"], AppContext.BaseDirectory,
+            BoundedProcessRunner.HangDetectionBudget, 1024 * 1024, request);
+        if (result.ExitCode != 0)
+        {
+            var reason = StrictUtf8.GetString(result.StandardError).TrimEnd();
+            const string prefix = "FILEMAP_SNAPSHOT_INVALID ";
+            if (reason.StartsWith(prefix, StringComparison.Ordinal)) reason = reason[prefix.Length..];
+            throw new InvalidOperationException(reason);
+        }
+
+        // The checker sees only retained paths. A discovered directory member
+        // omitted by the scope must still fail unless absent in the worktree.
+        if (entries.Count == discoveredPaths.Count && discoveredPaths.All(entries.ContainsKey)) return;
+        foreach (var path in linkPaths)
+        {
+            var target = Referent(path, entries[path].Bytes.AsSpan());
+            if (target is null || entries.ContainsKey(target)) continue;
+            var prefix = target + "/";
+            if (discoveredPaths.Any(member => member.StartsWith(prefix, StringComparison.Ordinal)
+                && !entries.ContainsKey(member) && isPresent?.Invoke(member) != false))
+                throw Rejected(path, "target directory must contain plain files, all present in the same snapshot");
         }
     }
 
