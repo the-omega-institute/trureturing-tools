@@ -35,7 +35,7 @@ internal static class TruthReleaseCommand
             var report = RawLeanReportArtifact.ReadForPublication(rawLeanReport, snapshot, out var rawLeanReportDigest);
             var prior = TruthReleaseBase.Open(options.BaseRelease, options.ProducerPackageCommit, identity.Revision, repository);
             var closure = options.NativeClosure is { } checker
-                ? NativePublicationClosure.Validate(checker, snapshot, report)
+                ? LeanClosureValidator.ValidatePublication(checker, snapshot, report)
                 : DagLedgerCommandPreparation.ValidateLean(snapshot, report);
             var truth = new TruthContext(snapshot, closure, report);
             var states = LeanTruthStates.Resolve(snapshot, truth.Lean);

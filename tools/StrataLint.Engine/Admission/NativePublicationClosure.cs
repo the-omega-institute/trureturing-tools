@@ -3,9 +3,9 @@ using System.Text.Json;
 
 namespace StrataLint.Engine;
 
-public static class NativePublicationClosure
+public static partial class LeanClosureValidator
 {
-    public static AcceptedLeanClosure Validate(
+    public static AcceptedLeanClosure ValidatePublication(
         string program, RepositorySnapshot snapshot, LeanAxiomReport report)
     {
         if (report.IsScoped)
@@ -38,7 +38,7 @@ public static class NativePublicationClosure
             using var input = child.StandardInput.BaseStream;
             foreach (var (path, file) in snapshot.Files)
             {
-                if (!LeanClosureValidator.IsReportLean(path.Value))
+                if (!IsReportLean(path.Value))
                     continue;
                 report.Files.TryGetValue(path, out var row);
                 JsonSerializer.Serialize(input, new
