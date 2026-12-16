@@ -372,6 +372,24 @@ public sealed class RepositorySymlinkTests
     }
 
     [Fact]
+    public void OverlappingBatchesReadEachPathOnceInUtf16Order()
+    {
+        using var repository = new TemporaryDirectory();
+        Initialize(repository.Path);
+        const string indexed = "Meta/\ue000.txt";
+        const string untracked = "Meta/\U00010000.txt";
+        Write(repository.Path, indexed, "known\n");
+        Commit(repository.Path);
+        Write(repository.Path, untracked, "new\n");
+        var absent = Enumerable.Range(0, 800)
+            .Select(i => ":(literal)absent/" + i + "/" + new string('a', 100));
+        string[] specs = [":(glob)Meta/*", .. absent, ":(literal)" + indexed, ":(literal)" + untracked];
+        var read = GitRepositorySnapshotReader.ReadCurrent(repository.Path, pathspecs: specs);
+        Assert.Equal([untracked, indexed], read.PathInventory.Select(entry => entry.Path));
+        Assert.Equal([untracked, indexed], read.Entries.Select(entry => entry.Path));
+    }
+
+    [Fact]
     public void ShallowGlobRetainsImmediateUntrackedFilesAndGitIgnoreSemantics()
     {
         using var repository = new TemporaryDirectory();

@@ -2,6 +2,7 @@ using StrataLint.Runtime;
 using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 
 namespace StrataLint.Engine;
 
@@ -98,6 +99,68 @@ internal static class GitIndexRepositoryFiles
 }
 
 internal sealed record GitIndexEntry(string Mode, string ObjectId);
+
+internal static class IssuedGitInventory
+{
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Evaluate(int operation, byte[] data, int length, out IntPtr result);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void Release(IntPtr result, int length);
+
+    private static readonly Evaluate? Invoke;
+    private static readonly Release? Free;
+    internal static bool Enabled => Invoke is not null;
+
+    static IssuedGitInventory()
+    {
+        if (Environment.GetEnvironmentVariable("TRURETURING_NATIVE_GIT_INVENTORY") != "1") return;
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        Invoke = Marshal.GetDelegateForFunctionPointer<Evaluate>(
+            NativeLibrary.GetExport(library, "trureturing_git_inventory_v1"));
+        Free = Marshal.GetDelegateForFunctionPointer<Release>(
+            NativeLibrary.GetExport(library, "trureturing_git_inventory_free_v1"));
+    }
+
+    private static T Read<T>(int operation, byte[] input)
+    {
+        var length = Invoke!(operation, input, input.Length, out var pointer);
+        if (length == -2) throw new DecoderFallbackException("git inventory contains invalid UTF-8");
+        if (length == -3) throw new InvalidDataException("candidate contains both tracked tools and a tools release pin");
+        if (length == -4) throw new IOException("cannot read untracked Git scope");
+        if (length <= 0 || pointer == IntPtr.Zero) throw new InvalidDataException("invalid native Git inventory");
+        try
+        {
+            var output = new byte[length];
+            Marshal.Copy(pointer, output, 0, length);
+            return JsonSerializer.Deserialize<T>(output)!;
+        }
+        finally { Free!(pointer, length); }
+    }
+
+    internal static string[][] Scopes(string? root, IReadOnlyList<string>? paths) =>
+        Read<string[][]>(0, JsonSerializer.SerializeToUtf8Bytes(new { root, paths }));
+
+    internal static string[] Untracked(byte[] bytes) => Read<string[]>(1, bytes);
+
+    internal static void RequireStableModes(Dictionary<string, GitIndexEntry> tracked,
+        Dictionary<string, GitIndexEntry> additional)
+    {
+        var modes = additional.Select(pair => new[] { tracked.GetValueOrDefault(pair.Key)?.Mode, pair.Value.Mode });
+        if (Read<int?>(2, JsonSerializer.SerializeToUtf8Bytes(modes)) is int index)
+            throw new InvalidOperationException($"git index mode changed during enumeration: {additional.Keys.ElementAt(index)}");
+    }
+
+    internal static string[] Merge(ICollection<string> indexed, string[] release, List<string> untracked)
+    {
+        string[] paths = [.. indexed, .. release, .. untracked];
+        var ordinals = Read<int[]>(3, JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            paths, tracked = indexed.Count, pinned = release.Length,
+        }));
+        return ordinals.Select(index => paths[index]).ToArray();
+    }
+}
 
 internal static class IssuedGitRecords
 {

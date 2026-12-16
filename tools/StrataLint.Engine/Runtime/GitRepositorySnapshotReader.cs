@@ -81,35 +81,46 @@ internal static class GitRepositorySnapshotReader
         Action<RawRepositoryEntry>? visit, Func<string, bool>? readContents, IReadOnlyList<string>? pathspecs,
         Action<string, ReadOnlyMemory<byte>>? observeContentDigest)
     {
-        var scopes = EnumerationScopes(pathspecs).ToArray();
+        var scopes = IssuedGitInventory.Enabled
+            ? IssuedGitInventory.Scopes(null, pathspecs)
+            : EnumerationScopes(pathspecs).ToArray();
         var tracked = GitIndexRepositoryFiles.Read(root, scopes[0]);
         if (scopes.Length > 1)
         {
             for (var index = 1; index < scopes.Length; index++)
             {
                 var scope = scopes[index];
-                foreach (var (path, entry) in GitIndexRepositoryFiles.Read(root, scope))
+                var additional = GitIndexRepositoryFiles.Read(root, scope);
+                if (IssuedGitInventory.Enabled)
+                    IssuedGitInventory.RequireStableModes(tracked, additional);
+                foreach (var (path, entry) in additional)
                 {
-                    if (tracked.TryGetValue(path, out var previous) && previous.Mode != entry.Mode)
+                    if (!IssuedGitInventory.Enabled
+                        && tracked.TryGetValue(path, out var previous) && previous.Mode != entry.Mode)
                         throw new InvalidOperationException($"git index mode changed during enumeration: {path}");
                     tracked[path] = entry;
                 }
             }
         }
-        var untracked = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var scope in UntrackedEnumerationScopes(root, pathspecs))
-            untracked.UnionWith(ParseNulStrings(Git(root,
-                ["ls-files", "--others", "--exclude-standard", "-z", .. scope])));
+        var untrackedScopes = IssuedGitInventory.Enabled
+            ? IssuedGitInventory.Scopes(root, pathspecs)
+            : UntrackedEnumerationScopes(root, pathspecs);
+        var untracked = new List<string>();
+        foreach (var scope in untrackedScopes)
+        {
+            var bytes = Git(root, ["ls-files", "--others", "--exclude-standard", "-z", .. scope]);
+            untracked.AddRange(IssuedGitInventory.Enabled
+                ? IssuedGitInventory.Untracked(bytes) : ParseNulStrings(bytes));
+        }
         var release = ToolsRelease.Current(root);
         var releasePaths = release?.Files.Keys.Where(path => pathspecs is null || pathspecs.Count == 0
             || pathspecs.Any(selection => MatchesRevisionSelection(path, selection))).ToArray() ?? [];
-        if (releasePaths.Any(tracked.ContainsKey))
+        if (!IssuedGitInventory.Enabled && releasePaths.Any(tracked.ContainsKey))
             throw new InvalidDataException("candidate contains both tracked tools and a tools release pin");
-        var paths = tracked.Keys.Concat(releasePaths)
-            .Concat(untracked)
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
+        var paths = IssuedGitInventory.Enabled
+            ? IssuedGitInventory.Merge(tracked.Keys, releasePaths, untracked)
+            : tracked.Keys.Concat(releasePaths).Concat(untracked)
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         var entries = ImmutableArray.CreateBuilder<RawRepositoryEntry>();
         var inventory = ImmutableArray.CreateBuilder<RepositoryPathInventoryEntry>();
         var links = new HashSet<string>(StringComparer.Ordinal);
