@@ -116,10 +116,12 @@ internal static class IssuedGitInventory
     private static readonly EntryMode? Mode;
     internal static bool Enabled => Invoke is not null;
     internal static bool Projects => Mode is not null;
+    internal static bool Releases { get; } =
+        Environment.GetEnvironmentVariable("TRURETURING_NATIVE_GIT_RELEASE") == "1";
 
     static IssuedGitInventory()
     {
-        if (Environment.GetEnvironmentVariable("TRURETURING_NATIVE_GIT_INVENTORY") != "1") return;
+        if (!Releases && Environment.GetEnvironmentVariable("TRURETURING_NATIVE_GIT_INVENTORY") != "1") return;
         var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
         Invoke = Marshal.GetDelegateForFunctionPointer<Evaluate>(
             NativeLibrary.GetExport(library, "trureturing_git_inventory_v1"));
@@ -136,6 +138,7 @@ internal static class IssuedGitInventory
         if (length == -2) throw new DecoderFallbackException("git inventory contains invalid UTF-8");
         if (length == -3) throw new InvalidDataException("candidate contains both tracked tools and a tools release pin");
         if (length == -4) throw new IOException("cannot read untracked Git scope");
+        if (length == -5) throw new InvalidOperationException("git diff emitted invalid name-status metadata");
         if (length <= 0 || pointer == IntPtr.Zero) throw new InvalidDataException("invalid native Git inventory");
         try
         {
@@ -145,6 +148,11 @@ internal static class IssuedGitInventory
         }
         finally { Free!(pointer, length); }
     }
+
+    internal static Dictionary<string, RawChangeKind> Status(byte[] data) =>
+        Read<Dictionary<string, RawChangeKind>>(8, data);
+
+    internal static T History<T>(object facts) => Read<T>(9, JsonSerializer.SerializeToUtf8Bytes(facts));
 
     internal static string[][] Scopes(string? root, IReadOnlyList<string>? paths) =>
         Read<string[][]>(0, JsonSerializer.SerializeToUtf8Bytes(new { root, paths }));

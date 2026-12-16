@@ -24,8 +24,12 @@ internal sealed class ToolsRelease
     internal static ToolsRelease? Current(string root)
     {
         var path = Path.Combine(root, PinPath);
-        return File.Exists(path) ? Read(root, File.ReadAllBytes(path)) : null;
+        return Source(File.Exists(path), false) == 1 ? Read(root, File.ReadAllBytes(path)) : null;
     }
+
+    internal static int Source(bool pin, bool tools) => IssuedGitInventory.Releases
+        ? IssuedGitInventory.History<int>(new { op = "source", pin, tools })
+        : !pin ? 0 : tools ? 2 : 1;
 
     internal static bool IsTool(string path) => path.StartsWith("tools/", StringComparison.Ordinal);
 
@@ -33,9 +37,11 @@ internal sealed class ToolsRelease
     {
         using var document = JsonDocument.Parse(pin);
         var digest = document.RootElement.GetProperty("sha256").GetString();
-        if (digest is not { Length: 64 } || digest.Any(ch => !char.IsAsciiHexDigitLower(ch)))
+        if (IssuedGitInventory.Releases
+            ? !IssuedGitInventory.History<bool>(new { op = "hex", text = digest, digest = true })
+            : digest is not { Length: 64 } || digest.Any(ch => !char.IsAsciiHexDigitLower(ch)))
             throw new InvalidDataException($"invalid SHA-256 in {PinPath}");
-        return digest;
+        return digest!;
     }
 
     private static ToolsRelease Read(string root, ReadOnlyMemory<byte> pin)
@@ -44,7 +50,10 @@ internal sealed class ToolsRelease
         var path = Path.Combine(root, "build", "tools-releases", digest + ".tar.gz");
         // Authenticate the archive in this checkout on every read, including cache hits.
         using var archive = File.OpenRead(path);
-        if (Convert.ToHexStringLower(SHA256.HashData(archive)) != digest)
+        var actual = Convert.ToHexStringLower(SHA256.HashData(archive));
+        if (IssuedGitInventory.Releases
+            ? !IssuedGitInventory.History<bool>(new { op = "archive", expected = digest, actual })
+            : actual != digest)
             throw new InvalidDataException($"tools release digest mismatch: {path}");
 
         lock (CacheLock)
@@ -57,14 +66,16 @@ internal sealed class ToolsRelease
             while (tar.GetNextEntry() is { } entry)
             {
                 if (entry.EntryType == TarEntryType.Directory) continue;
-                if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile)
-                    || !entry.Name.StartsWith("tools/", StringComparison.Ordinal)
-                    || !RepoPath.TryCreate(entry.Name, out _))
-                    throw new InvalidDataException($"invalid tools release member: {entry.Name}");
+                var regular = entry.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile;
+                var executable = (entry.Mode & UnixFileMode.UserExecute) != 0;
+                var mode = IssuedGitInventory.Releases
+                    ? IssuedGitInventory.History<int>(new { op = "member", path = entry.Name, regular, executable })
+                    : !regular || !IsTool(entry.Name) || !RepoPath.TryCreate(entry.Name, out _) ? 0 : executable ? 2 : 1;
+                if (mode is not (1 or 2)) throw new InvalidDataException($"invalid tools release member: {entry.Name}");
                 var bytes = new byte[checked((int)entry.Length)];
                 entry.DataStream?.ReadExactly(bytes);
-                var mode = (entry.Mode & UnixFileMode.UserExecute) != 0 ? "100755" : "100644";
-                files.Add(entry.Name, new(mode, ImmutableCollectionsMarshal.AsImmutableArray(bytes), SHA256.HashData(bytes)));
+                files.Add(entry.Name, new(mode == 2 ? "100755" : "100644",
+                    ImmutableCollectionsMarshal.AsImmutableArray(bytes), SHA256.HashData(bytes)));
             }
             if (files.Count == 0) throw new InvalidDataException("empty tools release");
             if (Cache.Count >= 2) Cache.Remove(Cache.Keys.First());
@@ -74,7 +85,9 @@ internal sealed class ToolsRelease
 
     internal static IEnumerable<(string Path, RawChangeKind Kind)> Changes(string root, string revision)
     {
-        if (revision.Length != 40 || !revision.All(char.IsAsciiHexDigit))
+        if (IssuedGitInventory.Releases
+            ? !IssuedGitInventory.History<bool>(new { op = "hex", text = revision, digest = false })
+            : revision.Length != 40 || !revision.All(char.IsAsciiHexDigit))
             throw new InvalidDataException("a tools release change requires the full base commit SHA");
         var previous = GitRepositorySnapshotReader.ReadRevision(root, revision, ["tools"], includeInventory: true);
         var current = GitRepositorySnapshotReader.ReadCurrent(root, pathspecs: ["tools"]);
@@ -93,11 +106,20 @@ internal sealed class ToolsRelease
         var newModes = current.PathInventory.ToDictionary(entry => entry.Path, entry => entry.EffectiveMode, StringComparer.Ordinal);
         foreach (var path in oldFiles.Keys.Union(newFiles.Keys, StringComparer.Ordinal))
         {
-            if (!oldFiles.TryGetValue(path, out var oldFile))
+            var before = oldFiles.TryGetValue(path, out var oldFile);
+            var after = newFiles.TryGetValue(path, out var newFile);
+            if (IssuedGitInventory.Releases)
+            {
+                var mode = before && after && oldModes[path] == newModes[path];
+                var body = mode && oldFile!.Bytes.AsSpan().SequenceEqual(newFile!.Bytes.AsSpan());
+                var kind = IssuedGitInventory.History<RawChangeKind?>(new { op = "change", before, after, mode, body });
+                if (kind is { } changed) yield return (path, changed);
+            }
+            else if (!before)
                 yield return (path, RawChangeKind.Added);
-            else if (!newFiles.TryGetValue(path, out var newFile))
+            else if (!after)
                 yield return (path, RawChangeKind.Deleted);
-            else if (oldModes[path] != newModes[path] || !oldFile.Bytes.AsSpan().SequenceEqual(newFile.Bytes.AsSpan()))
+            else if (oldModes[path] != newModes[path] || !oldFile!.Bytes.AsSpan().SequenceEqual(newFile!.Bytes.AsSpan()))
                 yield return (path, RawChangeKind.Modified);
         }
     }
@@ -107,10 +129,11 @@ internal sealed class ToolsRelease
         Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null)
     {
         var pin = snapshot.Entries.FirstOrDefault(entry => entry.Path == PinPath);
-        if (pin is null) return snapshot;
-        if (snapshot.Entries.Any(entry => entry.Path.StartsWith("tools/", StringComparison.Ordinal)))
+        var source = Source(pin is not null, pin is not null && snapshot.Entries.Any(entry => IsTool(entry.Path)));
+        if (source == 0) return snapshot;
+        if (source != 1)
             throw new InvalidDataException("revision contains both tracked tools and a tools release pin");
-        var release = Read(root, pin.Bytes.AsMemory());
+        var release = Read(root, pin!.Bytes.AsMemory());
         var entries = snapshot.Entries.Where(entry => entry.Path != PinPath || select(entry.Path))
             .Select(entry => entry.Path == PinPath && !readContents(PinPath)
                 ? entry with { Bytes = [], ContentWasRead = false } : entry).ToList();

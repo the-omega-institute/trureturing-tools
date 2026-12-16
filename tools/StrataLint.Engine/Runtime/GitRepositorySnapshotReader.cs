@@ -177,10 +177,13 @@ internal static class GitRepositorySnapshotReader
                 var indexMode = tracked.TryGetValue(path, out var indexedEntry) ? indexedEntry.Mode : null;
                 if (release is not null && release.Files.TryGetValue(path, out var member))
                 {
-                    if (probe.LinkTarget is not null || !probe.Exists || probe.Directory || probe.Irregular
-                        || (probe.Executable ? "100755" : "100644") != member.Mode
-                        || (probe.Body is not null && !probe.Body.AsSpan().SequenceEqual(member.Bytes.AsSpan()))
-                        || (probe.ContentDigest is not null && !probe.ContentDigest.AsSpan().SequenceEqual(member.Hash)))
+                    var regular = probe.LinkTarget is null && probe.Exists && !probe.Directory && !probe.Irregular;
+                    var mode = (probe.Executable ? "100755" : "100644") == member.Mode;
+                    bool? bytes = probe.Body is null ? null : probe.Body.AsSpan().SequenceEqual(member.Bytes.AsSpan());
+                    bool? hash = probe.ContentDigest is null ? null : probe.ContentDigest.AsSpan().SequenceEqual(member.Hash);
+                    if (IssuedGitInventory.Releases
+                        ? !IssuedGitInventory.History<bool>(new { op = "installed", regular, mode, bytes, hash })
+                        : !regular || !mode || bytes == false || hash == false)
                         throw new InvalidDataException($"installed file differs from pinned tools release: {path}");
                 }
                 if (probe.LinkTarget is { } target)

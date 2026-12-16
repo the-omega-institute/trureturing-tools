@@ -182,20 +182,35 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
         RawChangeSet.CreateWithKinds(ReadRawChanges(revision, out _)
             .Where(static change => change.Kind != RawChangeKind.Copied));
 
-    private (string Path, RawChangeKind Kind)[] ReadRawChanges(string revision, out RawChangeSet? gitChanges,
-        Func<IReadOnlyDictionary<string, RawChangeKind>, ImmutableArray<string>>? readRetiredTools = null)
+    private sealed record MergedChanges(Dictionary<string, RawChangeKind> Changes, HashSet<string> Retained);
+
+    private MergedChanges ReadUntrackedChanges(string revision)
     {
-        gitChanges = null;
-        var changes = ParseChanges(ReadNameStatus(revision))
+        var status = ReadNameStatus(revision);
+        if (IssuedGitInventory.Releases)
+        {
+            var changes = IssuedGitInventory.Status(status);
+            var paths = ParseNulStrings(GitBytes("ls-files", "--others", "--exclude-standard", "-z"));
+            return IssuedGitInventory.History<MergedChanges>(new { op = "untracked", changes, paths });
+        }
+        var tracked = ParseChanges(status)
             .GroupBy(static change => change.Path, StringComparer.Ordinal)
             .ToDictionary(static group => group.Key,
                 static group => group.MinBy(change => ChangeKindPriority(change.Kind)).Kind, StringComparer.Ordinal);
         var retained = new HashSet<string>(StringComparer.Ordinal);
         foreach (var path in ParseNulStrings(GitBytes("ls-files", "--others", "--exclude-standard", "-z")))
         {
-            if (!changes.TryAdd(path, RawChangeKind.Added) && changes[path] == RawChangeKind.Deleted)
+            if (!tracked.TryAdd(path, RawChangeKind.Added) && tracked[path] == RawChangeKind.Deleted)
                 retained.Add(path);
         }
+        return new(tracked, retained);
+    }
+
+    private (string Path, RawChangeKind Kind)[] ReadRawChanges(string revision, out RawChangeSet? gitChanges,
+        Func<IReadOnlyDictionary<string, RawChangeKind>, ImmutableArray<string>>? readRetiredTools = null)
+    {
+        gitChanges = null;
+        var (changes, retained) = ReadUntrackedChanges(revision);
         if (retained.Count > 0) ReconcileRetainedFiles(revision, retained, changes);
         if (changes.TryGetValue(ToolsRelease.PinPath, out var pinKind))
         {
@@ -205,12 +220,24 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
                 gitChanges = RawChangeSet.CreateWithKinds(changes.Where(static item => item.Value != RawChangeKind.Copied)
                     .Select(static item => (item.Key, item.Value)));
             var retired = readRetiredTools?.Invoke(changes) ?? default;
-            foreach (var path in changes.Keys.Where(path => path.StartsWith("tools/", StringComparison.Ordinal)).ToArray())
-                changes.Remove(path);
-            var releaseChanges = retired.IsDefault ? ToolsRelease.Changes(root, revision)
-                : retired.Select(path => (path, RawChangeKind.Deleted));
-            foreach (var (path, kind) in releaseChanges)
-                changes[path] = kind;
+            if (IssuedGitInventory.Releases)
+            {
+                var release = retired.IsDefault ? ToolsRelease.Changes(root, revision)
+                    .ToDictionary(change => change.Path, change => change.Kind, StringComparer.Ordinal) : null;
+                changes = IssuedGitInventory.History<Dictionary<string, RawChangeKind>>(new
+                {
+                    op = "replace", changes, release, retired = retired.IsDefault ? null : retired.ToArray(),
+                });
+            }
+            else
+            {
+                foreach (var path in changes.Keys.Where(ToolsRelease.IsTool).ToArray())
+                    changes.Remove(path);
+                var releaseChanges = retired.IsDefault ? ToolsRelease.Changes(root, revision)
+                    : retired.Select(path => (path, RawChangeKind.Deleted));
+                foreach (var (path, kind) in releaseChanges)
+                    changes[path] = kind;
+            }
         }
         return changes.OrderBy(static item => item.Key, StringComparer.Ordinal)
             .Select(static item => (item.Key, item.Value)).ToArray();
@@ -229,10 +256,15 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
             var original = baseline[entry.Path];
             var sha1 = original.ObjectId.Length == 40;
             var oid = FrozenContentAddress.ComputeGitBlobOid(entry.Bytes.AsSpan(), sha1 ? HashAlgorithmName.SHA1 : HashAlgorithmName.SHA256);
-            if (modes[entry.Path] == original.Mode && oid == (sha1 ? "git-sha1:" : "git-sha256:") + original.ObjectId)
+            var mode = modes[entry.Path] == original.Mode;
+            var body = oid == (sha1 ? "git-sha1:" : "git-sha256:") + original.ObjectId;
+            var kind = IssuedGitInventory.Releases
+                ? IssuedGitInventory.History<RawChangeKind?>(new { op = "change", before = true, after = true, mode, body })
+                : mode && body ? (RawChangeKind?)null : RawChangeKind.Modified;
+            if (kind is null)
                 changes.Remove(entry.Path);
             else
-                changes[entry.Path] = RawChangeKind.Modified;
+                changes[entry.Path] = kind.Value;
         }
     }
 
