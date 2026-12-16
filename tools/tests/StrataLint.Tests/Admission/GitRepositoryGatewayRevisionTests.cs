@@ -388,6 +388,43 @@ public sealed class GitRepositoryGatewayRevisionTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void SharedObjectsPreservePerPathRetentionAndReadEachOidOnce(bool hashing)
+    {
+        using var repository = new TemporaryDirectory();
+        InitializeRepository(repository.Path);
+        foreach (var name in new[] { "first.txt", "last.txt" })
+            File.WriteAllText(Path.Combine(repository.Path, name), "shared\n");
+        File.WriteAllText(Path.Combine(repository.Path, "hidden.bin"), "other\n");
+        TestGit.Run(repository.Path, "add", ".");
+        TestGit.Run(repository.Path, "commit", "-m", "shared object fixture");
+        var shared = TestGit.Run(repository.Path, "rev-parse", "HEAD:last.txt").Trim();
+        var other = TestGit.Run(repository.Path, "rev-parse", "HEAD:hidden.bin").Trim();
+        var runner = new CountingBlobGitProcessRunner();
+        var gateway = new GitRepositoryGateway(repository.Path, runner, "git");
+        var hashes = new Dictionary<string, byte[]>();
+        void Observe(string path, ReadOnlyMemory<byte> hash) => hashes.Add(path, hash.ToArray());
+        var read = gateway.ReadRevisionProjection("HEAD", static path => path == "last.txt", hashing ? Observe : null);
+        Assert.Equal(hashing ? new[] { shared, other } : [shared], runner.BlobsRead);
+        var first = Assert.Single(read.Entries, entry => entry.Path == "first.txt");
+        Assert.False(first.ContentWasRead);
+        Assert.Empty(first.Bytes);
+        AssertEntry(Assert.Single(read.Entries, entry => entry.Path == "last.txt"), "last.txt", "shared\n");
+        if (hashing)
+        {
+            Assert.Equal(3, hashes.Count);
+            Assert.Equal(SHA256.HashData("shared\n"u8), hashes["first.txt"]);
+            Assert.Equal(hashes["first.txt"], hashes["last.txt"]);
+        }
+        else Assert.Empty(hashes);
+        runner.BlobsRead.Clear();
+        var selected = gateway.ReadRevision("HEAD", [":(glob)*.txt", ":(literal)first.txt"]);
+        Assert.Equal(["first.txt", "last.txt"], selected.Entries.Select(entry => entry.Path));
+        Assert.Equal([shared], runner.BlobsRead);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ProjectionKeepsAllPathsButReadsOnlySelectedBodies(bool historical)
     {
         using var repository = new TemporaryDirectory();
