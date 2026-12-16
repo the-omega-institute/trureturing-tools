@@ -115,6 +115,12 @@ public sealed class GitRepositoryGatewayRevisionTests
         Assert.Throws<InvalidDataException>(() => ScopedAdmissionReports.ChangedPaths(root, manifest, prepared));
         File.WriteAllText(Path.Combine(root, path), "modified");
         Assert.Throws<InvalidDataException>(() => gateway.ReadCurrent([path]));
+        var currentPin = File.ReadAllBytes(Path.Combine(root, ToolsRelease.PinPath));
+        var currentDigest = ToolsRelease.ReadDigest(currentPin);
+        File.WriteAllText(Path.Combine(cache, currentDigest + ".tar.gz"), "tampered after cache fill");
+        Assert.Contains("digest mismatch", Assert.Throws<InvalidDataException>(
+            () => ToolsRelease.Current(root)).Message);
+        AssertEntry(Assert.Single(gateway.ReadRevision(revision, [path]).Entries), path, "old");
     }
 
     [Fact]

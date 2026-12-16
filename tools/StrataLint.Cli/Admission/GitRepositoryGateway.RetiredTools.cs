@@ -8,17 +8,23 @@ namespace StrataLint.Cli;
 
 internal sealed partial class GitRepositoryGateway
 {
+    private static bool Eligible(bool available, bool absent, bool active, bool registration = true) =>
+        IssuedGitInventory.Releases
+            ? IssuedGitInventory.History<bool>(new { op = "retirement", available, absent, active, registration })
+            : available && absent && !active && registration;
+
     private ImmutableArray<string> ReadRetiredTools(string revision, RawRepositorySnapshot current)
     {
         var selector = Path.Combine(AppContext.BaseDirectory, "tools-release-members");
-        if (!File.Exists(selector) || !IsAbsent(Path.Combine(root, ToolsRelease.PinPath))
-            || current.Entries.Any(entry => ToolsRelease.IsTool(entry.Path) || entry.Path == ToolsRelease.PinPath))
+        if (!Eligible(File.Exists(selector), IsAbsent(Path.Combine(root, ToolsRelease.PinPath)),
+            current.Entries.Any(entry => ToolsRelease.IsTool(entry.Path) || entry.Path == ToolsRelease.PinPath)))
             return default;
         var previous = ReadSelectedRevision(revision, ["tools", ToolsRelease.PinPath], includeInventory: false,
             expandRelease: false);
         var pin = previous.Entries.SingleOrDefault(entry => entry.Path == ToolsRelease.PinPath);
-        if (pin is null || previous.Entries.Any(entry => ToolsRelease.IsTool(entry.Path))) return default;
-        var digest = ToolsRelease.ReadDigest(pin.Bytes.AsMemory());
+        if (ToolsRelease.Source(pin is not null, previous.Entries.Any(entry => ToolsRelease.IsTool(entry.Path))) != 1)
+            return default;
+        var digest = ToolsRelease.ReadDigest(pin!.Bytes.AsMemory());
         var archive = Path.Combine(root, "build", "tools-releases", digest + ".tar.gz");
         if (!IsAbsent(archive)) return default;
         var result = BoundedProcessRunner.Run(selector, [digest, "empty"], root, TimeSpan.FromSeconds(15), 4 * 1024 * 1024);
@@ -28,8 +34,10 @@ internal sealed partial class GitRepositoryGateway
             throw new InvalidDataException("tools release inventory failed: " + StrictUtf8.GetString(result.StandardError).Trim());
         var output = StrictUtf8.GetString(result.StandardOutput);
         var paths = output.EndsWith('\n') ? output[..^1].Split('\n') : [];
-        if (paths.Length == 0 || paths.Any(path => !ToolsRelease.IsTool(path) || !RepoPath.TryCreate(path, out _))
-            || paths.Distinct(StringComparer.Ordinal).Count() != paths.Length)
+        if (IssuedGitInventory.Releases
+            ? !IssuedGitInventory.History<bool>(new { op = "inventory", paths })
+            : paths.Length == 0 || paths.Any(path => !ToolsRelease.IsTool(path) || !RepoPath.TryCreate(path, out _))
+                || paths.Distinct(StringComparer.Ordinal).Count() != paths.Length)
             throw new InvalidDataException("tools release inventory emitted invalid paths");
         return IsAbsent(archive) && IsAbsent(Path.Combine(root, ToolsRelease.PinPath)) ? [.. paths] : default;
     }
@@ -58,10 +66,11 @@ internal sealed partial class GitRepositoryGateway
             && change == RawChangeKind.Modified;
         var previous = ReadSelectedRevision(revision, includesDeclaration ? ["tools", ToolsRelease.PinPath, manifest]
             : ["tools", ToolsRelease.PinPath], includeInventory: includesDeclaration, expandRelease: false);
-        if (previous.Entries.SingleOrDefault(entry => entry.Path == ToolsRelease.PinPath) is not { } pin
-            || previous.Entries.Any(entry => ToolsRelease.IsTool(entry.Path))) return default;
+        var pin = previous.Entries.SingleOrDefault(entry => entry.Path == ToolsRelease.PinPath);
+        if (ToolsRelease.Source(pin is not null, previous.Entries.Any(entry => ToolsRelease.IsTool(entry.Path))) != 1)
+            return default;
 
-        var digest = ToolsRelease.ReadDigest(pin.Bytes.AsMemory());
+        var digest = ToolsRelease.ReadDigest(pin!.Bytes.AsMemory());
         var archive = $"build/tools-releases/{digest}.tar.gz";
         if (!IsDeltaPathAbsent(archive)) return default;
         var registrationRemoved = includesDeclaration && RemovedPinRegistration(previous, current);
@@ -102,7 +111,10 @@ internal sealed partial class GitRepositoryGateway
         // snapshot remains the input for the rest of admission.
         var live = GitRepositorySnapshotReader.ReadCurrent(root, readContents: path => includesDeclaration && path == manifest,
             pathspecs: includesDeclaration ? ["tools", ToolsRelease.PinPath, manifest] : ["tools", ToolsRelease.PinPath]);
-        if (HasActiveReleasePaths(live) || (includesDeclaration && !RemovedPinRegistration(previous, live))) return default;
+        var active = HasActiveReleasePaths(live);
+        if (!Eligible(File.Exists(admissionExecutable), IsDeltaPathAbsent(archive), active,
+            !includesDeclaration || (!active && RemovedPinRegistration(previous, live))))
+            return default;
         return ([.. inputs.Paths], new(projected, inputs.Projects));
     }
 
