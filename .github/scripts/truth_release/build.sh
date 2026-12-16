@@ -47,6 +47,9 @@ exporter=()
 if [[ -n "${TRUTH_RELEASE_NATIVE_EXPORTER:-}" ]]; then
   exporter=(--native-exporter "$TRUTH_RELEASE_NATIVE_EXPORTER")
 fi
+if [[ -n "${TRUTH_RELEASE_NATIVE_CLOSURE:-}" ]]; then
+  exporter+=(--native-closure "$TRUTH_RELEASE_NATIVE_CLOSURE")
+fi
 mkdir -p "$assets"
 dotnet "$issuer" truth-release --candidate-lean-report "$report" --out "$temp/bundle" \
   --dag-output "$assets/DAG.md" --scribe-pack "$pack" --scribe-pack-digest "$digest" \

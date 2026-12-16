@@ -4,6 +4,44 @@ namespace StrataLint.Tests;
 
 public sealed partial class TruthReleaseCommandTests
 {
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void NativeClosureMatchesManagedBundleAndDag(bool annotated, bool paired)
+    {
+        var checker = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_CLOSURE");
+        Skip.If(string.IsNullOrEmpty(checker), "This integration test requires the issued Lean closure checker.");
+        CompareBundleAndDag(annotated, paired, "--native-closure", checker!);
+    }
+
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void NativeClosureAndExporterMatchManagedBundleAndDag(bool annotated, bool paired)
+    {
+        var checker = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_CLOSURE");
+        var exporter = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_EXPORTER");
+        Skip.If(string.IsNullOrEmpty(checker) || string.IsNullOrEmpty(exporter),
+            "This integration test requires both published programs.");
+        CompareBundleAndDag(annotated, paired, "--native-closure", checker!, "--native-exporter", exporter!);
+    }
+
+    [Fact]
+    public void SelectedClosureMustStartAndAcknowledgeBeforePublication()
+    {
+        using var fixture = CreateFixture();
+        using var output = new TemporaryDirectory();
+        foreach (var checker in new[] { Path.Combine(output.Path, "absent"), "/usr/bin/true" })
+        {
+            var failed = Run(fixture, output.Path, [.. GreenTrustArguments(), "--native-closure", checker]);
+            Assert.Equal(2, failed.ExitCode);
+            Assert.Contains("closure", failed.Console.Error, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(Directory.EnumerateFiles(output.Path));
+        }
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -12,6 +50,11 @@ public sealed partial class TruthReleaseCommandTests
     {
         var exporter = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_EXPORTER");
         Skip.If(string.IsNullOrEmpty(exporter), "This integration test requires the published Scribe exporter.");
+        CompareBundleAndDag(annotated, paired, "--native-exporter", exporter!);
+    }
+
+    private static void CompareBundleAndDag(bool annotated, bool paired, params string[] programs)
+    {
         using var fixture = CreateFixture(annotatedFrozenState: annotated, pairedFrozenState: paired);
         using var original = new TemporaryDirectory();
         using var migrated = new TemporaryDirectory();
@@ -21,7 +64,7 @@ public sealed partial class TruthReleaseCommandTests
 
         var baseline = Run(fixture, original.Path, [.. GreenTrustArguments(), "--dag-output", originalDag]);
         var native = Run(fixture, migrated.Path, [.. GreenTrustArguments(), "--dag-output", migratedDag,
-            "--native-exporter", exporter!]);
+            .. programs]);
 
         Assert.True(baseline.ExitCode == 0, baseline.Console.Error);
         Assert.True(native.ExitCode == 0, native.Console.Error);
