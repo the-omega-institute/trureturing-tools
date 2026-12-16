@@ -114,8 +114,7 @@ internal static class RegisteredCheckMaterials
     internal static RepositoryFile? TryReadPublishedTower(RepositorySnapshot snapshot, string applicationDirectory)
     {
         const string tower = RepositoryRules.TowerManifestPath;
-        if (snapshot.TryGetFile(tower, out _) || IsIndexed(snapshot, tower)
-            || !snapshot.TryGetFile(ManifestPath, out var registration))
+        if (!snapshot.TryGetFile(ManifestPath, out var registration))
             return null;
 
         try
@@ -124,6 +123,8 @@ internal static class RegisteredCheckMaterials
             if (!check.Materials.Contains(tower, StringComparer.Ordinal)
                 || PublishedHashes(snapshot, registration, check) is not { } hashes
                 || !hashes.TryGetValue(tower, out var hash))
+                return null;
+            if (SelectSources(snapshot, [tower], false, hashes)[0] != 2)
                 return null;
             return ReadPublishedCheckMember(applicationDirectory, tower, hash);
         }
@@ -177,6 +178,32 @@ internal static class RegisteredCheckMaterials
         return check;
     }
 
+    private static int[] SelectSources(RepositorySnapshot snapshot, string[] literals, bool analyzers,
+        Dictionary<string, string>? hashes)
+    {
+        var indexed = snapshot.PathInventory.IsDefaultOrEmpty ? null : snapshot.PathInventory
+            .Where(entry => entry.IndexMode is not null).Select(entry => entry.Path).ToHashSet(StringComparer.Ordinal);
+        var rows = literals.Select(path => new
+        {
+            local = snapshot.TryGetFile(path, out _),
+            indexed = indexed?.Contains(path) == true,
+            analyzer = analyzers && AnalyzerMembers.ContainsKey(path),
+            issued = hashes?.ContainsKey(path) == true,
+        }).ToArray();
+        if (Environment.GetEnvironmentVariable("TRURETURING_MATERIAL_SOURCES") is not { } selector)
+            return rows.Select(row => row.local ? 0 : row.indexed ? 3 : row.analyzer ? 1 : row.issued ? 2 : 3).ToArray();
+        if (!Path.IsPathFullyQualified(selector) || !File.Exists(selector))
+            throw new InvalidOperationException("missing installed material source selector");
+        var result = BoundedProcessRunner.Run(selector, ["material-sources"], AppContext.BaseDirectory,
+            BoundedProcessRunner.HangDetectionBudget, 64 * 1024 * 1024, JsonSerializer.SerializeToUtf8Bytes(rows));
+        if (result.ExitCode != 0 || result.StandardError.Length != 0)
+            throw new InvalidOperationException("installed material source selection failed");
+        var choices = JsonSerializer.Deserialize<int[]>(result.StandardOutput);
+        if (choices is null || choices.Length != rows.Length || choices.Any(choice => choice is < 0 or > 3))
+            throw new InvalidOperationException("invalid installed material source selection");
+        return choices;
+    }
+
     private static Dictionary<string, RepositoryFile> ReadPublishedMembers(RepositorySnapshot snapshot,
         MaterialDeclaration check, Dictionary<string, string>? publishedHashes, string applicationDirectory)
     {
@@ -186,19 +213,21 @@ internal static class RegisteredCheckMaterials
 
         Dictionary<string, string>? analyzerHashes = null;
         // Resolve required literals in declaration order, just as ExpandInputs does.
-        foreach (var material in check.Materials.Where(pattern => !pattern.Contains('*')))
+        var literals = check.Materials.Where(pattern => !pattern.Contains('*')).ToArray();
+        var choices = SelectSources(snapshot, literals, analyzerDeclaration is not null, publishedHashes);
+        for (var i = 0; i < literals.Length; i++)
         {
-            if (snapshot.TryGetFile(material, out _)) continue;
-            if (analyzerDeclaration is not null && AnalyzerMembers.TryGetValue(material, out var member))
+            var material = literals[i];
+            if (choices[i] == 0) continue;
+            if (choices[i] == 1)
             {
-                analyzerHashes ??= ReadAnalyzerDeclaration(analyzerDeclaration);
-                published.Add(material, ReadPublishedMember(applicationDirectory, material, $"Scripting/{member}",
+                analyzerHashes ??= ReadAnalyzerDeclaration(analyzerDeclaration!);
+                published.Add(material, ReadPublishedMember(applicationDirectory, material, $"Scripting/{AnalyzerMembers[material]}",
                     analyzerHashes[material], "published analyzer material"));
             }
-            else if (publishedHashes is not null && publishedHashes.TryGetValue(material, out var hash)
-                && !IsIndexed(snapshot, material))
+            else if (choices[i] == 2)
             {
-                published.Add(material, ReadPublishedCheckMember(applicationDirectory, material, hash));
+                published.Add(material, ReadPublishedCheckMember(applicationDirectory, material, publishedHashes![material]));
             }
             else
             {
