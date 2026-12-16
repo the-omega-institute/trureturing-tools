@@ -90,6 +90,26 @@ public sealed class SourcePrerequisiteCliTests
     }
 
     [Theory]
+    [InlineData(800, false, false)]
+    [InlineData(801, true, false)]
+    [InlineData(1000, true, false)]
+    [InlineData(1001, true, true)]
+    public void SourceCapacityUsesCurrentArtifactBoundaries(int lines, bool report, bool block)
+    {
+        var fixture = new RuleFixture();
+        const string path = "tools/fixtures/Capacity.cs";
+        fixture.Files[path] = new string('\n', lines);
+        var result = Source(fixture, RawChangeSet.Create([]), delta: false);
+        Assert.Equal(block ? 1 : 0, result.ExitCode);
+        using var json = JsonDocument.Parse(result.Output);
+        var matches = json.RootElement.GetProperty("diagnostics").EnumerateArray()
+            .Where(d => d.GetProperty("Path").GetString() == path).ToArray();
+        Assert.Equal(report ? 1 : 0, matches.Length);
+        if (report)
+            Assert.Equal(block ? 1 : 0, Assert.Single(matches).GetProperty("AdmissionEffect").GetInt32());
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void SourceCapacityMatchesNormalOwnerIncludingMaterialsAndExclusions(bool delta)

@@ -1,4 +1,7 @@
 using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using StrataLint.Runtime;
 
 namespace StrataLint.Engine;
 
@@ -19,7 +22,10 @@ internal static partial class RepositoryRules
         {
             return [new RuleFinding(RegisteredCheckMaterials.PathIn(current), exception.Message)];
         }
-        foreach (var material in materials.Where(static file => !IsArtifactLineCapacityExcluded(file.Path.Value)))
+        var selected = materials.Where(static file => !IsArtifactLineCapacityExcluded(file.Path.Value));
+        if (Environment.GetEnvironmentVariable("TRURETURING_CURRENT_CAPACITY") is { } evaluator)
+            return InstalledCapacity(evaluator, selected, CapacityPathsByDirectory(current.Files.Keys));
+        foreach (var material in selected)
         {
             var path = material.Path;
             var count = CountArtifactLines(material.Text);
@@ -32,5 +38,34 @@ internal static partial class RepositoryRules
             if (paths.Count > DirectoryToleranceLimit)
                 findings.Add(new(directory, $"directory contains {paths.Count} files (repository tolerance {DirectoryToleranceLimit})"));
         return findings.ToImmutable();
+    }
+
+    private sealed record CapacityResult(
+        [property: JsonRequired] string Path,
+        [property: JsonRequired] string Message,
+        [property: JsonRequired] bool Observe);
+
+    private static ImmutableArray<RuleFinding> InstalledCapacity(string evaluator, IEnumerable<RepositoryFile> files,
+        Dictionary<string, HashSet<string>> directories)
+    {
+        if (!Path.IsPathFullyQualified(evaluator) || !File.Exists(evaluator))
+            throw new InvalidDataException("missing installed current capacity evaluator");
+        var request = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            soft = ArtifactSoftLineLimit,
+            hard = ArtifactHardLineLimit,
+            tolerance = DirectoryToleranceLimit,
+            artifacts = files.Select(file => new { path = file.Path.Value, count = CountArtifactLines(file.Text) }),
+            directories = directories.Select(item => new { path = item.Key, count = item.Value.Count }),
+        });
+        var result = BoundedProcessRunner.Run(evaluator, ["current-capacity"], Environment.CurrentDirectory,
+            BoundedProcessRunner.HangDetectionBudget, 64 * 1024 * 1024, request);
+        if (result.ExitCode != 0 || result.StandardError.Length != 0)
+            throw new InvalidDataException("installed current capacity evaluation failed");
+        var rows = JsonSerializer.Deserialize<CapacityResult[]>(result.StandardOutput);
+        if (rows is null || rows.Any(row => row is null || string.IsNullOrEmpty(row.Path) || string.IsNullOrEmpty(row.Message)))
+            throw new InvalidDataException("invalid current capacity diagnostics");
+        return [.. rows.Select(row => new RuleFinding(row.Path, row.Message,
+            row.Observe ? AdmissionEffect.Observe : null))];
     }
 }
