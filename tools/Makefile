@@ -129,16 +129,37 @@ compile-proof:
 selftest:
 	@/bin/bash "$(HERE)/scripts/stratalint-selftest.sh"
 
+define capacity_audit_profile
+# Source 321971adfbf4300bc45f9351beb09cc8fc811fea
+[tools."http:trureturing-admission"]
+version = "0.1.0-alpha.108.pr.498"
+
+[tools."http:trureturing-admission".platforms.linux-arm64]
+url = "https://github.com/the-omega-institute/trureturing-harness-ci/releases/download/current-admission-v0.1.0-alpha.108.pr.498/trureturing-admission-linux-aarch64.tar.gz"
+checksum = "sha256:af7ff39fa028c23712a3505266869dcd9bf645613cfda5915db9da9c4614ad66"
+
+[tools."http:trureturing-admission".platforms.linux-x64]
+url = "https://github.com/the-omega-institute/trureturing-harness-ci/releases/download/current-admission-v0.1.0-alpha.108.pr.498/trureturing-admission-linux-x86_64.tar.gz"
+checksum = "sha256:07637e15cc4e70560a4539dcbf18bf35abe09a6edd0a2f44d83c0386a2add92c"
+
+[tools."http:trureturing-admission".platforms.macos-arm64]
+url = "https://github.com/the-omega-institute/trureturing-harness-ci/releases/download/current-admission-v0.1.0-alpha.108.pr.498/trureturing-admission-macos-aarch64.tar.gz"
+checksum = "sha256:aa4e943c2e30da78a1350cbbfa9ba84a631db9bcfafa84416b4293875e8197ce"
+endef
+
 capacity-audit: export CAPACITY_AUDIT_REPOSITORY := $(REPOSITORY)
-capacity-audit: export CAPACITY_AUDIT_HERE := $(HERE)
+capacity-audit: export CAPACITY_AUDIT_PROFILE := $(capacity_audit_profile)
 capacity-audit:
 	@set -u; result() { printf 'CAPACITY_AUDIT_RESULT exit=%s reason=%s\n' "$$1" "$$2"; exit "$$1"; }; \
-	  repository="$${CAPACITY_AUDIT_REPOSITORY-}"; profile="$${CAPACITY_AUDIT_HERE-}/capacity-audit"; \
+	  repository="$${CAPACITY_AUDIT_REPOSITORY-}"; \
 	  test -n "$$repository" || result 2 missing-repository; \
-	  test -s "$$profile/mise.toml" || result 2 missing-profile; \
 	  git -C "$$repository" rev-parse --is-inside-work-tree >/dev/null 2>&1 || result 2 invalid-repository; \
 	  cd "$$repository" || result 2 repository-unavailable; \
-	  audit_status=0; audit_output=$$(MISE_CEILING_PATHS="$$CAPACITY_AUDIT_HERE" MISE_OVERRIDE_CONFIG_FILENAMES=mise.toml \
+	  profile=$$(mktemp -d) || result 2 profile-unavailable; \
+	  trap 'rm -f "$$profile/mise.toml"; rmdir "$$profile"' EXIT; \
+	  printf '%s\n' "$$CAPACITY_AUDIT_PROFILE" > "$$profile/mise.toml" || result 2 profile-unavailable; \
+	  audit_status=0; audit_output=$$(MISE_CEILING_PATHS="$${profile%/*}" MISE_OVERRIDE_CONFIG_FILENAMES=mise.toml \
+	    MISE_TRUSTED_CONFIG_PATHS="$$profile" \
 	    mise -q -C "$$profile" exec http:trureturing-admission -- /usr/bin/env -C "$$PWD" trureturing-admission capacity-audit 2>&1) || audit_status=$$?; \
 	  test -z "$$audit_output" || printf '%s\n' "$$audit_output"; \
 	  case "$$audit_status" in \
