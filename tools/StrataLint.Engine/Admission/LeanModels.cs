@@ -143,7 +143,7 @@ public partial record LeanValidationOutcome
     public partial record InfrastructureFailure(string Message);
 }
 
-public static class LeanClosureValidator
+public static partial class LeanClosureValidator
 {
     public static LeanValidationOutcome Validate(RepositorySnapshot snapshot, LeanAxiomReport report)
     {

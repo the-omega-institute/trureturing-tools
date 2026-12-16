@@ -34,7 +34,10 @@ internal static class TruthReleaseCommand
             using var rawLeanReport = File.OpenRead(options.CandidateLeanReport);
             var report = RawLeanReportArtifact.ReadForPublication(rawLeanReport, snapshot, out var rawLeanReportDigest);
             var prior = TruthReleaseBase.Open(options.BaseRelease, options.ProducerPackageCommit, identity.Revision, repository);
-            var truth = new TruthContext(snapshot, DagLedgerCommandPreparation.ValidateLean(snapshot, report), report);
+            var closure = options.NativeClosure is { } checker
+                ? LeanClosureValidator.ValidatePublication(checker, snapshot, report)
+                : DagLedgerCommandPreparation.ValidateLean(snapshot, report);
+            var truth = new TruthContext(snapshot, closure, report);
             var states = LeanTruthStates.Resolve(snapshot, truth.Lean);
             var sourceTree = Bare(identity.TreeOid);
             var projection = TruthDagProjectionAssembler.Build(truth.Snapshot, truth.Lean, states);
@@ -192,6 +195,7 @@ internal static class TruthReleaseCommand
         string? dagOutput = null;
         string? baseRelease = null;
         string? nativeExporter = null;
+        string? nativeClosure = null;
         string? candidateLeanReport = null;
         string? producerPackageCommit = null;
         string? producedAt = null;
@@ -211,6 +215,9 @@ internal static class TruthReleaseCommand
             {
                 case "--native-exporter" when nativeExporter is null:
                     nativeExporter = value;
+                    break;
+                case "--native-closure" when nativeClosure is null:
+                    nativeClosure = value;
                     break;
                 case "--base-release" when baseRelease is null:
                     baseRelease = value;
@@ -281,7 +288,8 @@ internal static class TruthReleaseCommand
                 BlessedBy: null),
             scribePackPath,
             scribePackDigest,
-            nativeExporter);
+            nativeExporter,
+            nativeClosure);
         return true;
     }
 
@@ -305,7 +313,7 @@ internal static class TruthReleaseCommand
     private static ExplicitCommandResult Usage() => new(
         1,
         string.Empty,
-        "USAGE: StrataLint truth-release --out DIR [--base-release DIR] [--native-exporter FILE] [--dag-output FILE] --candidate-lean-report FILE "
+        "USAGE: StrataLint truth-release --out DIR [--base-release DIR] [--native-exporter FILE] [--native-closure FILE] [--dag-output FILE] --candidate-lean-report FILE "
             + "--producer-package-commit COMMIT --produced-at TIMESTAMP "
             + "--commit-on-protected-dev true|false "
             + "[--required-check NAME=CONCLUSION] "
@@ -327,5 +335,6 @@ internal static class TruthReleaseCommand
         TruthReleaseTrust Trust,
         string ScribePackPath,
         string ScribePackDigest,
-        string? NativeExporter);
+        string? NativeExporter,
+        string? NativeClosure);
 }
