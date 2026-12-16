@@ -520,11 +520,18 @@ public sealed class GitRepositoryGatewayRevisionTests
     [InlineData("missing-newline")]
     [InlineData("trailing-data")]
     [InlineData("oversized-header")]
-    public void StreamingRevisionRejectsMalformedBatchFrames(string failure)
+    [InlineData("signed-size")]
+    [InlineData("overflow")]
+    [InlineData("extra-field")]
+    [InlineData("truncated-header")]
+    [InlineData("no-newline")]
+    public void BothRevisionReadersRejectMalformedBatchFrames(string failure)
     {
         using var repository = new TemporaryDirectory();
         var gateway = new GitRepositoryGateway(repository.Path, new MalformedBatchRunner(failure), "git");
         Assert.Throws<GitInfrastructureException>(() => gateway.ReadRevisionProjection("fixture", static _ => false, static (_, _) => { }));
+        Assert.Throws<GitInfrastructureException>(() => gateway.ReadRevision("fixture"));
+        Assert.Throws<InvalidOperationException>(() => gateway.ReadRevision("fixture", ["payload.txt"]));
     }
 
     private sealed class MalformedBatchRunner(string failure) : IGitProcessRunner
@@ -541,11 +548,17 @@ public sealed class GitRepositoryGatewayRevisionTests
                 "wrong-type" => FirstOid + " tree 3\n",
                 "wrong-size" => FirstOid + " blob 4\n",
                 "oversized-header" => new string('x', 257) + "\n",
+                "signed-size" => FirstOid + " blob +3\n",
+                "overflow" => FirstOid + " blob 9223372036854775808\n",
+                "extra-field" => FirstOid + " blob 3 extra\n",
+                "truncated-header" => FirstOid + " blob ",
                 _ => FirstOid + " blob 3\n",
             };
             var body = failure switch
             {
                 "short-body" => "x",
+                "truncated-header" => "",
+                "no-newline" => "xyz",
                 "missing-newline" => "xyz!",
                 "trailing-data" => "xyz\nextra",
                 _ => "xyz\n",
