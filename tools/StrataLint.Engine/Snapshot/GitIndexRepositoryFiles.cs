@@ -108,9 +108,14 @@ internal static class IssuedGitInventory
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void Release(IntPtr result, int length);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    private delegate int EntryMode(string mode, int length, int blob, int sized);
+
     private static readonly Evaluate? Invoke;
     private static readonly Release? Free;
+    private static readonly EntryMode? Mode;
     internal static bool Enabled => Invoke is not null;
+    internal static bool Projects => Mode is not null;
 
     static IssuedGitInventory()
     {
@@ -120,6 +125,9 @@ internal static class IssuedGitInventory
             NativeLibrary.GetExport(library, "trureturing_git_inventory_v1"));
         Free = Marshal.GetDelegateForFunctionPointer<Release>(
             NativeLibrary.GetExport(library, "trureturing_git_inventory_free_v1"));
+        if (Environment.GetEnvironmentVariable("TRURETURING_NATIVE_GIT_PROJECTION") == "1")
+            Mode = Marshal.GetDelegateForFunctionPointer<EntryMode>(
+                NativeLibrary.GetExport(library, "trureturing_git_projection_mode_v1"));
     }
 
     private static T Read<T>(int operation, byte[] input)
@@ -159,6 +167,57 @@ internal static class IssuedGitInventory
             paths, tracked = indexed.Count, pinned = release.Length,
         }));
         return ordinals.Select(index => paths[index]).ToArray();
+    }
+
+    internal static bool Valid(string mode, bool blob, bool sized) =>
+        Mode!(mode, mode.Length, blob ? 1 : 0, sized ? 1 : 0) == 1;
+
+    internal static (HashSet<string> Paths, GitRepositoryTreeEntry[] Objects) Project(
+        GitRepositoryTreeEntry[] tree, Func<string, bool> readContents, bool hashing)
+    {
+        var rows = tree.Select(entry => new
+        {
+            path = entry.Path,
+            oid = entry.ObjectId,
+            requested = entry.Path != ToolsRelease.PinPath && readContents(entry.Path),
+            link = entry.Mode == "120000",
+        });
+        var plan = Read<int[][]>(4, JsonSerializer.SerializeToUtf8Bytes(new { rows, hashing }));
+        return (plan[0].Select(i => tree[i].Path).ToHashSet(StringComparer.Ordinal),
+            plan[1].Select(i => tree[i]).ToArray());
+    }
+
+    private static int[] Selection(IEnumerable<string> paths, IReadOnlyList<string> specs, IEnumerable<int>? links)
+    {
+        var indices = Read<int[]>(5, JsonSerializer.SerializeToUtf8Bytes(new { paths, specs, links }));
+        if (indices is [< 0]) throw new FileMapPatternException(specs[-1 - indices[0]][7..]);
+        return indices;
+    }
+
+    internal static GitRepositoryTreeEntry[] Select(GitRepositoryTreeEntry[] tree, IReadOnlyList<string> specs)
+    {
+        var links = Enumerable.Range(0, tree.Length).Where(i => tree[i].Mode == "120000");
+        return Selection(tree.Select(entry => entry.Path), specs, links).Select(i => tree[i]).ToArray();
+    }
+
+    internal static bool Matches(string path, IReadOnlyList<string> specs) =>
+        Selection([path], specs, null).Length != 0;
+
+    internal static GitRepositoryTreeEntry[] Expand(GitRepositoryTreeEntry[] tree, HashSet<string> retained,
+        string[] targets)
+    {
+        if (targets.Length == 0) return [];
+        var paths = tree.Select(entry => entry.Path);
+        return Read<int[]>(6, JsonSerializer.SerializeToUtf8Bytes(new { paths, retained, targets }))
+            .Select(i => tree[i]).ToArray();
+    }
+
+    internal static GitRepositoryTreeEntry[] Missing(IReadOnlyList<GitRepositoryTreeEntry> tree,
+        ICollection<string> loaded)
+    {
+        var ids = tree.Select(entry => entry.ObjectId);
+        return Read<int[]>(7, JsonSerializer.SerializeToUtf8Bytes(new { ids, loaded }))
+            .Select(i => tree[i]).ToArray();
     }
 }
 

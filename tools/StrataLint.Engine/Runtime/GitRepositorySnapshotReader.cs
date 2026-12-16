@@ -334,16 +334,25 @@ internal static class GitRepositorySnapshotReader
         var tree = GitRepositoryTreeStream.Read(revision, readTree)
             .OrderBy(static entry => entry.Path, StringComparer.Ordinal).ToArray();
         foreach (var entry in tree)
-            if (!IsSupportedMode(entry.Mode) || entry.ObjectType != "blob" || entry.Size is null)
+            if (!IsProtectedEntry(entry))
                 throw new InvalidOperationException($"protected base has non-regular entry {entry.Path} ({entry.Mode} {entry.ObjectType})");
 
-        var retainedPaths = tree.Where(entry => entry.Path == ToolsRelease.PinPath || readContents(entry.Path)
-            || entry.Mode == "120000" || FileMapDocuments.IsPolicyPath(entry.Path))
-            .Select(static entry => entry.Path).ToHashSet(StringComparer.Ordinal);
+        HashSet<string> retainedPaths;
+        GitRepositoryTreeEntry[] objects;
+        if (IssuedGitInventory.Projects)
+            (retainedPaths, objects) = IssuedGitInventory.Project(tree, readContents, observeContentDigest is not null);
+        else
+        {
+            retainedPaths = tree.Where(entry => entry.Path == ToolsRelease.PinPath || readContents(entry.Path)
+                || entry.Mode == "120000" || FileMapDocuments.IsPolicyPath(entry.Path))
+                .Select(static entry => entry.Path).ToHashSet(StringComparer.Ordinal);
+            objects = [];
+        }
         var retainedObjects = tree.Where(entry => retainedPaths.Contains(entry.Path))
             .Select(static entry => entry.ObjectId).ToHashSet(StringComparer.Ordinal);
-        var objects = tree.Where(entry => observeContentDigest is not null || retainedObjects.Contains(entry.ObjectId))
-            .DistinctBy(static entry => entry.ObjectId, StringComparer.Ordinal).ToArray();
+        if (!IssuedGitInventory.Projects)
+            objects = tree.Where(entry => observeContentDigest is not null || retainedObjects.Contains(entry.ObjectId))
+                .DistinctBy(static entry => entry.ObjectId, StringComparer.Ordinal).ToArray();
         IReadOnlyDictionary<string, GitRepositoryBlob> blobs = new Dictionary<string, GitRepositoryBlob>(StringComparer.Ordinal);
         if (objects.Length > 0)
         {
@@ -458,9 +467,12 @@ internal static class GitRepositorySnapshotReader
         ArgumentException.ThrowIfNullOrWhiteSpace(revision);
         ArgumentNullException.ThrowIfNull(runGit);
         var all = GitRepositoryTreeStream.Read(revision, readTree);
-        bool Selected(string path) => paths is null || paths.Any(selection => MatchesRevisionSelection(path, selection));
-        var tree = paths is null ? all : all.Where(entry => Selected(entry.Path) || entry.Path == ToolsRelease.PinPath).ToArray();
-        if (paths is not null && tree.Any(static entry => entry.Mode == "120000"))
+        bool Selected(string path) => paths is null || (IssuedGitInventory.Projects
+            ? IssuedGitInventory.Matches(path, paths) : paths.Any(selection => MatchesRevisionSelection(path, selection)));
+        var tree = paths is null ? all : IssuedGitInventory.Projects
+            ? IssuedGitInventory.Select(all, paths)
+            : all.Where(entry => Selected(entry.Path) || entry.Path == ToolsRelease.PinPath).ToArray();
+        if (!IssuedGitInventory.Projects && paths is not null && tree.Any(static entry => entry.Mode == "120000"))
             tree = tree.Concat(all.Where(entry => FileMapDocuments.IsPolicyPath(entry.Path)))
                 .DistinctBy(static entry => entry.Path, StringComparer.Ordinal).ToArray();
         var blobs = new Dictionary<string, ImmutableArray<byte>>(StringComparer.Ordinal);
@@ -475,8 +487,10 @@ internal static class GitRepositorySnapshotReader
             var referents = entries.Where(entry => links.Contains(entry.Path))
                 .Select(static entry => FileMapSymlinkPolicy.Referent(entry.Path, entry.Bytes.AsSpan()))
                 .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
-            var extra = all.Where(entry => !retained.Contains(entry.Path) && referents.Any(referent =>
-                entry.Path == referent || entry.Path.StartsWith(referent + "/", StringComparison.Ordinal))).ToArray();
+            var extra = IssuedGitInventory.Projects
+                ? IssuedGitInventory.Expand(all, retained, referents)
+                : all.Where(entry => !retained.Contains(entry.Path) && referents.Any(referent =>
+                    entry.Path == referent || entry.Path.StartsWith(referent + "/", StringComparison.Ordinal))).ToArray();
             entries.AddRange(ReadRevisionEntries(extra, runGit, blobs));
             tree = [.. tree, .. extra];
         }
@@ -496,19 +510,17 @@ internal static class GitRepositorySnapshotReader
     {
         foreach (var entry in tree)
         {
-            if (!IsSupportedMode(entry.Mode)
-                || entry.ObjectType != "blob"
-                || entry.Size is null)
+            if (!IsProtectedEntry(entry))
             {
                 throw new InvalidOperationException(
                     $"protected base has non-regular entry {entry.Path} ({entry.Mode} {entry.ObjectType})");
             }
         }
 
-        var objects = tree
-            .Where(entry => !blobs.ContainsKey(entry.ObjectId))
-            .DistinctBy(static entry => entry.ObjectId, StringComparer.Ordinal)
-            .ToArray();
+        var objects = IssuedGitInventory.Projects
+            ? IssuedGitInventory.Missing(tree, blobs.Keys)
+            : tree.Where(entry => !blobs.ContainsKey(entry.ObjectId))
+                .DistinctBy(static entry => entry.ObjectId, StringComparer.Ordinal).ToArray();
         if (objects.Length > 0)
         {
             var input = StrictUtf8.GetBytes(
@@ -616,7 +628,12 @@ internal static class GitRepositorySnapshotReader
         }
     }
 
-    private static bool IsSupportedMode(string mode) => mode is "100644" or "100755" or "120000";
+    private static bool IsSupportedMode(string mode) => IssuedGitInventory.Projects
+        ? IssuedGitInventory.Valid(mode, true, true) : mode is "100644" or "100755" or "120000";
+
+    private static bool IsProtectedEntry(GitRepositoryTreeEntry entry) => IssuedGitInventory.Projects
+        ? IssuedGitInventory.Valid(entry.Mode, entry.ObjectType == "blob", entry.Size is not null)
+        : IsSupportedMode(entry.Mode) && entry.ObjectType == "blob" && entry.Size is not null;
 
     private static byte[] ReadLinkBytes(string root, string fullPath, string target)
     {
