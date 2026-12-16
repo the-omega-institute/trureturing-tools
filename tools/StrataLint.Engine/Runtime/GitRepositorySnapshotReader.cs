@@ -380,30 +380,42 @@ internal static class GitRepositorySnapshotReader
         using var buffered = new BufferedStream(output, 64 * 1024);
         var single = new byte[1];
         var buffer = new byte[64 * 1024];
+        var header = new byte[257];
         foreach (var entry in expected)
         {
-            var header = new List<byte>(128);
-            while (true)
+            var length = 0;
+            while (length < header.Length)
             {
                 if (await buffered.ReadAsync(single, cancellation).ConfigureAwait(false) != 1)
-                    throw InvalidBatchOutput(entry.ObjectId);
+                    break;
+                header[length++] = single[0];
                 if (single[0] == (byte)'\n') break;
-                if (header.Count >= 256) throw InvalidBatchOutput(entry.ObjectId);
-                header.Add(single[0]);
             }
-            var fields = StrictUtf8.GetString(CollectionsMarshal.AsSpan(header)).Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (fields.Length != 3 || fields[0] != entry.ObjectId || fields[1] != "blob"
-                || !long.TryParse(fields[2], System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture, out var size) || size != entry.Size)
-                throw InvalidBatchOutput(entry.ObjectId);
+            var keep = retain.Contains(entry.ObjectId);
+            long size;
+            if (IssuedGitBatch.Enabled)
+            {
+                size = IssuedGitBatch.Frame(header, length, 0, entry, keep, out _);
+                if (size < 0) throw InvalidBatchOutput(entry.ObjectId);
+            }
+            else
+            {
+                if (length == 0 || header[length - 1] != (byte)'\n') throw InvalidBatchOutput(entry.ObjectId);
+                var fields = StrictUtf8.GetString(header, 0, length - 1).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (fields.Length != 3 || fields[0] != entry.ObjectId || fields[1] != "blob"
+                    || !long.TryParse(fields[2], System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture, out size) || size != entry.Size)
+                    throw InvalidBatchOutput(entry.ObjectId);
+            }
 
             var bytes = ImmutableArray<byte>.Empty;
             byte[] contentHash = [];
+            var complete = true;
             try
             {
-                if (retain.Contains(entry.ObjectId))
+                if (keep)
                 {
-                    if (size > int.MaxValue)
+                    if (!IssuedGitBatch.Enabled && size > int.MaxValue)
                         throw new InvalidOperationException($"revision file exceeds the supported body size: {entry.Path}");
                     var body = new byte[(int)size];
                     await buffered.ReadExactlyAsync(body, cancellation).ConfigureAwait(false);
@@ -424,12 +436,15 @@ internal static class GitRepositorySnapshotReader
                     if (hash is not null) contentHash = hash.GetHashAndReset();
                 }
             }
-            catch (EndOfStreamException) { throw InvalidBatchOutput(entry.ObjectId); }
-            if (await buffered.ReadAsync(single, cancellation).ConfigureAwait(false) != 1 || single[0] != (byte)'\n')
+            catch (EndOfStreamException) { complete = false; }
+            var next = complete && await buffered.ReadAsync(single, cancellation).ConfigureAwait(false) == 1
+                ? single[0] : -1;
+            if (IssuedGitBatch.Enabled ? !IssuedGitBatch.Accepts(false, complete, next) : next != '\n')
                 throw InvalidBatchOutput(entry.ObjectId);
             blobs.Add(entry.ObjectId, new GitRepositoryBlob(bytes, contentHash));
         }
-        if (await buffered.ReadAsync(single, cancellation).ConfigureAwait(false) != 0)
+        var trailing = await buffered.ReadAsync(single, cancellation).ConfigureAwait(false) == 0 ? -1 : single[0];
+        if (IssuedGitBatch.Enabled ? !IssuedGitBatch.Accepts(true, true, trailing) : trailing != -1)
             throw new InvalidOperationException("git cat-file --batch emitted trailing data");
         return blobs;
     }
@@ -665,6 +680,13 @@ internal static class GitRepositorySnapshotReader
         long maximum = 0;
         foreach (var entry in entries)
         {
+            if (IssuedGitBatch.Enabled)
+            {
+                maximum = IssuedGitBatch.NextLimit((int)maximum, entry);
+                if (maximum < 0)
+                    throw new InvalidOperationException("revision snapshot exceeds the supported batch size");
+                continue;
+            }
             var size = entry.Size!.Value;
             var overhead = entry.ObjectId.Length + 64;
             if (size > int.MaxValue || maximum > int.MaxValue - size - overhead)
@@ -686,6 +708,15 @@ internal static class GitRepositorySnapshotReader
         var offset = 0;
         foreach (var entry in expected)
         {
+            if (IssuedGitBatch.Enabled)
+            {
+                var length = IssuedGitBatch.Frame(output, output.Length, offset, entry, null, out var start);
+                if (length < 0) throw InvalidBatchOutput(entry.ObjectId);
+                blobs.Add(entry.ObjectId, ImmutableCollectionsMarshal.AsImmutableArray(
+                    output.AsSpan(start, (int)length).ToArray()));
+                offset = start + (int)length + 1;
+                continue;
+            }
             var headerEnd = Array.IndexOf(output, (byte)'\n', offset);
             if (headerEnd < offset)
             {
@@ -726,7 +757,9 @@ internal static class GitRepositorySnapshotReader
             offset = contentEnd + 1;
         }
 
-        if (offset != output.Length)
+        if (IssuedGitBatch.Enabled
+            ? !IssuedGitBatch.Accepts(true, true, offset == output.Length ? -1 : output[offset])
+            : offset != output.Length)
         {
             throw new InvalidOperationException("git cat-file --batch emitted trailing data");
         }

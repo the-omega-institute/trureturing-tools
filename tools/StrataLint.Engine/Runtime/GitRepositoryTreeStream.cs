@@ -1,8 +1,54 @@
 using System.Buffers;
+using System.Runtime.InteropServices;
 using System.Text;
 using StrataLint.Runtime;
 
 namespace StrataLint.Engine;
+
+internal static class IssuedGitBatch
+{
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    private delegate long Decode(byte[] bytes, int length, int start, string oid, int units,
+        long size, int mode, out int body);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Limit(int used, long size, int units);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Boundary(int terminal, int complete, int next);
+
+    private static readonly Decode? Parse;
+    private static readonly Limit? Accumulate;
+    private static readonly Boundary? Check;
+    internal static bool Enabled => Parse is not null;
+
+    static IssuedGitBatch()
+    {
+        if (Environment.GetEnvironmentVariable("TRURETURING_NATIVE_GIT_BATCH") != "1") return;
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        Parse = Marshal.GetDelegateForFunctionPointer<Decode>(
+            NativeLibrary.GetExport(library, "trureturing_git_batch_v1"));
+        Accumulate = Marshal.GetDelegateForFunctionPointer<Limit>(
+            NativeLibrary.GetExport(library, "trureturing_git_batch_limit_v1"));
+        Check = Marshal.GetDelegateForFunctionPointer<Boundary>(
+            NativeLibrary.GetExport(library, "trureturing_git_batch_boundary_v1"));
+    }
+
+    internal static int NextLimit(int used, GitRepositoryTreeEntry entry) =>
+        Accumulate!(used, entry.Size!.Value, entry.ObjectId.Length);
+
+    internal static long Frame(byte[] data, int length, int start, GitRepositoryTreeEntry entry,
+        bool? retained, out int body)
+    {
+        var size = Parse!(data, length, start, entry.ObjectId, entry.ObjectId.Length,
+            entry.Size!.Value, retained is null ? 0 : retained.Value ? 1 : 2, out body);
+        if (size == -2) throw new DecoderFallbackException("invalid UTF-8 in Git batch header");
+        if (size == -3)
+            throw new InvalidOperationException($"revision file exceeds the supported body size: {entry.Path}");
+        return size;
+    }
+
+    internal static bool Accepts(bool terminal, bool complete, int next) =>
+        Check!(terminal ? 1 : 0, complete ? 1 : 0, next) == 1;
+}
 
 internal static class GitRepositoryTreeStream
 {
