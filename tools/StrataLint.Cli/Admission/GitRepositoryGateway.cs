@@ -264,7 +264,7 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
             BoundedProcessRunner.HangDetectionBudget, Array.MaxLength);
         if (result.ExitCode != 0)
             throw new InvalidDataException(Encoding.UTF8.GetString(result.StandardError).TrimEnd());
-        return GitRepositorySnapshotReader.DecodeIssuedHost(root, result.StandardOutput);
+        return GitRepositorySnapshotReader.DecodeIssuedHost(result.StandardOutput);
     }
 
     public RawRepositorySnapshot ReadCurrentProjection(Func<string, bool> readContents,
