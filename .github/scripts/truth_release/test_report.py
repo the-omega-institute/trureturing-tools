@@ -13,6 +13,7 @@ import zipfile
 import report
 
 TOOLS = Path(__file__).resolve().parents[3] / 'tools'
+ASSEMBLER = os.environ.get('TRUTH_RELEASE_NATIVE_ASSEMBLER')
 sys.path.insert(0, str(TOOLS / 'lean-inspector'))
 import materials
 import native
@@ -27,7 +28,7 @@ class ReleaseReportTests(unittest.TestCase):
         self.artifacts = native.state(self.root) / 'modules'
         self.artifacts.mkdir(parents=True)
         self.selection = self.enterContext(patch.object(publication.selection, 'Selection')).return_value
-        self.enterContext(patch.dict(os.environ, TRUTH_RELEASE_BASE=''))
+        self.enterContext(patch.dict(os.environ, TRUTH_RELEASE_BASE='', TRUTH_RELEASE_NATIVE_ASSEMBLER=''))
 
     def write_zip(self, name, text):
         row = dict(module=name, imports=[], declarations=[], source_path=name + '.lean',
@@ -78,6 +79,48 @@ class ReleaseReportTests(unittest.TestCase):
             report.assemble(self.root, incremental)
             self.assertEqual([call.args[1] for call in write.call_args_list], ['AA.New', 'C.Changed'])
         self.assertEqual(incremental.read_bytes(), full.read_bytes())
+
+    def test_missing_selected_assembler_never_uses_legacy_assembly(self):
+        self.selection.modules.return_value = ["A"]
+        self.write_zip("A", "valid")
+        os.environ['TRUTH_RELEASE_NATIVE_ASSEMBLER'] = str(self.root / "absent")
+        with self.assertRaises(FileNotFoundError):
+            report.assemble(self.root, self.root / "absent.json")
+        self.assertFalse((self.root / "absent.json").exists())
+
+    @unittest.skipUnless(ASSEMBLER, "requires the issued Lean assembler")
+    def test_native_incremental_report_matches_inspector_bytes(self):
+        self.selection.modules.return_value = ["A", "B.Removed", "C"]
+        for name in self.selection.modules.return_value:
+            self.write_zip(name, 'old \u89d2"}')
+        previous = self.root / "raw-lean-report.json"
+        report.assemble(self.root, previous)
+        self.selection.modules.return_value = ["A", "B.New", "C"]
+        self.write_zip("B.New", "inserted")
+        self.write_zip("C", "updated")
+        expected = self.root / "expected.json"
+        report.assemble(self.root, expected)
+        os.environ["TRUTH_RELEASE_NATIVE_ASSEMBLER"] = ASSEMBLER
+        os.environ["TRUTH_RELEASE_BASE"] = str(self.root)
+        reuse = self.root / "reuse.json"
+        reuse.write_text("[]")
+        cold = self.root / "cold-native.json"
+        report.assemble(self.root, cold)
+        self.assertEqual(cold.read_bytes(), expected.read_bytes())
+        (self.artifacts / "A.zip").unlink()
+        reuse.write_text('["A"]')
+        incremental = self.root / "incremental-native.json"
+        with patch.object(report, 'write_changed_row', wraps=report.write_changed_row) as write:
+            report.assemble(self.root, incremental)
+            self.assertEqual([call.args[1] for call in write.call_args_list], ["B.New", "C"])
+        self.assertEqual(incremental.read_bytes(), expected.read_bytes())
+        old = previous.read_bytes()
+        for damaged in (old.replace(b"-v4", b"-v3"), old.replace(b'"module": "A"', b'"module": "Z"')):
+            with patch.object(report, "reused_spans", side_effect=AssertionError("legacy fallback")):
+                previous.write_bytes(damaged)
+                with self.assertRaises((ValueError, BrokenPipeError)):
+                    report.assemble(self.root, self.root / "bad.json")
+                self.assertFalse((self.root / "bad.json").exists())
 
     def test_missing_reused_row_and_incompatible_schema(self):
         self.selection.modules.return_value = ['Present']
