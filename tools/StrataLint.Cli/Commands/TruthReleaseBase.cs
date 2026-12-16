@@ -9,10 +9,10 @@ namespace StrataLint.Cli;
 internal sealed class TruthReleaseBase
 {
     private static readonly JsonSerializerOptions Wire = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
-    private readonly Dictionary<string, TruthExportNode> exports;
+    private readonly Lazy<Dictionary<string, TruthExportNode>> exports;
     private readonly HashSet<string> rawModules;
     internal readonly Dictionary<string, TruthGraphNode> ReusedGraphNodes = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, TruthGraphNode> graph;
+    private readonly Lazy<Dictionary<string, TruthGraphNode>> graph;
     internal string DirectoryPath { get; }
     internal IReadOnlySet<string> Changes { get; }
 
@@ -22,11 +22,21 @@ internal sealed class TruthReleaseBase
         Changes = changes;
         rawModules = JsonSerializer.Deserialize<HashSet<string>>(File.ReadAllBytes(Path.Combine(directory, "reuse.json")))
             ?? throw new FormatException("reuse.json must be an array of module names.");
+        exports = new(ReadExports);
+        graph = new(ReadGraph);
+    }
+
+    private Dictionary<string, TruthExportNode> ReadExports()
+    {
         using var export = Read(TruthReleaseBundleWriter.TruthExportFileName);
-        exports = export.RootElement.GetProperty("nodes").Deserialize<TruthExportNode[]>(Wire)!
+        return export.RootElement.GetProperty("nodes").Deserialize<TruthExportNode[]>(Wire)!
             .ToDictionary(static node => node.RepoPath, StringComparer.Ordinal);
+    }
+
+    private Dictionary<string, TruthGraphNode> ReadGraph()
+    {
         using var truthGraph = Read(TruthReleaseBundleWriter.TruthGraphFileName);
-        graph = truthGraph.RootElement.GetProperty("truth").GetProperty("nodes").Deserialize<TruthGraphNode[]>(Wire)!
+        return truthGraph.RootElement.GetProperty("truth").GetProperty("nodes").Deserialize<TruthGraphNode[]>(Wire)!
             .ToDictionary(static node => node.RepoPath, StringComparer.Ordinal);
     }
 
@@ -46,10 +56,10 @@ internal sealed class TruthReleaseBase
     {
         if (!rawModules.Contains(path.Value[..^5].Replace('/', '.')) || Changes.Contains(path.Value)
             || (FrozenStatePath.TryFromModulePath(path, out var statePath) && Changes.Contains(statePath.Value))
-            || !exports.TryGetValue(path.Value, out var node)
+            || !exports.Value.TryGetValue(path.Value, out var node)
             || !node.PrerequisiteFrozenNodeIds.SequenceEqual(prerequisites.Select(static id => id.Value)))
             return null;
-        ReusedGraphNodes.Add(path.Value, graph[path.Value]);
+        ReusedGraphNodes.Add(path.Value, graph.Value[path.Value]);
         return node;
     }
 }
