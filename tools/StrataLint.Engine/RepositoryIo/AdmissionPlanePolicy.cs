@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using Tomlyn.Model;
 
 namespace StrataLint.Engine;
@@ -170,6 +172,22 @@ internal static class AdmissionPlanePolicy
                 $"{source}: {exception.Message}");
         }
 
+        if (IssuedAdmissionPlane.Enabled)
+        {
+            var paths = endpoints.Select(change => change.Path.Value).ToArray();
+            var (result, index, count) = IssuedAdmissionPlane.Evaluate(
+                candidateManifest, baseManifest, paths, candidatePaths, protectedBasePaths);
+            return result switch
+            {
+                1 => Admissible(AdmissionPlaneClassification.JudgeOnly),
+                2 => Admissible(AdmissionPlaneClassification.ContentOnly),
+                3 => Mixed(),
+                4 => WrongCount(paths[index], count, deletedPaths.Contains(paths[index])),
+                5 => WrongPlane(paths[index]),
+                _ => throw new InvalidDataException("unexpected native admission plane result"),
+            };
+        }
+
         var judgePaths = new List<string>();
         var contentPaths = new List<string>();
         foreach (var change in endpoints)
@@ -180,17 +198,11 @@ internal static class AdmissionPlanePolicy
             var matches = manifest.Match(path);
             if (matches is not [var match])
             {
-                return Failed(
-                    "ADMISSION-PLANE-PATH-MATCH-COUNT",
-                    path,
-                    "changed path must match exactly one FILEMAP entry; "
-                    + $"path={path} matches={matches.Length} "
-                    + $"manifest={(deleted ? "protected-base" : "candidate")}");
+                return WrongCount(path, matches.Length, deleted);
             }
 
             if (FileMapDocuments.IsPolicyPath(path) && match.AdmissionPlane is not FileMapAdmissionPlane.Judge)
-                return Failed("FILEMAP-ADMISSION-PLANE-INVALID", path,
-                    "FILEMAP policy source must be assigned to the judge admission plane");
+                return WrongPlane(path);
 
             if (match.AdmissionPlane is FileMapAdmissionPlane.Judge)
             {
@@ -204,12 +216,7 @@ internal static class AdmissionPlanePolicy
 
         if (judgePaths.Count > 0 && contentPaths.Count > 0)
         {
-            return new AdmissionPlaneDecision(
-                true,
-                AdmissionPlaneClassification.Mixed,
-                MixedCode,
-                FileMapPath,
-                "judge and content paths are submitted together; all ordinary validation still applies");
+            return Mixed();
         }
 
         return Admissible(
@@ -228,6 +235,20 @@ internal static class AdmissionPlanePolicy
         return Evaluate(candidate, candidate, RawChangeSet.Create(changedPaths));
     }
 
+    private static AdmissionPlaneDecision Mixed() => new(
+        true, AdmissionPlaneClassification.Mixed, MixedCode, FileMapPath,
+        "judge and content paths are submitted together; all ordinary validation still applies");
+
+    private static AdmissionPlaneDecision WrongCount(string path, int count, bool deleted) =>
+        Failed("ADMISSION-PLANE-PATH-MATCH-COUNT", path,
+            "changed path must match exactly one FILEMAP entry; "
+            + $"path={path} matches={count} "
+            + $"manifest={(deleted ? "protected-base" : "candidate")}");
+
+    private static AdmissionPlaneDecision WrongPlane(string path) =>
+        Failed("FILEMAP-ADMISSION-PLANE-INVALID", path,
+            "FILEMAP policy source must be assigned to the judge admission plane");
+
     private static byte[] ReadInclude(RawRepositorySnapshot snapshot, string path) =>
         snapshot.Entries.FirstOrDefault(entry => entry.Path == path)?.Bytes.ToArray()
         ?? throw new FileMapParseException(path, "included file is unavailable in this snapshot");
@@ -243,16 +264,60 @@ internal static class AdmissionPlanePolicy
         new(false, null, code, path, message);
 }
 
+internal static class IssuedAdmissionPlane
+{
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Classify(byte[] payload, int length, [Out] int[] result);
+
+    private static readonly Classify? Invoke = Load();
+    internal static bool Enabled => Invoke is not null;
+
+    private static Classify? Load()
+    {
+        if (Environment.GetEnvironmentVariable("TRURETURING_NATIVE_ADMISSION_PLANE") != "1") return null;
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        return Marshal.GetDelegateForFunctionPointer<Classify>(
+            NativeLibrary.GetExport(library, "trureturing_admission_plane_v1"));
+    }
+
+    internal static (int Result, int Index, int Count) Evaluate(
+        AdmissionPlaneFileMap candidate, AdmissionPlaneFileMap? baseline,
+        string[] paths, HashSet<string> current, HashSet<string> previous)
+    {
+        static object Project(AdmissionPlaneFileMapEntry row) => new
+        {
+            pattern = row.Pattern,
+            judge = row.AdmissionPlane == FileMapAdmissionPlane.Judge,
+            exclude = row.Exclude,
+        };
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            candidate = candidate.Entries.Select(Project),
+            baseline = baseline?.Entries.Select(Project),
+            endpoints = paths.Select(path => new
+            {
+                path,
+                current = current.Contains(path),
+                @protected = previous.Contains(path),
+                policy = FileMapDocuments.IsPolicyPath(path),
+            }),
+        });
+        var result = new int[3];
+        if (Invoke!(payload, payload.Length, result) != 0)
+            throw new InvalidDataException("native admission plane evaluation failed");
+        return (result[0], result[1], result[2]);
+    }
+}
+
 internal sealed class AdmissionPlaneFileMapEntry
 {
-    private readonly FileMapGlob glob;
-    private readonly ImmutableArray<FileMapGlob> exclusions;
+    internal ImmutableArray<string> Exclude { get; }
 
     internal AdmissionPlaneFileMapEntry(string pattern, FileMapAdmissionPlane admissionPlane,
         ImmutableArray<string> exclude = default)
     {
-        glob = FileMapGlob.CreateForAdmissionPlane(pattern);
-        exclusions = exclude.IsDefault ? [] : exclude.Select(FileMapGlob.Create).ToImmutableArray();
+        if (pattern.Contains('?')) throw new FileMapPatternException(pattern);
+        Exclude = exclude.IsDefault ? [] : exclude;
         Pattern = pattern;
         AdmissionPlane = admissionPlane;
     }
@@ -261,7 +326,9 @@ internal sealed class AdmissionPlaneFileMapEntry
 
     internal FileMapAdmissionPlane AdmissionPlane { get; }
 
-    internal bool Matches(string path) => glob.IsMatch(path) && !exclusions.Any(value => value.IsMatch(path));
+    internal bool Matches(string path) =>
+        FileMapGlob.CreateForAdmissionPlane(Pattern).IsMatch(path)
+        && !Exclude.Any(value => FileMapGlob.Create(value).IsMatch(path));
 }
 
 internal sealed class AdmissionPlaneFileMap
