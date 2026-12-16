@@ -354,7 +354,7 @@ public sealed class CapacityAuditCommandTests
         public IReadOnlyList<CapacityAuditIndexEntry> Enumerate(string repositoryRoot) =>
             enumerate(repositoryRoot);
 
-        public IReadOnlyList<(string RelativePath, string Text)> ReadFiles(
+        public IEnumerable<(string RelativePath, string Text)> ReadFiles(
             string repositoryRoot,
             IReadOnlyList<CapacityAuditIndexEntry> indexedFiles) =>
             readFiles(repositoryRoot, indexedFiles);
