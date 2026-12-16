@@ -1,5 +1,6 @@
 using StrataLint.Runtime;
 using System.Buffers;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace StrataLint.Engine;
@@ -53,6 +54,15 @@ internal static class GitIndexRepositoryFiles
         CancellationToken cancellation)
     {
         var paths = new Dictionary<string, GitIndexEntry>(StringComparer.Ordinal);
+        if (IssuedGitRecords.Enabled)
+        {
+            await IssuedGitRecords.ReadAsync(output, cancellation, tree: false, (mode, _, oid, path, _) =>
+            {
+                if (!paths.TryAdd(path, new GitIndexEntry(mode, oid)))
+                    throw new InvalidOperationException($"unmerged or duplicate repository entry: {path}");
+            }).ConfigureAwait(false);
+            return paths;
+        }
         var record = new ArrayBufferWriter<byte>();
         var buffer = new byte[64 * 1024];
         int count;
@@ -88,3 +98,69 @@ internal static class GitIndexRepositoryFiles
 }
 
 internal sealed record GitIndexEntry(string Mode, string ObjectId);
+
+internal static class IssuedGitRecords
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Record
+    {
+        internal int Mode, ModeLength, Kind, KindLength, Oid, OidLength, Path, PathLength;
+        internal long Size;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ParseRecord(int tree, byte[] data, int length, int start, int scanned, out Record row);
+
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private static readonly ParseRecord? Parse = Load();
+    internal static bool Enabled => Parse is not null;
+
+    private static ParseRecord? Load()
+    {
+        if (Environment.GetEnvironmentVariable("TRURETURING_NATIVE_GIT_RECORDS") != "1") return null;
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        return Marshal.GetDelegateForFunctionPointer<ParseRecord>(
+            NativeLibrary.GetExport(library, "trureturing_git_record_v1"));
+    }
+
+    internal static async Task ReadAsync(Stream output, CancellationToken cancellation, bool tree,
+        Action<string, string, string, string, long?> accept)
+    {
+        var source = tree ? "tree" : "index";
+        var buffer = new byte[64 * 1024];
+        var pending = 0;
+        while (true)
+        {
+            if (pending == buffer.Length)
+                Array.Resize(ref buffer, checked(buffer.Length * 2));
+            var read = await output.ReadAsync(buffer.AsMemory(pending), cancellation).ConfigureAwait(false);
+            if (read == 0) break;
+
+            var filled = pending + read;
+            var start = 0;
+            while (start < filled)
+            {
+                var count = Parse!(tree ? 1 : 0, buffer, filled, start, start == 0 ? pending : 0, out var row);
+                if (count == 0) break;
+                if (count == -1) throw new InvalidOperationException($"git {source} emitted invalid metadata");
+                if (count == -2) throw new DecoderFallbackException($"git {source} emitted invalid UTF-8");
+                if (count < -3 || count > filled - start)
+                    throw new InvalidDataException("invalid native Git record result");
+                var path = StrictUtf8.GetString(buffer, start + row.Path, row.PathLength);
+                if (count == -3)
+                    throw new InvalidOperationException(tree ? $"git tree emitted invalid entry: {path}"
+                        : $"unmerged or duplicate repository entry: {path}");
+                accept(StrictUtf8.GetString(buffer, start + row.Mode, row.ModeLength),
+                    StrictUtf8.GetString(buffer, start + row.Kind, row.KindLength),
+                    StrictUtf8.GetString(buffer, start + row.Oid, row.OidLength),
+                    path, row.Size == -1 ? null : row.Size);
+                start += count;
+            }
+            // Only the unfinished row survives a read. Its prefix was already scanned for NUL.
+            pending = filled - start;
+            if (pending > 0 && start > 0) Buffer.BlockCopy(buffer, start, buffer, 0, pending);
+        }
+        if (pending != 0)
+            throw new InvalidOperationException($"git {source} emitted an unterminated entry");
+    }
+}

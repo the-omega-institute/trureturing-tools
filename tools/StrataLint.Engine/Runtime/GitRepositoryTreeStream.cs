@@ -24,6 +24,12 @@ internal static class GitRepositoryTreeStream
     internal static async Task<GitRepositoryTreeEntry[]> Parse(Stream output, CancellationToken cancellation)
     {
         var entries = new List<GitRepositoryTreeEntry>();
+        if (IssuedGitRecords.Enabled)
+        {
+            await IssuedGitRecords.ReadAsync(output, cancellation, tree: true, (mode, kind, oid, path, size) =>
+                entries.Add(new GitRepositoryTreeEntry(mode, kind, oid, path, size))).ConfigureAwait(false);
+            return entries.ToArray();
+        }
         var record = new ArrayBufferWriter<byte>();
         var buffer = new byte[64 * 1024];
         int count;

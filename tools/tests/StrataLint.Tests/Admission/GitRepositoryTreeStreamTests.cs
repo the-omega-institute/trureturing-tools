@@ -50,12 +50,29 @@ public sealed class GitRepositoryTreeStreamTests
     [InlineData("invalid\0")]
     [InlineData("100644 blob oid 0\t../escape\0")]
     [InlineData("100644 blob oid -1\tfile\0")]
+    [InlineData("100644 blob oid +1\tfile\0")]
+    [InlineData("100644 blob oid 9223372036854775808\tfile\0")]
     [InlineData("100644 blob oid 0\tfile")]
     [InlineData("\0")]
     public async Task ParserRejectsMalformedAndIncompleteRecords(string output)
     {
         using var stream = new RecordStream([Encoding.UTF8.GetBytes(output)], 3);
         await Assert.ThrowsAsync<InvalidOperationException>(() => GitRepositoryTreeStream.Parse(stream, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ReassemblesOneLongRecordBetweenTwoOtherRecords()
+    {
+        var path = new string('x', 96 * 1024);
+        var data = $"160000 commit first -\tmodule\0" +
+            $"100644 blob second    42\t{path}\0" +
+            "100755 blob third\ttail\0";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(data));
+        var entries = await GitRepositoryTreeStream.Parse(stream, CancellationToken.None);
+        Assert.Equal(3, entries.Length);
+        Assert.Equal(new GitRepositoryTreeEntry("160000", "commit", "first", "module", null), entries[0]);
+        Assert.Equal(new GitRepositoryTreeEntry("100644", "blob", "second", path, 42), entries[1]);
+        Assert.Equal(new GitRepositoryTreeEntry("100755", "blob", "third", "tail", null), entries[2]);
     }
 
     [Fact]
