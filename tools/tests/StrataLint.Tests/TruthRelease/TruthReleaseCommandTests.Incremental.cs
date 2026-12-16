@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Collections.Immutable;
+using StrataLint.Cli;
 using StrataLint.Engine;
 using Trureturing.Truth;
 
@@ -7,6 +8,25 @@ namespace StrataLint.Tests;
 
 public sealed partial class TruthReleaseCommandTests
 {
+    [Fact]
+    public void ReusesBlueprintIndexBeforeLoadingPredecessorNodes()
+    {
+        using var fixture = CreateFixture();
+        using var prior = new TemporaryDirectory();
+        var original = Run(fixture, prior.Path, GreenTrustArguments());
+        Assert.True(original.ExitCode == 0, original.Console.Error);
+        File.WriteAllText(Path.Combine(prior.Path, "reuse.json"), "[]");
+        File.Delete(Path.Combine(prior.Path, TruthReleaseBundleWriter.TruthExportFileName));
+        File.Delete(Path.Combine(prior.Path, TruthReleaseBundleWriter.TruthGraphFileName));
+
+        var predecessor = Assert.IsType<TruthReleaseBase>(TruthReleaseBase.Open(
+            prior.Path, ProducerCommit, fixture.SourceCommit, fixture.Gateway));
+
+        Assert.Empty(predecessor.ReusedGraphNodes);
+        Assert.Equal(File.ReadAllBytes(Path.Combine(prior.Path, TruthReleaseBundleWriter.BlueprintIndexFileName)),
+            BlueprintIndexAssembler.Assemble(Snapshot(fixture), predecessor).ToArray());
+    }
+
     [Theory]
     [InlineData("unchanged", 3)]
     [InlineData("strict", 2)]
