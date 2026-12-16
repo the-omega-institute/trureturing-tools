@@ -29,7 +29,7 @@ internal static class GitRepositorySnapshotReader
 
     private sealed record IssuedFile(string Path, string? Index, string? Mode, byte[]? Body);
 
-    internal static RawRepositorySnapshot DecodeIssuedHost(string root, byte[] payload)
+    internal static RawRepositorySnapshot DecodeIssuedHost(byte[] payload)
     {
         var rows = System.Text.Json.JsonSerializer.Deserialize<IssuedFile[]>(payload,
             new System.Text.Json.JsonSerializerOptions
@@ -42,7 +42,6 @@ internal static class GitRepositorySnapshotReader
         var entries = ImmutableArray.CreateBuilder<RawRepositoryEntry>();
         var inventory = ImmutableArray.CreateBuilder<RepositoryPathInventoryEntry>();
         var paths = new HashSet<string>(StringComparer.Ordinal);
-        var links = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in rows.OrderBy(item => item.Path, StringComparer.Ordinal))
         {
             if (!RepoPath.TryCreate(row.Path, out _) || !paths.Add(row.Path)
@@ -52,7 +51,6 @@ internal static class GitRepositorySnapshotReader
                 || row.Mode == "120000" && row.Body is null)
                 throw new InvalidDataException("invalid issued snapshot entry");
             var target = row.Mode == "120000" ? StrictUtf8.GetString(row.Body!) : null;
-            if (target is not null) links.Add(row.Path);
             var state = row.Mode is null ? "absent" : target is null ? "regular" : "symlink";
             inventory.Add(new(row.Path, row.Index, state, row.Mode, target));
             if (row.Mode is not null)
@@ -60,13 +58,6 @@ internal static class GitRepositorySnapshotReader
                     row.Body is null ? [] : ImmutableCollectionsMarshal.AsImmutableArray(row.Body),
                     ContentWasRead: row.Body is not null));
         }
-        var inspected = new HashSet<string>(StringComparer.Ordinal);
-        FileMapSymlinkPolicy.ValidateSnapshot(entries, links, paths, path =>
-        {
-            FileMapSymlinkPolicy.RequirePlainAncestors(root, path, inspected);
-            var info = new FileInfo(Path.Combine(root, path));
-            return info.Exists || Directory.Exists(info.FullName) || info.LinkTarget is not null;
-        });
         return RawRepositorySnapshot.Create(entries, inventory.ToImmutable());
     }
 
