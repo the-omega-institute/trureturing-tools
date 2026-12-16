@@ -129,10 +129,45 @@ compile-proof:
 selftest:
 	@/bin/bash "$(HERE)/scripts/stratalint-selftest.sh"
 
+define capacity_audit_profile
+# Source 321971adfbf4300bc45f9351beb09cc8fc811fea
+[tools."http:trureturing-admission"]
+version = "0.1.0-alpha.108.pr.498"
+
+[tools."http:trureturing-admission".platforms.linux-arm64]
+url = "https://github.com/the-omega-institute/trureturing-harness-ci/releases/download/current-admission-v0.1.0-alpha.108.pr.498/trureturing-admission-linux-aarch64.tar.gz"
+checksum = "sha256:af7ff39fa028c23712a3505266869dcd9bf645613cfda5915db9da9c4614ad66"
+
+[tools."http:trureturing-admission".platforms.linux-x64]
+url = "https://github.com/the-omega-institute/trureturing-harness-ci/releases/download/current-admission-v0.1.0-alpha.108.pr.498/trureturing-admission-linux-x86_64.tar.gz"
+checksum = "sha256:07637e15cc4e70560a4539dcbf18bf35abe09a6edd0a2f44d83c0386a2add92c"
+
+[tools."http:trureturing-admission".platforms.macos-arm64]
+url = "https://github.com/the-omega-institute/trureturing-harness-ci/releases/download/current-admission-v0.1.0-alpha.108.pr.498/trureturing-admission-macos-aarch64.tar.gz"
+checksum = "sha256:aa4e943c2e30da78a1350cbbfa9ba84a631db9bcfafa84416b4293875e8197ce"
+endef
+
 capacity-audit: export CAPACITY_AUDIT_REPOSITORY := $(REPOSITORY)
-capacity-audit: export CAPACITY_AUDIT_HERE := $(HERE)
+capacity-audit: export CAPACITY_AUDIT_PROFILE := $(capacity_audit_profile)
 capacity-audit:
-	@set -u; result() { printf 'CAPACITY_AUDIT_RESULT exit=%s reason=%s\n' "$$1" "$$2"; exit "$$1"; }; repository="$${CAPACITY_AUDIT_REPOSITORY-}"; project="$${CAPACITY_AUDIT_HERE-}/StrataLint.Cli/StrataLint.Cli.csproj"; test -n "$$repository" || result 2 missing-repository; test -f "$$project" || result 2 missing-cli-project; git -C "$$repository" rev-parse --is-inside-work-tree >/dev/null 2>&1 || result 2 invalid-repository; cd "$$repository" || result 2 repository-unavailable; build_status=0; build_output="$$(dotnet build "$$project" --configuration Release --nologo 2>&1)" || build_status=$$?; if test "$$build_status" -ne 0; then printf '%s\n' "$$build_output"; result 2 build-failed; fi; audit_status=0; audit_output="$$(dotnet run --project "$$project" --configuration Release --no-build --no-restore --no-launch-profile -- capacity-audit 2>&1)" || audit_status=$$?; test -z "$$audit_output" || printf '%s\n' "$$audit_output"; case "$$audit_status" in 0) result 0 clean ;; 1) printf '%s\n' "$$audit_output" | grep -q '^CAPACITY_AUDIT ' && result 1 capacity-violation; result 2 unattributed-policy-exit ;; 2) printf '%s\n' "$$audit_output" | grep -q '^INFRASTRUCTURE_FAILURE capacity-audit:' && result 2 cli-infrastructure-failure; result 2 launcher-failed ;; *) result 2 launcher-failed ;; esac
+	@set -u; result() { printf 'CAPACITY_AUDIT_RESULT exit=%s reason=%s\n' "$$1" "$$2"; exit "$$1"; }; \
+	  repository="$${CAPACITY_AUDIT_REPOSITORY-}"; \
+	  test -n "$$repository" || result 2 missing-repository; \
+	  git -C "$$repository" rev-parse --is-inside-work-tree >/dev/null 2>&1 || result 2 invalid-repository; \
+	  cd "$$repository" || result 2 repository-unavailable; \
+	  profile=$$(mktemp -d) || result 2 profile-unavailable; \
+	  trap 'rm -f "$$profile/mise.toml"; rmdir "$$profile"' EXIT; \
+	  printf '%s\n' "$$CAPACITY_AUDIT_PROFILE" > "$$profile/mise.toml" || result 2 profile-unavailable; \
+	  audit_status=0; audit_output=$$(MISE_CEILING_PATHS="$${profile%/*}" MISE_OVERRIDE_CONFIG_FILENAMES=mise.toml \
+	    MISE_TRUSTED_CONFIG_PATHS="$$profile" \
+	    mise -q -C "$$profile" exec http:trureturing-admission -- /usr/bin/env -C "$$PWD" trureturing-admission capacity-audit 2>&1) || audit_status=$$?; \
+	  test -z "$$audit_output" || printf '%s\n' "$$audit_output"; \
+	  case "$$audit_status" in \
+	    0) result 0 clean ;; \
+	    1) printf '%s\n' "$$audit_output" | grep -q '^CAPACITY_AUDIT ' && result 1 capacity-violation; result 2 unattributed-policy-exit ;; \
+	    2) printf '%s\n' "$$audit_output" | grep -q '^INFRASTRUCTURE_FAILURE capacity-audit:' && result 2 cli-infrastructure-failure; result 2 launcher-failed ;; \
+	    *) result 2 launcher-failed ;; \
+	  esac
 
 update-renderer-contract:
 	@/bin/bash "$(HERE)/scripts/update-renderer-contract.sh"
