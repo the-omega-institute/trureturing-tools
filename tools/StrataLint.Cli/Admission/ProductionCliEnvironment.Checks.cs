@@ -89,7 +89,7 @@ internal sealed partial class ProductionCliEnvironment
                         static outcome => outcome is CanonicalizationOutcome.InfrastructureFailure) is CanonicalizationOutcome.InfrastructureFailure failure)
                     return new(2, RenderStage(result, planeObservations).Output, "INFRASTRUCTURE_FAILURE " + failure.Message + "\n");
             }
-            return RenderStage(result, planeObservations);
+            return RenderStage(result, planeObservations, reportBlockingFindings: true);
         }
         catch (ScribeVerificationException exception)
         {
