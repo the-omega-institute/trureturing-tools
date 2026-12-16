@@ -13,17 +13,26 @@ public sealed partial class RuleCatalog
         var capacity = RegistrationFor(RuleId.CreateKnown(3));
         var paths = RegistrationFor(RuleId.CreateKnown(15));
         var findings = Evaluate(() => RepositoryRules.CurrentCapacity(current));
+        var implementationChanged = false;
         if (changes is not null)
         {
             if (baseline is null)
                 throw new InvalidOperationException("source delta requires a protected snapshot");
-            var implementationChanged = BaseFactImpact.RuleImplementationChanged(changes,
+            implementationChanged = BaseFactImpact.RuleImplementationChanged(changes,
                 ProtectedSourceRuleBuildInputs.Read(current));
-            if (capacity.RecheckOnImplementationChange && implementationChanged || RepositoryRules.CapacityAffected(changes))
-                findings = findings.AddRange(Evaluate(() => RepositoryRules.Capacity(current, baseline, changes)));
         }
-        var diagnostics = Stamp(capacity.Descriptor, findings)
-            .AddRange(RepositoryPathPolicy.Evaluate(current, policy, paths.Descriptor));
+        var stages = RepositoryRules.SourceStages(changes is not null, capacity.RecheckOnImplementationChange,
+            implementationChanged, changes is not null && RepositoryRules.CapacityAffected(changes));
+        var diagnostics = Stamp(capacity.Descriptor, findings);
+        foreach (var stage in stages)
+        {
+            diagnostics = diagnostics.AddRange(stage switch
+            {
+                1 => Stamp(capacity.Descriptor, Evaluate(() => RepositoryRules.Capacity(current, baseline!, changes!))),
+                2 => RepositoryPathPolicy.Evaluate(current, policy, paths.Descriptor),
+                _ => throw new InvalidDataException("unknown source stage"),
+            });
+        }
         return new RuleExecutionOutcome.Completed(CompletedRuleSet.Create(diagnostics, [],
             [capacity.Descriptor.Id, paths.Descriptor.Id],
             ExecutionOrder.Where(id => id != capacity.Descriptor.Id && id != paths.Descriptor.Id).ToImmutableArray()));

@@ -53,7 +53,7 @@ internal static partial class RepositoryRules
         [property: JsonRequired] string Message,
         [property: JsonRequired] bool Observe);
 
-    private static ImmutableArray<RuleFinding> InstalledCapacity(string evaluator, string command, object facts)
+    private static byte[] RunCapacity(string evaluator, string command, object facts)
     {
         if (!Path.IsPathFullyQualified(evaluator) || !File.Exists(evaluator))
             throw new InvalidDataException($"missing installed {command} evaluator");
@@ -62,7 +62,23 @@ internal static partial class RepositoryRules
             BoundedProcessRunner.HangDetectionBudget, 64 * 1024 * 1024, request);
         if (result.ExitCode != 0 || result.StandardError.Length != 0)
             throw new InvalidDataException($"installed {command} evaluation failed");
-        var rows = JsonSerializer.Deserialize<CapacityResult[]>(result.StandardOutput);
+        return result.StandardOutput;
+    }
+
+    internal static int[] SourceStages(bool hasChanges, bool recheck, bool changed, bool affected)
+    {
+        if (Environment.GetEnvironmentVariable("TRURETURING_CURRENT_CAPACITY") is not { } evaluator)
+            return hasChanges && (recheck && changed || affected) ? [1, 2] : [2];
+        var request = new { @protected = hasChanges, recheck, changed, affected };
+        var stages = JsonSerializer.Deserialize<int[]>(RunCapacity(evaluator, "source-stages", request));
+        if (stages is not [2] && !(hasChanges && stages is [1, 2]))
+            throw new InvalidDataException("invalid installed source stages");
+        return stages;
+    }
+
+    internal static ImmutableArray<RuleFinding> InstalledCapacity(string evaluator, string command, object facts)
+    {
+        var rows = JsonSerializer.Deserialize<CapacityResult[]>(RunCapacity(evaluator, command, facts));
         if (rows is null || rows.Any(row => row is null || string.IsNullOrEmpty(row.Path) || string.IsNullOrEmpty(row.Message)))
             throw new InvalidDataException($"invalid {command} diagnostics");
         return [.. rows.Select(row => new RuleFinding(row.Path, row.Message,

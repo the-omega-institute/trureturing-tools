@@ -11,7 +11,7 @@ internal interface ICapacityAuditFileAccess
 {
     IReadOnlyList<CapacityAuditIndexEntry> Enumerate(string repositoryRoot);
 
-    IReadOnlyList<(string RelativePath, string Text)> ReadFiles(
+    IEnumerable<(string RelativePath, string Text)> ReadFiles(
         string repositoryRoot,
         IReadOnlyList<CapacityAuditIndexEntry> indexedFiles);
 }
@@ -34,25 +34,33 @@ internal sealed class ProductionCapacityAuditFileAccess : ICapacityAuditFileAcce
             .Select(static entry => new CapacityAuditIndexEntry(entry.Key, entry.Value.ObjectId))
             .ToArray();
 
-    public IReadOnlyList<(string RelativePath, string Text)> ReadFiles(
+    public IEnumerable<(string RelativePath, string Text)> ReadFiles(
         string repositoryRoot,
         IReadOnlyList<CapacityAuditIndexEntry> indexedFiles) =>
-        ReadFiles(indexedFiles,
+        ReadBatches(indexedFiles,
             (arguments, maximumBytes, input) => BoundedProcessRunner.Run(
                 "git", arguments, repositoryRoot, TimeSpan.FromSeconds(120), maximumBytes, input),
-            MaximumBatchBytes);
+            MaximumBatchBytes, 8 * 1024 * 1024).SelectMany(static batch => batch);
 
     internal static IReadOnlyList<(string RelativePath, string Text)> ReadFiles(
         IReadOnlyList<CapacityAuditIndexEntry> indexedFiles,
         Func<IReadOnlyList<string>, int, ReadOnlyMemory<byte>, ProcessOutput> runGit,
-        int maximumBatchBytes)
+        int maximumBatchBytes) =>
+        ReadBatches(indexedFiles, runGit, maximumBatchBytes, maximumBatchBytes)
+            .SelectMany(static batch => batch).ToArray();
+
+    private static IEnumerable<IReadOnlyList<(string RelativePath, string Text)>> ReadBatches(
+        IReadOnlyList<CapacityAuditIndexEntry> indexedFiles,
+        Func<IReadOnlyList<string>, int, ReadOnlyMemory<byte>, ProcessOutput> runGit,
+        int maximumBatchBytes,
+        int targetBatchBytes)
     {
         ArgumentNullException.ThrowIfNull(indexedFiles);
         ArgumentNullException.ThrowIfNull(runGit);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBatchBytes);
         if (indexedFiles.Count == 0)
         {
-            return [];
+            yield break;
         }
 
         // Read the indexed object sizes, not working-tree files. Keep the existing
@@ -71,11 +79,10 @@ internal sealed class ProductionCapacityAuditFileAccess : ICapacityAuditFileAcce
             throw new InvalidOperationException("git cat-file emitted an incomplete or extra size inventory");
         }
 
-        var files = new List<(string RelativePath, string Text)>(indexedFiles.Count);
         var batch = new List<CapacityAuditIndexEntry>();
         var lengths = new List<int>();
         long batchBytes = 0;
-        void ReadBatch()
+        IReadOnlyList<(string RelativePath, string Text)> ReadBatch()
         {
             var input = Encoding.ASCII.GetBytes(string.Concat(batch.Select(static file => file.ObjectId + "\n")));
             var result = runGit(["cat-file", "--batch"], maximumBatchBytes, input);
@@ -84,10 +91,11 @@ internal sealed class ProductionCapacityAuditFileAccess : ICapacityAuditFileAcce
                 throw new InvalidOperationException(ProcessError(result, "git cat-file --batch failed"));
             }
 
-            files.AddRange(ParseBatch(batch, lengths, result.StandardOutput));
+            var files = ParseBatch(batch, lengths, result.StandardOutput);
             batch.Clear();
             lengths.Clear();
             batchBytes = 0;
+            return files;
         }
 
         for (var index = 0; index < indexedFiles.Count; index++)
@@ -100,9 +108,9 @@ internal sealed class ProductionCapacityAuditFileAccess : ICapacityAuditFileAcce
                 throw new InvalidOperationException($"indexed blob exceeds the supported batch size: {file.RelativePath}");
             }
 
-            if (batch.Count != 0 && batchBytes + outputBytes > maximumBatchBytes)
+            if (batch.Count != 0 && batchBytes + outputBytes > targetBatchBytes)
             {
-                ReadBatch();
+                yield return ReadBatch();
             }
 
             batch.Add(file);
@@ -110,8 +118,7 @@ internal sealed class ProductionCapacityAuditFileAccess : ICapacityAuditFileAcce
             batchBytes += outputBytes;
         }
 
-        ReadBatch();
-        return files;
+        yield return ReadBatch();
     }
 
     private static int ParseHeader(CapacityAuditIndexEntry indexedFile, string header)

@@ -8,6 +8,8 @@ internal static class RepositoryCapacityAudit
         IEnumerable<(string Path, string Text)> files)
     {
         var findings = new List<RepositoryCapacityFinding>();
+        var evaluator = Environment.GetEnvironmentVariable("TRURETURING_CURRENT_CAPACITY");
+        var artifacts = new List<Artifact>();
         var directories = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var (path, text) in files)
         {
@@ -19,7 +21,9 @@ internal static class RepositoryCapacityAudit
             if (!RepositoryRules.IsArtifactLineCapacityExcluded(path))
             {
                 var lineCount = RepositoryRules.CountArtifactLines(text);
-                if (lineCount > RepositoryRules.ArtifactHardLineLimit)
+                if (evaluator is not null)
+                    artifacts.Add(new(path, lineCount));
+                else if (lineCount > RepositoryRules.ArtifactHardLineLimit)
                 {
                     findings.Add(new RepositoryCapacityFinding(
                         path,
@@ -38,6 +42,20 @@ internal static class RepositoryCapacityAudit
             directories[directory] = directories.GetValueOrDefault(directory) + 1;
         }
 
+        if (evaluator is not null)
+        {
+            var rows = RepositoryRules.InstalledCapacity(evaluator, "audit-counts", new
+            {
+                hard = RepositoryRules.ArtifactHardLineLimit,
+                limit = RepositoryRules.DirectoryFileLimit,
+                tolerance = RepositoryRules.DirectoryToleranceLimit,
+                artifacts = artifacts.Select(file => new { path = file.Path, count = file.Count }),
+                directories = directories.OrderBy(item => item.Key, StringComparer.Ordinal)
+                    .Select(item => new { path = item.Key, count = item.Value }),
+            });
+            return rows.Select(row => new RepositoryCapacityFinding(row.Path, row.Message)).ToArray();
+        }
+
         findings.AddRange(directories
             .Where(item => item.Value > RepositoryRules.DirectoryToleranceLimit)
             .OrderBy(static item => item.Key, StringComparer.Ordinal)
@@ -48,4 +66,6 @@ internal static class RepositoryCapacityAudit
                 + $"{RepositoryRules.DirectoryToleranceLimit}; split per CLAUDE.md 8)")));
         return findings;
     }
+
+    private sealed record Artifact(string Path, int Count);
 }
