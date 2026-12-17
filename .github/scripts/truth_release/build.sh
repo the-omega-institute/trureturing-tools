@@ -50,6 +50,12 @@ fi
 if [[ -n "${TRUTH_RELEASE_NATIVE_BUNDLER:-}" ]]; then
   exporter+=(--native-bundler "$TRUTH_RELEASE_NATIVE_BUNDLER")
 fi
+if [[ -n "${TRUTH_RELEASE_NATIVE_SNAPSHOT:-}" ]]; then
+  exporter+=(--native-snapshot "$TRUTH_RELEASE_NATIVE_SNAPSHOT")
+fi
+if [[ -n "${TRUTH_RELEASE_NATIVE_REUSE:-}" ]]; then
+  exporter+=(--native-reuse "$TRUTH_RELEASE_NATIVE_REUSE")
+fi
 if [[ -n "${TRUTH_RELEASE_NATIVE_CLOSURE:-}" ]]; then
   exporter+=(--native-closure "$TRUTH_RELEASE_NATIVE_CLOSURE")
 fi
