@@ -141,7 +141,10 @@ public sealed partial class TruthReleaseCommandTests
         var warmDag = Path.Combine(dags.Path, "warm.md");
         var reference = Run(fixture, cold.Path, [.. GreenTrustArguments(), "--dag-output", coldDag], pack);
         Assert.True(reference.ExitCode == 0, reference.Console.Error);
-        var incremental = Run(fixture, warm.Path, [.. GreenTrustArguments(), "--base-release", prior, "--dag-output", warmDag], pack);
+        var snapshot = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_SNAPSHOT");
+        string[] extra = string.IsNullOrEmpty(snapshot) ? [] : ["--native-snapshot", snapshot];
+        var incremental = Run(fixture, warm.Path,
+            [.. GreenTrustArguments(), "--base-release", prior, "--dag-output", warmDag, .. extra], pack);
         Assert.True(incremental.ExitCode == 0, incremental.Console.Error);
         Assert.Contains($"reused_export_nodes={expectedReused} ", incremental.Console.Output);
         Assert.Equal(File.ReadAllBytes(coldDag), File.ReadAllBytes(warmDag));

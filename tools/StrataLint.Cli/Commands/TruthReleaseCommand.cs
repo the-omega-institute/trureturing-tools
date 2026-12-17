@@ -72,7 +72,8 @@ internal static class TruthReleaseCommand
                 truthGraphBytes,
                 rawLeanReportDigest,
                 dagMarkdownBytes,
-                truthExportBytes);
+                truthExportBytes,
+                options.NativeSnapshot);
             rawLeanReport.Position = 0;
             var bundle = new TruthReleaseBundleInput(
                     sourceSnapshot,
@@ -199,6 +200,7 @@ internal static class TruthReleaseCommand
         string? baseRelease = null;
         string? nativeExporter = null;
         string? nativeBundler = null;
+        string? nativeSnapshot = null;
         string? nativeClosure = null;
         string? candidateLeanReport = null;
         string? producerPackageCommit = null;
@@ -219,6 +221,9 @@ internal static class TruthReleaseCommand
             {
                 case "--native-exporter" when nativeExporter is null:
                     nativeExporter = value;
+                    break;
+                case "--native-snapshot" when nativeSnapshot is null:
+                    nativeSnapshot = value;
                     break;
                 case "--native-bundler" when nativeBundler is null:
                     nativeBundler = value;
@@ -297,6 +302,7 @@ internal static class TruthReleaseCommand
             scribePackDigest,
             nativeExporter,
             nativeBundler,
+            nativeSnapshot,
             nativeClosure);
         return true;
     }
@@ -321,7 +327,7 @@ internal static class TruthReleaseCommand
     private static ExplicitCommandResult Usage() => new(
         1,
         string.Empty,
-        "USAGE: StrataLint truth-release --out DIR [--base-release DIR] [--native-exporter FILE] [--native-bundler FILE] [--native-closure FILE] [--dag-output FILE] --candidate-lean-report FILE "
+        "USAGE: StrataLint truth-release --out DIR [--base-release DIR] [--native-exporter FILE] [--native-bundler FILE] [--native-snapshot FILE] [--native-closure FILE] [--dag-output FILE] --candidate-lean-report FILE "
             + "--producer-package-commit COMMIT --produced-at TIMESTAMP "
             + "--commit-on-protected-dev true|false "
             + "[--required-check NAME=CONCLUSION] "
@@ -345,5 +351,6 @@ internal static class TruthReleaseCommand
         string ScribePackDigest,
         string? NativeExporter,
         string? NativeBundler,
+        string? NativeSnapshot,
         string? NativeClosure);
 }
