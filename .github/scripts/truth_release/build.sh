@@ -56,6 +56,9 @@ fi
 if [[ -n "${TRUTH_RELEASE_NATIVE_REUSE:-}" ]]; then
   exporter+=(--native-reuse "$TRUTH_RELEASE_NATIVE_REUSE")
 fi
+if [[ -n "${TRUTH_RELEASE_NATIVE_GRAPH:-}" ]]; then
+  exporter+=(--native-graph "$TRUTH_RELEASE_NATIVE_GRAPH")
+fi
 if [[ -n "${TRUTH_RELEASE_NATIVE_CLOSURE:-}" ]]; then
   exporter+=(--native-closure "$TRUTH_RELEASE_NATIVE_CLOSURE")
 fi
