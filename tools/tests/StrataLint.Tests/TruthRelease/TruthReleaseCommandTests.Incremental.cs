@@ -8,13 +8,16 @@ namespace StrataLint.Tests;
 
 public sealed partial class TruthReleaseCommandTests
 {
-    [SkippableFact]
-    public void AllNativeTruthProgramsMatchTheManagedPredecessorAndRequireEachSelection()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AllNativeTruthProgramsMatchTheManagedPredecessorAndRequireEachSelection(bool documents)
     {
         string[] keys = ["closure", "exporter", "bundler", "snapshot", "reuse", "graph", "topology"];
+        if (documents) keys = [.. keys, "documents"];
         var programs = keys.Select(key => Environment.GetEnvironmentVariable(
             "TRUTH_RELEASE_NATIVE_" + key.ToUpperInvariant())).ToArray();
-        Skip.If(programs.Any(string.IsNullOrEmpty), "This comparison requires all seven publication commands.");
+        Skip.If(programs.Any(string.IsNullOrEmpty), "This comparison requires all selected publication commands.");
         using var fixture = CreateFixture(annotatedFrozenState: true, pairedFrozenState: true, additionalLocalSource: true);
         using var prior = new TemporaryDirectory();
         using var dags = new TemporaryDirectory();
