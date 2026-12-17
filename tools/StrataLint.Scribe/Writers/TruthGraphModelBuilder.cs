@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text.Json;
 using StrataLint.Engine;
 using Trureturing.Truth;
 
@@ -19,7 +21,8 @@ public static class TruthGraphModelBuilder
         TruthGraphProvenance provenance,
         IEnumerable<DocumentDefinition> definitions,
         DeclarationCatalog catalog,
-        out int unresolvedReferences)
+        out int unresolvedReferences,
+        Func<byte[], byte[]>? selector = null)
     {
         ArgumentNullException.ThrowIfNull(dag);
         ArgumentNullException.ThrowIfNull(provenance);
@@ -30,7 +33,7 @@ public static class TruthGraphModelBuilder
         var graph = DocumentGraphAssembler.Assemble(material.Select(item => item.Document), catalog,
             validateTargets: false);
         var documentProjection = DocumentGraphExportProjection.Create(material, graph, catalog, formalPaths,
-            out unresolvedReferences);
+            out unresolvedReferences, selector);
         return Create(dag, provenance, documentProjection);
     }
 
@@ -127,7 +130,8 @@ public static class DocumentGraphExportProjectionExtensions
             DocumentGraph graph,
             DeclarationCatalog catalog,
             IReadOnlySet<string> formalTruthRepoPaths,
-            out int unresolvedReferences)
+            out int unresolvedReferences,
+            Func<byte[], byte[]>? selector = null)
         {
             ArgumentNullException.ThrowIfNull(documents);
             ArgumentNullException.ThrowIfNull(graph);
@@ -163,6 +167,64 @@ public static class DocumentGraphExportProjectionExtensions
                 .ThenBy(static node => node.DescribeId, StringComparer.Ordinal)
                 .ToImmutableArray();
             var describes = describeNodes.ToDictionary(node => (node.DocumentGid, node.DescribeId));
+            if (selector is not null)
+            {
+                var facts = new List<object>();
+                foreach (var item in material)
+                {
+                    var source = item.Document.Header.Gid.Value;
+                    foreach (var edge in graph.For(item.Document))
+                    {
+                        switch (edge)
+                        {
+                            case DocumentEdge.Dependency dependency:
+                                facts.Add(new { kind = "dependency", source, target = dependency.Target.Value });
+                                break;
+                            case DocumentEdge.NarrativeReference narrative:
+                                var target = narrative.Target switch
+                                {
+                                    NarrativeTarget.Document doc => doc.DocumentGid.Value,
+                                    NarrativeTarget.Describe block => block.DocumentGid.Value,
+                                    _ => throw new InvalidOperationException("Unknown narrative target."),
+                                };
+                                facts.Add(new { kind = "narrative", source, target,
+                                    describe = narrative.Target is NarrativeTarget.Describe d ? d.DescribeId.Value : null });
+                                break;
+                            case DocumentEdge.TruthAnchor anchor:
+                                var formal = anchor.Target.Reference.Path.Value;
+                                facts.Add(new { kind = "anchor", source, target = anchor.Target.Value,
+                                    describe = anchor.DescribeId?.Value, formal,
+                                    resolved = formalTruthRepoPaths.Contains(formal) && Resolves(catalog, anchor.Target.Value) });
+                                break;
+                        }
+                    }
+                }
+                var request = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    documents = nodes.ToDictionary(n => n.Gid, n => n.RepoPath, StringComparer.Ordinal),
+                    describes = describeNodes.Select(n => new[] { n.DocumentGid, n.DescribeId, n.LeanDeclarationGid }),
+                    formal = formalTruthRepoPaths.Order(StringComparer.Ordinal),
+                    edges = facts,
+                });
+                using var result = JsonDocument.Parse(selector(request));
+                var root = result.RootElement;
+                if (!root.TryGetProperty("request", out var digest)
+                    || digest.GetString() != Convert.ToHexStringLower(SHA256.HashData(request))
+                    || !root.TryGetProperty("unresolved", out var missed)
+                    || !missed.TryGetInt32(out unresolvedReferences) || unresolvedReferences < 0)
+                    throw new FormatException("Invalid Truth document result or different projection.");
+                foreach (var row in Rows(root, "dependencies", 2))
+                    dependencies.Add(new DocumentDependencyEdge(Field(row, 0), Field(row, 1)));
+                foreach (var row in Rows(root, "narratives", 2))
+                    narratives.Add(new DocumentNarrativeReferenceEdge(Field(row, 0), Field(row, 1)));
+                foreach (var row in Rows(root, "anchors", 5))
+                    anchors.Add(new TruthAnchorJoin(Field(row, 0), Field(row, 1), row[2].GetString(), Field(row, 3), Field(row, 4)));
+                if (facts.Count - unresolvedReferences != dependencies.Count + narratives.Count + anchors.Count)
+                    throw new FormatException("Incomplete Truth document result.");
+                return new DocumentGraphExportProjection(
+                    new DocumentGraphSection(nodes, describeNodes, dependencies.ToImmutable(), narratives.ToImmutable()),
+                    new TruthGraphJoinsSection(anchors.ToImmutable()));
+            }
             foreach (var source in material)
             {
                 foreach (var edge in graph.For(source.Document))
@@ -229,6 +291,19 @@ public static class DocumentGraphExportProjectionExtensions
                         .ToImmutableArray()));
         }
     }
+
+    private static IEnumerable<JsonElement> Rows(JsonElement root, string name, int size)
+    {
+        if (!root.TryGetProperty(name, out var rows)) throw new FormatException($"Missing document {name}.");
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (row.GetArrayLength() != size) throw new FormatException($"Invalid document {name}.");
+            yield return row;
+        }
+    }
+
+    private static string Field(JsonElement row, int index) =>
+        row[index].GetString() ?? throw new FormatException("Missing document relation field.");
 
     // Only resolved references can form a join in the v1 graph.
     private static bool Resolves(DeclarationCatalog catalog, string gid)

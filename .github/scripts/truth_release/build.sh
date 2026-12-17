@@ -62,6 +62,9 @@ fi
 if [[ -n "${TRUTH_RELEASE_NATIVE_TOPOLOGY:-}" ]]; then
   exporter+=(--native-topology "$TRUTH_RELEASE_NATIVE_TOPOLOGY")
 fi
+if [[ -n "${TRUTH_RELEASE_NATIVE_DOCUMENTS:-}" ]]; then
+  exporter+=(--native-documents "$TRUTH_RELEASE_NATIVE_DOCUMENTS")
+fi
 if [[ -n "${TRUTH_RELEASE_NATIVE_CLOSURE:-}" ]]; then
   exporter+=(--native-closure "$TRUTH_RELEASE_NATIVE_CLOSURE")
 fi
