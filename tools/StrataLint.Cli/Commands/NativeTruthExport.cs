@@ -3,11 +3,67 @@ using System.Diagnostics;
 using System.Text.Json;
 using StrataLint.Engine;
 using StrataLint.Scribe;
+using Trureturing.Truth;
 
 namespace StrataLint.Cli;
 
 internal static class NativeTruthExport
 {
+    internal static string WriteBundle(string executable, string output, TruthReleaseBundleInput bundle, Stream report)
+    {
+        var snapshot = SourceSnapshotJsonWriter.Write(bundle.SourceSnapshot);
+        var start = new ProcessStartInfo(Path.GetFullPath(executable))
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+        };
+        start.ArgumentList.Add("bundle");
+        start.ArgumentList.Add(Path.GetFullPath(output));
+        try
+        {
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the Truth bundle writer.");
+            try
+            {
+                using var stream = process.StandardInput.BaseStream;
+                JsonSerializer.Serialize(stream, new
+                {
+                    source_commit = bundle.Source.SourceCommit,
+                    source_tree = bundle.Source.SourceTree,
+                    producer_commit = bundle.Producer.PackageCommit,
+                    @protected = bundle.Trust.CommitOnProtectedDev,
+                    checks = bundle.Trust.RequiredChecks.Select(check => new { name = check.Name, conclusion = check.Conclusion }),
+                    produced_at = bundle.ProducedAt,
+                    lengths = new long[] { snapshot.Length, bundle.TruthGraphBytes.Length, bundle.TruthExportBytes.Length,
+                        bundle.BlueprintIndexBytes.Length, report.Length - report.Position },
+                });
+                stream.WriteByte((byte)'\n');
+                stream.Write(snapshot.AsSpan());
+                stream.Write(bundle.TruthGraphBytes.AsSpan());
+                stream.Write(bundle.TruthExportBytes.AsSpan());
+                stream.Write(bundle.BlueprintIndexBytes.AsSpan());
+                report.CopyTo(stream);
+            }
+            finally
+            {
+                process.WaitForExit();
+            }
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException($"Truth bundle writer exited with {process.ExitCode}.");
+        }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            throw new InvalidOperationException("Could not execute the selected Truth bundle writer.", error);
+        }
+
+        var reference = TruthReleasePublicationReader.Read(
+            File.ReadAllBytes(Path.Combine(output, TruthReleaseBundleWriter.PublicationFileName)));
+        if (reference.SourceCommit != bundle.Source.SourceCommit || reference.SourceTree != bundle.Source.SourceTree
+            || reference.ProducerCommit != bundle.Producer.PackageCommit
+            || reference.ReleaseDigest != Sha256Sums.ReleaseDigest(File.ReadAllBytes(Path.Combine(output, TruthReleaseBundleWriter.Sha256SumsFileName))))
+            throw new FormatException("Truth bundle writer returned a different release.");
+        return reference.ReleaseDigest;
+    }
+
     internal static ImmutableArray<byte> Generate(string executable, RepositorySnapshot snapshot,
         TruthDagProjection graph, Stream report, string source, string tree)
     {
