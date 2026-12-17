@@ -68,6 +68,27 @@ public sealed class PullRequestLeanScopeTests
     }
 
     [Fact]
+    public void InstalledInspectorEquivalenceOnlyFiltersSyntheticImports()
+    {
+        using var temporary = new TemporaryRoot();
+        const string inspector = "tools/lean-inspector/LeanInformationAudit/A.lean";
+        const string explicitPath = "D5/Explicit.lean";
+        var raw = RawRepositorySnapshot.Create([
+            RawRepositoryEntry.FromText(explicitPath, "def n := 1"),
+            RawRepositoryEntry.FromText("D5/Consumer.lean", "import D5.Explicit"),
+            RawRepositoryEntry.FromText("D5/Catalog.lean", "import LeanInformationAudit.A"),
+        ]);
+        var snapshot = Assert.IsType<SnapshotDecodeOutcome.Decoded>(SnapshotDecoder.Decode(raw)).Snapshot;
+        var changed = RawChangeSet.Create([inspector, explicitPath]);
+        var original = PullRequestLeanChecks.CreatePlan(temporary.Path, snapshot, changed, () => false);
+        Assert.Contains("D5.Catalog", original.Targets);
+        var plan = PullRequestLeanChecks.CreatePlan(temporary.Path, snapshot, changed, () => false,
+            new HashSet<string>(StringComparer.Ordinal) { inspector }, snapshot);
+        Assert.Equal<string>(["D5.Consumer", "D5.Explicit"], plan.Targets);
+        Assert.True(changed.ContainsPath(inspector));
+    }
+
+    [Fact]
     public void ConstantsUseOrdinaryLeanDependenciesAndOnlyNonemptyReportsNeedAxiomDebt()
     {
         using var temporary = new TemporaryRoot();

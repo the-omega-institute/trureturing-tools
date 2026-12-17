@@ -73,7 +73,8 @@ internal static class PullRequestLeanChecks
     }
 
     internal static PullRequestLeanPlan CreatePlan(string root, RepositorySnapshot snapshot, RawChangeSet changes,
-        Func<bool>? installedProjection = null)
+        Func<bool>? installedProjection = null, IReadOnlySet<string>? unchangedModules = null,
+        RepositorySnapshot? moduleSources = null)
     {
         ImmutableArray<string> paths = [.. changes.Paths.Select(path => path.Value)];
         var scribePaths = paths.ToHashSet(StringComparer.Ordinal);
@@ -86,7 +87,9 @@ internal static class PullRequestLeanChecks
                 throw new InvalidDataException("Blueprint markdown has no matching .scribe.cs source: " + stem + ".md");
             scribePaths.Add(stem + ".scribe.cs");
         }
-        var changed = paths.Select(Module).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        // Only archived import seeds can be unchanged. Keep the complete delta for projection and governance.
+        var changed = paths.Where(path => unchangedModules?.Contains(path) != true)
+            .Select(Module).OfType<string>().ToHashSet(StringComparer.Ordinal);
         var targets = new HashSet<string>(StringComparer.Ordinal);
         var programs = new HashSet<string>(StringComparer.Ordinal);
         foreach (var path in paths)
@@ -104,7 +107,7 @@ internal static class PullRequestLeanChecks
                 targets.Add(LeanImportClosure.ModuleName(mirror.Path));
         }
         if (changed.Count > 0)
-            AddAffectedModules(snapshot, changed, targets, programs,
+            AddAffectedModules(moduleSources ?? snapshot, changed, targets, programs,
                 includeInternal: paths.Any(path => path.StartsWith("src/", StringComparison.Ordinal) && Module(path) is not null));
         var selected = ScribeDefinitionSelector.Select(
             path => snapshot.TryGetFile(path, out var file) ? file.RawBytes.ToArray() : null, scribePaths);

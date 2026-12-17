@@ -159,7 +159,17 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
         return new PreparedRepository(revision, RawChangeSet.CreateWithKinds(changes), retired, deltaBaseline)
         {
             GitChangesBeforeReleaseExpansion = gitChanges,
+            RetiredArchive = gitChanges is null ? null : RetiredArchiveDigest(revision),
         };
+    }
+
+    private string? RetiredArchiveDigest(string revision)
+    {
+        var previous = ReadSelectedRevision(revision, ["tools", ToolsRelease.PinPath],
+            includeInventory: false, expandRelease: false);
+        var pin = previous.Entries.SingleOrDefault(entry => entry.Path == ToolsRelease.PinPath);
+        return pin is not null && !previous.Entries.Any(entry => ToolsRelease.IsTool(entry.Path))
+            ? ToolsRelease.ReadDigest(pin.Bytes.AsMemory()) : null;
     }
 
     public IReadOnlySet<string>? ChangedPathsBetween(string fromCommit, string toCommit)
