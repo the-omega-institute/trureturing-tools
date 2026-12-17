@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using StrataLint.Engine;
 
 namespace StrataLint.Scribe;
@@ -99,7 +100,8 @@ public static class TruthDagProjectionAssembler
     internal static TruthDagProjection Build(
         RepositorySnapshot snapshot,
         AcceptedLeanClosure lean,
-        ImmutableDictionary<RepoPath, TruthState> states)
+        ImmutableDictionary<RepoPath, TruthState> states,
+        Func<byte[], byte[]>? topology = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(lean);
@@ -109,6 +111,17 @@ public static class TruthDagProjectionAssembler
             .OrderBy(static path => path.Value, StringComparer.Ordinal)
             .Select(path => CreateNode(snapshot.Files[path], states[path]))
             .ToImmutableArray();
+        if (topology is not null)
+        {
+            var request = JsonSerializer.SerializeToUtf8Bytes(nodes.Select(node => new
+            {
+                path = node.RepoPath.Value,
+                module = node.ModuleName,
+                imports = lean.Report.Files.TryGetValue(node.RepoPath, out var report)
+                    ? report.Imports.AsEnumerable() : Enumerable.Empty<string>(),
+            }));
+            return DecodeTopology(nodes, request, topology(request));
+        }
         var pathsByModule = nodes
             .ToImmutableDictionary(static node => node.ModuleName, static node => node.RepoPath, StringComparer.Ordinal);
 
@@ -200,6 +213,43 @@ public static class TruthDagProjectionAssembler
             blockers,
             ComputeRoot(nodes, edges, blockers),
             mutableDepths.ToImmutableDictionary());
+    }
+
+    private static TruthDagProjection DecodeTopology(ImmutableArray<TruthProjectionNode> nodes,
+        byte[] request, byte[] response)
+    {
+        using var json = JsonDocument.Parse(response);
+        var root = json.RootElement;
+        if (!root.TryGetProperty("request", out var actual)
+            || actual.GetString() != Convert.ToHexStringLower(SHA256.HashData(request)))
+            throw new FormatException("Truth topology belongs to a different report projection.");
+        if (!root.TryGetProperty("depths", out var depthRows)
+            || !root.TryGetProperty("edges", out var edgeRows)
+            || !root.TryGetProperty("blockers", out var blockerRows))
+            throw new FormatException("Incomplete Truth topology.");
+        var depths = depthRows.EnumerateArray().Select(item => item.GetInt32()).ToArray();
+        if (depths.Length != nodes.Length || depths.Any(d => d < 0 || d >= nodes.Length))
+            throw new FormatException("Invalid Truth topology depths.");
+        RepoPath Path(int id) => (uint)id < (uint)nodes.Length
+            ? nodes[id].RepoPath : throw new FormatException("Unknown Truth topology node.");
+        var edges = edgeRows.EnumerateArray().Select(edge =>
+        {
+            if (edge.GetArrayLength() != 2) throw new FormatException("Invalid Truth topology edge.");
+            var dependency = edge[0].GetInt32();
+            var dependent = edge[1].GetInt32();
+            var result = new TruthProjectionEdge(Path(dependency), Path(dependent));
+            if (depths[dependency] >= depths[dependent])
+                throw new FormatException("Invalid Truth topology edge depth.");
+            return result;
+        }).ToImmutableArray();
+        var blockers = blockerRows.EnumerateArray().Select(item =>
+        {
+            if (item.GetArrayLength() != 2) throw new FormatException("Invalid Truth topology blocker.");
+            return new TruthProjectionBlocker(Path(item[0].GetInt32()),
+                item[1].GetString() ?? throw new FormatException("Invalid Truth topology blocker."));
+        }).ToImmutableArray();
+        return TruthDagProjection.Create(nodes, edges, blockers, ComputeRoot(nodes, edges, blockers),
+            Enumerable.Range(0, nodes.Length).ToImmutableDictionary(Path, id => depths[id]));
     }
 
     private static TruthProjectionNode CreateNode(RepositoryFile file, TruthState state)

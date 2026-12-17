@@ -165,6 +165,9 @@ public sealed partial class TruthReleaseCommandTests
         var graph = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_GRAPH");
         if (!string.IsNullOrEmpty(graph))
             extra = [.. extra, "--native-graph", graph];
+        var topology = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_TOPOLOGY");
+        if (!string.IsNullOrEmpty(topology))
+            extra = [.. extra, "--native-topology", topology];
         var incremental = Run(fixture, warm.Path,
             [.. GreenTrustArguments(), "--base-release", prior, "--dag-output", warmDag, .. extra], pack);
         Assert.True(incremental.ExitCode == 0, incremental.Console.Error);

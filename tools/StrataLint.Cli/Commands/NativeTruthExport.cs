@@ -10,6 +10,27 @@ namespace StrataLint.Cli;
 
 internal static class NativeTruthExport
 {
+    internal static byte[] Topology(string executable, byte[] request)
+    {
+        try
+        {
+            var result = BoundedProcessRunner.Run(Path.GetFullPath(executable), ["topology"], AppContext.BaseDirectory,
+                BoundedProcessRunner.HangDetectionBudget, 64 * 1024 * 1024, request);
+            if (result.ExitCode != 0)
+            {
+                var error = System.Text.Encoding.UTF8.GetString(result.StandardError).TrimEnd();
+                const string prefix = "truth-export: ";
+                throw new FormatException(error.StartsWith(prefix, StringComparison.Ordinal)
+                    ? error[prefix.Length..] : $"Truth topology exited with {result.ExitCode}: {error}");
+            }
+            return result.StandardOutput;
+        }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            throw new InvalidOperationException("Could not execute the selected Truth topology command.", error);
+        }
+    }
+
     internal static string ContentDigest(string executable, IReadOnlyDictionary<string, ReadOnlyMemory<byte>> hashes,
         IEnumerable<string> documents)
     {
