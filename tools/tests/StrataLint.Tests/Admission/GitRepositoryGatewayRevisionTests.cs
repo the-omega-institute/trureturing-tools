@@ -333,6 +333,7 @@ public sealed class GitRepositoryGatewayRevisionTests
         }
 
         var projected = gateway.PrepareDelta(revision, current);
+        Assert.Equal(digest, projected.RetiredArchive);
         var projectedBase = Assert.IsType<ProtectedDeltaBaseline>(projected.DeltaBaseline);
         if (scenario == "pin and registration")
         {
@@ -348,6 +349,7 @@ public sealed class GitRepositoryGatewayRevisionTests
 
         File.WriteAllBytes(archivePath, payload);
         var historical = gateway.PrepareDelta(revision, current);
+        Assert.Equal(digest, historical.RetiredArchive);
         Assert.Null(historical.DeltaBaseline);
         Assert.Equal(1, mock.Calls);
         Assert.Equal(historical.Changes.Entries.AsEnumerable(), projected.Changes.Entries.AsEnumerable());

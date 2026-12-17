@@ -40,9 +40,11 @@ internal sealed partial class ProductionCliEnvironment
             var projection = Environment.GetEnvironmentVariable(delta
                 ? "TRURETURING_DELTA_SCRIBE_PROJECTION"
                 : "TRURETURING_SCRIBE_PROJECTION");
+            var retained = InstalledReportDependencySources.UnchangedModules(repositoryRoot, current, changes, scopeBase);
             var plan = timing.Measure("lean-scope", () => PullRequestLeanChecks.CreatePlan(
                 repositoryRoot, current, changes, string.IsNullOrEmpty(projection) ? null
-                    : () => InstalledScribeProjection.Read(projection, repositoryRoot, current, changes)));
+                    : () => InstalledScribeProjection.Read(projection, repositoryRoot, current, changes),
+                retained?.Paths, retained?.Sources));
             var report = timing.Measure("lean-report-load", () =>
                 ScopedAdmissionReports.Read(repositoryRoot, current, plan.Targets, options.ScopedReports,
                     Environment.GetEnvironmentVariable("TRURETURING_ADMISSION_REPORT_WORKSPACE"),

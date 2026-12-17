@@ -9,6 +9,7 @@ internal sealed record PreparedRepository(string Revision, RawChangeSet Changes,
     ImmutableArray<string> RetiredTools = default, ProtectedDeltaBaseline? DeltaBaseline = null)
 {
     internal RawChangeSet? GitChangesBeforeReleaseExpansion { get; init; }
+    internal string? RetiredArchive { get; init; }
 }
 
 internal sealed record ProtectedDeltaBaseline(RawRepositorySnapshot Snapshot,
