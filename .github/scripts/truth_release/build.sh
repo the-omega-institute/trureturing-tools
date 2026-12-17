@@ -47,6 +47,9 @@ exporter=()
 if [[ -n "${TRUTH_RELEASE_NATIVE_EXPORTER:-}" ]]; then
   exporter=(--native-exporter "$TRUTH_RELEASE_NATIVE_EXPORTER")
 fi
+if [[ -n "${TRUTH_RELEASE_NATIVE_BUNDLER:-}" ]]; then
+  exporter+=(--native-bundler "$TRUTH_RELEASE_NATIVE_BUNDLER")
+fi
 if [[ -n "${TRUTH_RELEASE_NATIVE_CLOSURE:-}" ]]; then
   exporter+=(--native-closure "$TRUTH_RELEASE_NATIVE_CLOSURE")
 fi

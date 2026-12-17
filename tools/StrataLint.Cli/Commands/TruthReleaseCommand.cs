@@ -74,9 +74,7 @@ internal static class TruthReleaseCommand
                 dagMarkdownBytes,
                 truthExportBytes);
             rawLeanReport.Position = 0;
-            var digest = TruthReleaseBundleWriter.WriteBundle(
-                options.OutDirectory,
-                new TruthReleaseBundleInput(
+            var bundle = new TruthReleaseBundleInput(
                     sourceSnapshot,
                     truthGraphBytes,
                     default,
@@ -91,7 +89,10 @@ internal static class TruthReleaseCommand
                     options.ProducedAt)
                 {
                     ManifestSchema = TruthReleaseManifestReader.ScheduledSchema,
-                }, rawLeanReport);
+                };
+            var digest = options.NativeBundler is { } bundler
+                ? NativeTruthExport.WriteBundle(bundler, options.OutDirectory, bundle, rawLeanReport)
+                : TruthReleaseBundleWriter.WriteBundle(options.OutDirectory, bundle, rawLeanReport);
             if (options.DagOutput is not null)
             {
                 using var dagOutput = new FileStream(options.DagOutput, FileMode.CreateNew, FileAccess.Write);
@@ -197,6 +198,7 @@ internal static class TruthReleaseCommand
         string? dagOutput = null;
         string? baseRelease = null;
         string? nativeExporter = null;
+        string? nativeBundler = null;
         string? nativeClosure = null;
         string? candidateLeanReport = null;
         string? producerPackageCommit = null;
@@ -217,6 +219,9 @@ internal static class TruthReleaseCommand
             {
                 case "--native-exporter" when nativeExporter is null:
                     nativeExporter = value;
+                    break;
+                case "--native-bundler" when nativeBundler is null:
+                    nativeBundler = value;
                     break;
                 case "--native-closure" when nativeClosure is null:
                     nativeClosure = value;
@@ -291,6 +296,7 @@ internal static class TruthReleaseCommand
             scribePackPath,
             scribePackDigest,
             nativeExporter,
+            nativeBundler,
             nativeClosure);
         return true;
     }
@@ -315,7 +321,7 @@ internal static class TruthReleaseCommand
     private static ExplicitCommandResult Usage() => new(
         1,
         string.Empty,
-        "USAGE: StrataLint truth-release --out DIR [--base-release DIR] [--native-exporter FILE] [--native-closure FILE] [--dag-output FILE] --candidate-lean-report FILE "
+        "USAGE: StrataLint truth-release --out DIR [--base-release DIR] [--native-exporter FILE] [--native-bundler FILE] [--native-closure FILE] [--dag-output FILE] --candidate-lean-report FILE "
             + "--producer-package-commit COMMIT --produced-at TIMESTAMP "
             + "--commit-on-protected-dev true|false "
             + "[--required-check NAME=CONCLUSION] "
@@ -338,5 +344,6 @@ internal static class TruthReleaseCommand
         string ScribePackPath,
         string ScribePackDigest,
         string? NativeExporter,
+        string? NativeBundler,
         string? NativeClosure);
 }

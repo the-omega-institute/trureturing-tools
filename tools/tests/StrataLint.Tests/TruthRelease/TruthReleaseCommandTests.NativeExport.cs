@@ -5,6 +5,45 @@ namespace StrataLint.Tests;
 
 public sealed partial class TruthReleaseCommandTests
 {
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void NativeBundlerMatchesEveryManagedArtifact(bool annotated, bool paired)
+    {
+        var bundler = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_BUNDLER");
+        Skip.If(string.IsNullOrEmpty(bundler), "This integration test needs the Scribe bundle writer.");
+        CompareBundleAndDag(annotated, paired, "--native-bundler", bundler!);
+    }
+
+    [Fact]
+    public void SelectedBundlerMustProduceARelease()
+    {
+        using var fixture = CreateFixture();
+        using var output = new TemporaryDirectory();
+        foreach (var bundler in new[] { Path.Combine(output.Path, "absent"), "/usr/bin/true" })
+        {
+            var failed = Run(fixture, output.Path, [.. GreenTrustArguments(), "--native-bundler", bundler]);
+            Assert.Equal(2, failed.ExitCode);
+            Assert.Empty(Directory.EnumerateFiles(output.Path));
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void NativePublicationMatchesManagedBundleAndDag(bool annotated, bool paired)
+    {
+        var checker = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_CLOSURE");
+        var exporter = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_EXPORTER");
+        var bundler = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_BUNDLER");
+        Skip.If(string.IsNullOrEmpty(checker) || string.IsNullOrEmpty(exporter) || string.IsNullOrEmpty(bundler),
+            "This integration test requires the closure checker, exporter and bundle writer.");
+        CompareBundleAndDag(annotated, paired, "--native-closure", checker!, "--native-exporter", exporter!,
+            "--native-bundler", bundler!);
+    }
+
     [Fact]
     public void PublicationStatesRequireExactlyTheRequestedModulesAndKnownStates()
     {
