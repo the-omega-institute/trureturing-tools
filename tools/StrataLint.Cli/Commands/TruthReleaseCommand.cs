@@ -59,9 +59,21 @@ internal static class TruthReleaseCommand
                 truthExportBytes = TruthExportJsonWriter.Write(truthExport);
             }
             var truthGraph = AssembleTruthGraph(
-                contentHashes, truth, projection, rawLeanReportDigest, suppliedDefinitions, out var unresolvedReferences);
-            truthGraph = TruthGraphModelBuilder.WithDeclarationMarkers(truthGraph, truthExport, prior?.ReusedGraphNodes);
-            var truthGraphBytes = TruthGraphJsonWriter.Write(truthGraph);
+                contentHashes, truth, projection, rawLeanReportDigest, suppliedDefinitions, options.NativeGraph, out var unresolvedReferences);
+            ImmutableArray<byte> truthGraphBytes;
+            if (options.NativeGraph is { } graphWriter)
+            {
+                truthGraphBytes = NativeTruthExport.Graph(graphWriter, truthGraph, truthExport, prior?.ReusedGraphNodes);
+                var marked = TruthGraphJsonReader.Read(truthGraphBytes.AsSpan());
+                if (marked.Provenance != truthGraph.Provenance || marked.Truth.Nodes.Length != truthGraph.Truth.Nodes.Length)
+                    throw new FormatException("Truth graph writer returned a different projection.");
+                truthGraph = marked;
+            }
+            else
+            {
+                truthGraph = TruthGraphModelBuilder.WithDeclarationMarkers(truthGraph, truthExport, prior?.ReusedGraphNodes);
+                truthGraphBytes = TruthGraphJsonWriter.Write(truthGraph);
+            }
             var dagMarkdownBytes = CanonicalDagWriter.Write(projection, truthGraph.Truth);
             var blueprintIndexBytes = BlueprintIndexAssembler.Assemble(snapshot, prior, options.NativeReuse);
             var sourceSnapshot = SourceSnapshotAssembler.Assemble(
@@ -150,12 +162,12 @@ internal static class TruthReleaseCommand
         TruthContext truth,
         TruthDagProjection projection,
         string rawLeanReportDigest,
-        IReadOnlyList<DocumentDefinition> suppliedDefinitions, out int unresolvedReferences)
+        IReadOnlyList<DocumentDefinition> suppliedDefinitions, string? graphWriter, out int unresolvedReferences)
     {
+        var documents = suppliedDefinitions.Select(static definition => definition.RelativePath.Value);
         var provenance = new TruthGraphProvenance(
-            SnapshotContentDigest.ComputeContentHashes(
-                contentHashes,
-                suppliedDefinitions.Select(static definition => definition.RelativePath.Value)),
+            graphWriter is null ? SnapshotContentDigest.ComputeContentHashes(contentHashes, documents)
+                : NativeTruthExport.ContentDigest(graphWriter, contentHashes, documents),
             rawLeanReportDigest);
         return TruthGraphModelBuilder.Create(
             projection,
@@ -202,6 +214,7 @@ internal static class TruthReleaseCommand
         string? nativeBundler = null;
         string? nativeSnapshot = null;
         string? nativeReuse = null;
+        string? nativeGraph = null;
         string? nativeClosure = null;
         string? candidateLeanReport = null;
         string? producerPackageCommit = null;
@@ -222,6 +235,9 @@ internal static class TruthReleaseCommand
             {
                 case "--native-exporter" when nativeExporter is null:
                     nativeExporter = value;
+                    break;
+                case "--native-graph" when nativeGraph is null:
+                    nativeGraph = value;
                     break;
                 case "--native-reuse" when nativeReuse is null:
                     nativeReuse = value;
@@ -308,6 +324,7 @@ internal static class TruthReleaseCommand
             nativeBundler,
             nativeSnapshot,
             nativeReuse,
+            nativeGraph,
             nativeClosure);
         return true;
     }
@@ -332,7 +349,7 @@ internal static class TruthReleaseCommand
     private static ExplicitCommandResult Usage() => new(
         1,
         string.Empty,
-        "USAGE: StrataLint truth-release --out DIR [--base-release DIR] [--native-exporter FILE] [--native-bundler FILE] [--native-snapshot FILE] [--native-reuse FILE] [--native-closure FILE] [--dag-output FILE] --candidate-lean-report FILE "
+        "USAGE: StrataLint truth-release --out DIR [--base-release DIR] [--native-exporter FILE] [--native-bundler FILE] [--native-snapshot FILE] [--native-reuse FILE] [--native-graph FILE] [--native-closure FILE] [--dag-output FILE] --candidate-lean-report FILE "
             + "--producer-package-commit COMMIT --produced-at TIMESTAMP "
             + "--commit-on-protected-dev true|false "
             + "[--required-check NAME=CONCLUSION] "
@@ -358,5 +375,6 @@ internal static class TruthReleaseCommand
         string? NativeBundler,
         string? NativeSnapshot,
         string? NativeReuse,
+        string? NativeGraph,
         string? NativeClosure);
 }

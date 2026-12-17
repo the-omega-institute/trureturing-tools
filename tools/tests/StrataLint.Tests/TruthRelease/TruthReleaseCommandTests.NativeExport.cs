@@ -9,6 +9,18 @@ public sealed partial class TruthReleaseCommandTests
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
+    public void NativeGraphMatchesEveryManagedArtifact(bool annotated, bool paired)
+    {
+        var writer = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_GRAPH");
+        Skip.If(string.IsNullOrEmpty(writer), "This integration test needs the Scribe graph writer.");
+        CompareBundleAndDag(annotated, paired, "--native-graph", writer!, "--native-snapshot", writer!,
+            "--native-bundler", writer!);
+    }
+
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
     public void NativeSnapshotMatchesEveryManagedArtifact(bool annotated, bool paired)
     {
         var writer = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_SNAPSHOT");
