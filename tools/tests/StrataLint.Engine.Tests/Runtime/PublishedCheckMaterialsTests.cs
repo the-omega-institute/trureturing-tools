@@ -53,6 +53,12 @@ public sealed class PublishedCheckMaterialsTests
 
     [Theory]
     [InlineData("missing_required: []\n", "invalid TOWER schema: tower root keys are not canonical")]
+    [InlineData("schema_version: 1\ncomponents: []\nother: []\n", "invalid TOWER schema: tower root keys are not canonical")]
+    [InlineData("schema_version: 1\nschema_version: 2\n", "invalid TOWER schema: duplicate key 'schema_version' on line 2")]
+    [InlineData("schema_version: 1\ncomponents:\n  - id: x\nbootstrap: []\n",
+        "invalid TOWER schema: tower components[0] keys are not canonical")]
+    [InlineData("schema_version: 1\ncomponents: []\nbootstrap: []\n",
+        "invalid TOWER schema: tower bootstrap must be a mapping")]
     [InlineData("missing_required: []", "structured artifact must end with exactly one LF")]
     public void LedgerChecksAuthenticatedTowerWithTheSameDiagnosticsAsTrackedTower(string text, string diagnostic)
     {
@@ -68,6 +74,19 @@ public sealed class PublishedCheckMaterialsTests
         Assert.DoesNotContain(CheckLedger(published, package.Root), finding => finding.Path == Tower);
         Assert.Equal(new RuleFinding(Tower, diagnostic), Assert.Single(CheckLedger(tracked, package.Root)));
         Assert.Contains("missing, empty or non-regular published member", Failure(published, "SL-015", package.Root));
+    }
+
+    [Fact]
+    public void LedgerAcceptsSchemaWithoutSelftestArchitectureAndKeepsDecoderDiagnostic()
+    {
+        const string text = "schema_version: 1\ncomponents: []\nbootstrap:\n  id: root\n  judge: x\n"
+            + "  reason: external\n  commit: abc\n  pull_request: 1\n  verification: pending\n";
+        using var package = new Package();
+        var binding = Bind(Tower, package.Write(Tower, Encoding.UTF8.GetBytes(text)));
+        Assert.Empty(CheckLedger(Snapshot(binding, [], [Tower]), package.Root));
+        byte[] invalid = [0x61, 0xff];
+        var original = Assert.IsType<TowerManifestParseOutcome.Invalid>(TowerManifestParser.Parse(invalid));
+        Assert.Equal(original.Message, TowerManifestParser.SchemaDiagnostic(invalid));
     }
 
     [Fact]

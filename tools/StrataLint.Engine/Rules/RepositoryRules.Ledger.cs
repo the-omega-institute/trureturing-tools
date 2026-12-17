@@ -60,10 +60,9 @@ internal static partial class RepositoryRules
 
             if (path.Value == TowerManifestPath)
             {
-                if (TowerManifestParser.Parse(file.RawBytes.AsSpan())
-                    is TowerManifestParseOutcome.Invalid invalid)
+                if (TowerManifestParser.SchemaDiagnostic(file.RawBytes.AsMemory()) is { } diagnostic)
                 {
-                    findings.Add(new RuleFinding(path.Value, $"invalid TOWER schema: {invalid.Message}"));
+                    findings.Add(new RuleFinding(path.Value, $"invalid TOWER schema: {diagnostic}"));
                 }
 
                 continue;
