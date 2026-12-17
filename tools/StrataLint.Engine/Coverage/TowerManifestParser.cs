@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Text;
+using System.Text.Json;
 using Dunet;
+using StrataLint.Runtime;
 using Trureturing.Truth;
 
 namespace StrataLint.Engine;
@@ -16,6 +18,37 @@ public partial record TowerManifestParseOutcome
 public static class TowerManifestParser
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    internal static string? SchemaDiagnostic(ReadOnlyMemory<byte> bytes)
+    {
+        if (Environment.GetEnvironmentVariable("TRURETURING_TOWER_SCHEMA") is not { } reader)
+            return (Parse(bytes.Span) as TowerManifestParseOutcome.Invalid)?.Message;
+        try
+        {
+            // Preserve the original decoder's error and byte position.
+            _ = StrictUtf8.GetCharCount(bytes.Span);
+        }
+        catch (DecoderFallbackException exception)
+        {
+            return exception.Message;
+        }
+
+        var result = BoundedProcessRunner.Run(reader, ["tower-schema"], AppContext.BaseDirectory,
+            BoundedProcessRunner.HangDetectionBudget, 64 * 1024, bytes);
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException("TOWER schema reader failed: " + Encoding.UTF8.GetString(result.StandardError).TrimEnd());
+        try
+        {
+            var diagnostic = JsonSerializer.Deserialize<string?>(result.StandardOutput);
+            return diagnostic is { Length: 0 }
+                ? throw new InvalidOperationException("TOWER schema reader returned an empty diagnostic")
+                : diagnostic;
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidOperationException("TOWER schema reader returned invalid JSON", exception);
+        }
+    }
 
     public static TowerManifestParseOutcome Parse(ReadOnlySpan<byte> bytes)
     {
