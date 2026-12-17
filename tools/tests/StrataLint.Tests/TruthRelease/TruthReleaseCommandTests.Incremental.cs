@@ -9,6 +9,22 @@ namespace StrataLint.Tests;
 public sealed partial class TruthReleaseCommandTests
 {
     [Fact]
+    public void SelectedReuseCommandCannotSilentlyFallBackToEarlierIndex()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var fixture = CreateFixture();
+        using var prior = new TemporaryDirectory();
+        var original = Run(fixture, prior.Path, GreenTrustArguments());
+        Assert.True(original.ExitCode == 0, original.Console.Error);
+        File.WriteAllText(Path.Combine(prior.Path, "reuse.json"), "[]");
+        using var output = new TemporaryDirectory();
+        var failed = Run(fixture, output.Path, [.. GreenTrustArguments(), "--base-release", prior.Path,
+            "--native-reuse", "/usr/bin/true"]);
+        Assert.Equal(2, failed.ExitCode);
+        Assert.Empty(Directory.EnumerateFiles(output.Path));
+    }
+
+    [Fact]
     public void ReusesBlueprintIndexBeforeLoadingPredecessorNodes()
     {
         using var fixture = CreateFixture();
@@ -143,6 +159,9 @@ public sealed partial class TruthReleaseCommandTests
         Assert.True(reference.ExitCode == 0, reference.Console.Error);
         var snapshot = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_SNAPSHOT");
         string[] extra = string.IsNullOrEmpty(snapshot) ? [] : ["--native-snapshot", snapshot];
+        var selector = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_REUSE");
+        if (!string.IsNullOrEmpty(selector))
+            extra = [.. extra, "--native-reuse", selector];
         var incremental = Run(fixture, warm.Path,
             [.. GreenTrustArguments(), "--base-release", prior, "--dag-output", warmDag, .. extra], pack);
         Assert.True(incremental.ExitCode == 0, incremental.Console.Error);

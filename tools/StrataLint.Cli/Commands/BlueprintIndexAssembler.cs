@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using StrataLint.Engine;
+using StrataLint.Runtime;
 using StrataLint.Scribe;
 using Trureturing.Truth;
 
@@ -12,14 +13,17 @@ internal static class BlueprintIndexAssembler
     private const string SourceSuffix = ".scribe.cs";
     private const string ProjectionSuffix = ".md";
 
-    internal static ImmutableArray<byte> Assemble(RepositorySnapshot snapshot, TruthReleaseBase? prior = null)
+    internal static ImmutableArray<byte> Assemble(RepositorySnapshot snapshot, TruthReleaseBase? prior = null,
+        string? nativeReuse = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         Dictionary<string, JsonElement>? reusable = null;
-        if (prior is not null && !prior.Changes.Any(FileMapDocuments.IsPolicyPath))
+        var plan = prior is not null && nativeReuse is not null ? ReadPlan(nativeReuse, prior.Changes) : null;
+        if (prior is not null && (plan is null ? !prior.Changes.Any(FileMapDocuments.IsPolicyPath) : plan.Mode != "rebuild"))
         {
             var bytes = File.ReadAllBytes(Path.Combine(prior.DirectoryPath, TruthReleaseBundleWriter.BlueprintIndexFileName));
-            if (!prior.Changes.Any(IsBlueprintInput)) return ImmutableArray.Create(bytes);
+            if (plan is null ? !prior.Changes.Any(IsBlueprintInput) : plan.Mode == "reuse")
+                return ImmutableArray.Create(bytes);
             using var index = JsonDocument.Parse(bytes);
             reusable = index.RootElement.GetProperty("entries").EnumerateArray()
                 .ToDictionary(entry => entry.GetProperty("gid").GetString()!, entry => entry.Clone(), StringComparer.Ordinal);
@@ -60,7 +64,9 @@ internal static class BlueprintIndexAssembler
                 throw new FormatException($"Blueprint source has invalid or duplicate gid: {gid}");
             }
 
-            if (reusable is not null && !prior!.Changes.Contains(sourcePath) && !prior.Changes.Contains(projectionPath)
+            if (reusable is not null && (plan is null
+                    ? !prior!.Changes.Contains(sourcePath) && !prior.Changes.Contains(projectionPath)
+                    : !plan.Affected.Contains(gid))
                 && reusable.TryGetValue(gid, out var previous))
                 return previous;
             var projection = RequiredFile(snapshot, projectionPath);
@@ -83,6 +89,33 @@ internal static class BlueprintIndexAssembler
             entries,
         });
         return StructuredCanonicalWriter.WriteJson(element);
+    }
+
+    private sealed record ReusePlan(string Mode, HashSet<string> Affected);
+
+    private static ReusePlan ReadPlan(string reader, IReadOnlySet<string> changes)
+    {
+        try
+        {
+            var result = BoundedProcessRunner.Run(Path.GetFullPath(reader), ["index-reuse"], AppContext.BaseDirectory,
+                BoundedProcessRunner.HangDetectionBudget, 64 * 1024 * 1024, JsonSerializer.SerializeToUtf8Bytes(changes));
+            if (result.ExitCode != 0)
+                throw new InvalidOperationException($"Blueprint reuse selector exited with {result.ExitCode}.");
+            var plan = JsonSerializer.Deserialize<ReusePlan>(result.StandardOutput, new JsonSerializerOptions
+            {
+                PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+                UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+                AllowDuplicateProperties = false,
+            });
+            if (plan?.Affected is null || plan.Mode is not ("rebuild" or "entries" or "reuse")
+                || (plan.Mode == "entries") != (plan.Affected.Count > 0) || plan.Affected.Contains(null!))
+                throw new FormatException("Invalid Blueprint reuse plan.");
+            return plan;
+        }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            throw new InvalidOperationException("Could not execute the selected Blueprint reuse selector.", error);
+        }
     }
 
     private static bool IsBlueprintInput(string path) =>
