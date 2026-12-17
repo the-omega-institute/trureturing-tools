@@ -38,7 +38,9 @@ internal static class TruthReleaseCommand
                 ? LeanClosureValidator.ValidatePublication(checker, snapshot, report)
                 : DagLedgerCommandPreparation.ValidateLean(snapshot, report);
             var truth = new TruthContext(snapshot, closure, report);
-            var states = LeanTruthStates.Resolve(snapshot, truth.Lean);
+            var states = options.NativeClosure is { } projector
+                ? LeanClosureValidator.PublicationStates(projector, snapshot, truth.Lean)
+                : LeanTruthStates.Resolve(snapshot, truth.Lean);
             var sourceTree = Bare(identity.TreeOid);
             var projection = TruthDagProjectionAssembler.Build(truth.Snapshot, truth.Lean, states);
             ImmutableArray<byte> truthExportBytes;

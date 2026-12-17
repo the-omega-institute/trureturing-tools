@@ -1,9 +1,26 @@
+using StrataLint.Engine;
 using StrataLint.TestSupport;
 
 namespace StrataLint.Tests;
 
 public sealed partial class TruthReleaseCommandTests
 {
+    [Fact]
+    public void PublicationStatesRequireExactlyTheRequestedModulesAndKnownStates()
+    {
+        var first = RepoPath.CreateKnown("D5/A.lean");
+        var second = RepoPath.CreateKnown("D5/B.lean");
+        const string a = """{"path":"D5/A.lean","state":"Open"}""";
+        const string b = """{"path":"D5/B.lean","state":"Tail"}""";
+        var states = LeanClosureValidator.ReadPublicationStates([first, second], $"[{a},{b}]");
+        Assert.Equal(TruthState.Open, states[first]);
+        Assert.Equal(TruthState.Tail, states[second]);
+        foreach (var invalid in new[] { "[]", $"[{a}]", $"[{a},{a}]", $"[{b},{a}]", $"[{a},{b},{a}]",
+            $"[{a},{b.Replace("Tail", "Semantic", StringComparison.Ordinal)}]" })
+            Assert.Throws<InvalidOperationException>(
+                () => LeanClosureValidator.ReadPublicationStates([first, second], invalid));
+    }
+
     [SkippableTheory]
     [InlineData(false, false)]
     [InlineData(true, false)]
