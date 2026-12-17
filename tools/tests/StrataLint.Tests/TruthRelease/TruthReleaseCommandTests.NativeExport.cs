@@ -9,11 +9,63 @@ public sealed partial class TruthReleaseCommandTests
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
+    public void NativeSnapshotMatchesEveryManagedArtifact(bool annotated, bool paired)
+    {
+        var writer = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_SNAPSHOT");
+        Skip.If(string.IsNullOrEmpty(writer), "This integration test needs the Scribe snapshot writer.");
+        CompareBundleAndDag(annotated, paired, "--native-snapshot", writer!, "--native-bundler", writer!);
+    }
+
+    [SkippableTheory]
+    [InlineData("", null)]
+    [InlineData("lean\nsecond", null)]
+    [InlineData(null, "{")]
+    [InlineData(null, "{\"packages\":[]}")]
+    [InlineData(null, "{\"packages\":[{\"name\":\"mathlib\",\"rev\":\"a\"},{\"name\":\"mathlib\"}]}")]
+    public void NativeSnapshotPreservesRejection(string? toolchain, string? manifest)
+    {
+        var writer = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_SNAPSHOT");
+        Skip.If(string.IsNullOrEmpty(writer), "This integration test needs the Scribe snapshot writer.");
+        using var fixture = CreateFixture(snapshotToolchain: toolchain, snapshotManifest: manifest);
+        using var output = new TemporaryDirectory();
+        var baseline = Run(fixture, output.Path, GreenTrustArguments());
+        var native = Run(fixture, output.Path, [.. GreenTrustArguments(), "--native-snapshot", writer!]);
+        Assert.Equal(2, baseline.ExitCode);
+        Assert.Equal(baseline.ExitCode, native.ExitCode);
+        Assert.Equal(baseline.Console.Error, native.Console.Error);
+        Assert.Empty(Directory.EnumerateFiles(output.Path));
+    }
+
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
     public void NativeBundlerMatchesEveryManagedArtifact(bool annotated, bool paired)
     {
         var bundler = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_BUNDLER");
         Skip.If(string.IsNullOrEmpty(bundler), "This integration test needs the Scribe bundle writer.");
         CompareBundleAndDag(annotated, paired, "--native-bundler", bundler!);
+    }
+
+    [Fact]
+    public void SelectedSnapshotRejectsDifferentPublicationInput()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var fixture = CreateFixture();
+        using var baseline = new TemporaryDirectory();
+        using var output = new TemporaryDirectory();
+        var original = Run(fixture, baseline.Path, GreenTrustArguments());
+        Assert.True(original.ExitCode == 0, original.Console.Error);
+        var source = File.ReadAllText(Path.Combine(baseline.Path, "source-snapshot.v1.json"));
+        var mixed = source.Replace(ProducerCommit, new string('d', 40), StringComparison.Ordinal);
+        Assert.NotEqual(source, mixed);
+        var writer = Path.Combine(baseline.Path, "writer");
+        File.WriteAllText(writer, "#!/bin/sh\ncat >/dev/null\ncat <<'END'\n" + mixed + "\nEND\n");
+        File.SetUnixFileMode(writer, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        var failed = Run(fixture, output.Path, [.. GreenTrustArguments(), "--native-snapshot", writer]);
+        Assert.Equal(2, failed.ExitCode);
+        Assert.Contains("different source or payload", failed.Console.Error);
+        Assert.Empty(Directory.EnumerateFiles(output.Path));
     }
 
     [Fact]

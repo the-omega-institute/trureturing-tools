@@ -367,7 +367,8 @@ public sealed partial class TruthReleaseCommandTests
 
     private static Fixture CreateFixture(bool receiptIntegrityMismatch = false, bool productionVerifier = false,
         bool additionalLocalSource = false, bool largeDigestionBodies = false, bool mismatchedFrozenState = false,
-        bool annotatedFrozenState = false, bool pairedFrozenState = false, bool crossedPair = false, bool stalePair = false)
+        bool annotatedFrozenState = false, bool pairedFrozenState = false, bool crossedPair = false, bool stalePair = false,
+        string? snapshotToolchain = null, string? snapshotManifest = null)
     {
         var repositoryRoot = TestRepositoryLayout.FindRoot();
         var blueprintSourcePath = $"Blueprint/{BlueprintGid}.scribe.cs";
@@ -376,9 +377,9 @@ public sealed partial class TruthReleaseCommandTests
         var dependencyPath = PathFor("Dependency");
         var files = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["lean-toolchain"] = Toolchain,
+            ["lean-toolchain"] = snapshotToolchain ?? Toolchain,
             ["lakefile.toml"] = "[package]\nname = \"fixture\"\n",
-            ["lake-manifest.json"] = Manifest,
+            ["lake-manifest.json"] = snapshotManifest ?? Manifest,
             [formalPath] = File.ReadAllText(Path.Combine(repositoryRoot, formalPath), Encoding.UTF8),
             [dependencyPath] = "theorem dependency : True := by trivial\n",
             [blueprintSourcePath] = File.ReadAllText(
