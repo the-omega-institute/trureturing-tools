@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text.Json;
 using StrataLint.Engine;
+using StrataLint.Runtime;
 using StrataLint.Scribe;
 using Trureturing.Truth;
 
@@ -9,6 +10,50 @@ namespace StrataLint.Cli;
 
 internal static class NativeTruthExport
 {
+    internal static string ContentDigest(string executable, IReadOnlyDictionary<string, ReadOnlyMemory<byte>> hashes,
+        IEnumerable<string> documents)
+    {
+        var generated = GeneratedArtifactInventory.Create(documents).Select(a => a.Path).ToHashSet(StringComparer.Ordinal);
+        var rows = hashes.Select(pair => new object[] { pair.Key, generated.Contains(pair.Key), Convert.ToHexStringLower(pair.Value.Span) });
+        try
+        {
+            var result = BoundedProcessRunner.Run(Path.GetFullPath(executable), ["graph-digest"], AppContext.BaseDirectory,
+                BoundedProcessRunner.HangDetectionBudget, 65536, JsonSerializer.SerializeToUtf8Bytes(rows));
+            if (result.ExitCode != 0)
+                throw new InvalidOperationException($"Truth graph digest exited with {result.ExitCode}.");
+            var digest = System.Text.Encoding.UTF8.GetString(result.StandardOutput);
+            TruthExportValidation.RequireSha256Id(digest, "content_digest");
+            return digest;
+        }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            throw new InvalidOperationException("Could not execute the selected Truth graph digest.", error);
+        }
+    }
+
+    internal static ImmutableArray<byte> Graph(string executable, TruthGraphExportModel graph,
+        TruthExportModel export, IReadOnlyDictionary<string, TruthGraphNode>? reused)
+    {
+        var input = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            graph = TruthGraphJsonWriter.Projection(graph),
+            declarations = export.Nodes.ToDictionary(n => n.RepoPath, n => n.Declarations, StringComparer.Ordinal),
+            reused = reused ?? new Dictionary<string, TruthGraphNode>(StringComparer.Ordinal),
+        });
+        try
+        {
+            var result = BoundedProcessRunner.Run(Path.GetFullPath(executable), ["graph"], AppContext.BaseDirectory,
+                BoundedProcessRunner.HangDetectionBudget, int.MaxValue, input);
+            if (result.ExitCode != 0)
+                throw new InvalidOperationException($"Truth graph writer exited with {result.ExitCode}.");
+            return System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(result.StandardOutput);
+        }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            throw new InvalidOperationException("Could not execute the selected Truth graph writer.", error);
+        }
+    }
+
     internal static string WriteBundle(string executable, string output, TruthReleaseBundleInput bundle, Stream report)
     {
         var snapshot = SourceSnapshotJsonWriter.Write(bundle.SourceSnapshot);

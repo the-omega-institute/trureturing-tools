@@ -162,6 +162,9 @@ public sealed partial class TruthReleaseCommandTests
         var selector = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_REUSE");
         if (!string.IsNullOrEmpty(selector))
             extra = [.. extra, "--native-reuse", selector];
+        var graph = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_GRAPH");
+        if (!string.IsNullOrEmpty(graph))
+            extra = [.. extra, "--native-graph", graph];
         var incremental = Run(fixture, warm.Path,
             [.. GreenTrustArguments(), "--base-release", prior, "--dag-output", warmDag, .. extra], pack);
         Assert.True(incremental.ExitCode == 0, incremental.Console.Error);

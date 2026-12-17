@@ -7,9 +7,12 @@ namespace Trureturing.Truth;
 public static class TruthGraphJsonWriter
 {
     public static ImmutableArray<byte> Write(TruthGraphExportModel model)
+        => StructuredCanonicalWriter.WriteJson(Projection(model));
+
+    public static JsonElement Projection(TruthGraphExportModel model)
     {
         ArgumentNullException.ThrowIfNull(model);
-        var element = JsonSerializer.SerializeToElement(new
+        return JsonSerializer.SerializeToElement(new
         {
             schema = model.Schema,
             schema_version = model.SchemaVersion,
@@ -89,7 +92,6 @@ public static class TruthGraphJsonWriter
             },
             deferred_layers = model.DeferredLayers,
         });
-        return StructuredCanonicalWriter.WriteJson(element);
     }
 }
 
