@@ -63,7 +63,7 @@ internal static class TruthReleaseCommand
             truthGraph = TruthGraphModelBuilder.WithDeclarationMarkers(truthGraph, truthExport, prior?.ReusedGraphNodes);
             var truthGraphBytes = TruthGraphJsonWriter.Write(truthGraph);
             var dagMarkdownBytes = CanonicalDagWriter.Write(projection, truthGraph.Truth);
-            var blueprintIndexBytes = BlueprintIndexAssembler.Assemble(snapshot, prior);
+            var blueprintIndexBytes = BlueprintIndexAssembler.Assemble(snapshot, prior, options.NativeReuse);
             var sourceSnapshot = SourceSnapshotAssembler.Assemble(
                 snapshot,
                 identity,
@@ -201,6 +201,7 @@ internal static class TruthReleaseCommand
         string? nativeExporter = null;
         string? nativeBundler = null;
         string? nativeSnapshot = null;
+        string? nativeReuse = null;
         string? nativeClosure = null;
         string? candidateLeanReport = null;
         string? producerPackageCommit = null;
@@ -221,6 +222,9 @@ internal static class TruthReleaseCommand
             {
                 case "--native-exporter" when nativeExporter is null:
                     nativeExporter = value;
+                    break;
+                case "--native-reuse" when nativeReuse is null:
+                    nativeReuse = value;
                     break;
                 case "--native-snapshot" when nativeSnapshot is null:
                     nativeSnapshot = value;
@@ -303,6 +307,7 @@ internal static class TruthReleaseCommand
             nativeExporter,
             nativeBundler,
             nativeSnapshot,
+            nativeReuse,
             nativeClosure);
         return true;
     }
@@ -327,7 +332,7 @@ internal static class TruthReleaseCommand
     private static ExplicitCommandResult Usage() => new(
         1,
         string.Empty,
-        "USAGE: StrataLint truth-release --out DIR [--base-release DIR] [--native-exporter FILE] [--native-bundler FILE] [--native-snapshot FILE] [--native-closure FILE] [--dag-output FILE] --candidate-lean-report FILE "
+        "USAGE: StrataLint truth-release --out DIR [--base-release DIR] [--native-exporter FILE] [--native-bundler FILE] [--native-snapshot FILE] [--native-reuse FILE] [--native-closure FILE] [--dag-output FILE] --candidate-lean-report FILE "
             + "--producer-package-commit COMMIT --produced-at TIMESTAMP "
             + "--commit-on-protected-dev true|false "
             + "[--required-check NAME=CONCLUSION] "
@@ -352,5 +357,6 @@ internal static class TruthReleaseCommand
         string? NativeExporter,
         string? NativeBundler,
         string? NativeSnapshot,
+        string? NativeReuse,
         string? NativeClosure);
 }
