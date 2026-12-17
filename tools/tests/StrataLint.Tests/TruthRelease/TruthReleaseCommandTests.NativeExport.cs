@@ -9,6 +9,34 @@ public sealed partial class TruthReleaseCommandTests
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
+    public void NativeTopologyMatchesEveryManagedArtifact(bool annotated, bool paired)
+    {
+        var program = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_TOPOLOGY");
+        Skip.If(string.IsNullOrEmpty(program), "This integration test needs the Scribe topology command.");
+        CompareBundleAndDag(annotated, paired, "--native-topology", program!, "--native-graph", program!,
+            "--native-snapshot", program!, "--native-exporter", program!, "--native-bundler", program!);
+    }
+
+    [Fact]
+    public void NativeTopologyRejectsDifferentInput()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var fixture = CreateFixture();
+        using var executable = new TemporaryDirectory();
+        using var output = new TemporaryDirectory();
+        var program = Path.Combine(executable.Path, "selector");
+        File.WriteAllText(program, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"request\":\"wrong\"}'\n");
+        File.SetUnixFileMode(program, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        var failed = Run(fixture, output.Path, [.. GreenTrustArguments(), "--native-topology", program]);
+        Assert.Equal(2, failed.ExitCode);
+        Assert.Contains("different report projection", failed.Console.Error);
+        Assert.Empty(Directory.EnumerateFiles(output.Path));
+    }
+
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
     public void NativeGraphMatchesEveryManagedArtifact(bool annotated, bool paired)
     {
         var writer = Environment.GetEnvironmentVariable("TRUTH_RELEASE_NATIVE_GRAPH");
