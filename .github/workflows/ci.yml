@@ -9,22 +9,109 @@ on:
 permissions:
   contents: read
 
+env:
+  AGENT_SOURCE: 7f4e1eecb4036008f8038655534e45095bb47dc6
+
+concurrency:
+  group: tools-ci-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
 jobs:
-  verify:
+  worktree:
+    name: Chrono worktree compatibility
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: the-omega-institute/trureturing
+          ref: aefb93719331fd3338bda99f875a5b0a4eb12778
+          path: build/worktree-host
+          sparse-checkout: |
+            .chrono-harness
+            Meta/clean-lanes
+            Meta/worktree-allocator
+            Meta/worktree-notify
+            Meta/worktree-pending
+            Meta/worktree-status
+            Meta/worktree-run
+            Meta/worktree-install
+            Meta/worktree-uninstall
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        with:
+          version: '2026.11.12'
+          working_directory: build/worktree-host/Meta/clean-lanes
+          cache: false
+          env: false
+      - name: Exercise cleanup in an isolated process namespace as the runner
+        run: |
+          sudo /usr/bin/unshare --mount --pid --fork --mount-proc -- \
+            /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups -- \
+            /usr/bin/env HOME="$HOME" PATH="$PATH" MISE_YES=1 \
+            python3 -B .github/scripts/standalone-git-tests/chrono-worktree.py build/worktree-host
+
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install the independent Agent package for header and mirror tests
+        uses: actions/checkout@v5
+        with:
+          repository: the-omega-institute/trureturing-agent-scripts
+          ref: ${{ env.AGENT_SOURCE }}
+          path: build/agent-scripts
+          persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Restore the pinned Lean toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: tools-lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}
       - run: make -C tools dotnet
-      - run: python3 .github/scripts/test-suites.py standalone
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        with:
+          version: '2026.11.12'
+          working_directory: .github/admission-projects
+          cache: false
+          env: false
+      - name: Verify real Linux observers with the pinned diagnostic contracts
+        env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/.github/consumer-fixture/Meta/cache-publish-contracts
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          command -v strace || sudo apt-get install -y strace
+          sudo -n true
+          for name in test_linux_signal_sender_and_term_join_entire_business_tree \
+                      test_linux_sudo_observer_detaches_without_signalling_worker; do
+            mise -C "$MISE_TRUSTED_CONFIG_PATHS" exec http:trureturing-cache-publish-contracts -- \
+              trureturing-cache-publish-contracts runner-diagnostics --repository "$GITHUB_WORKSPACE" \
+              --case "$name" 2>&1 | tee "$RUNNER_TEMP/$name.log"
+            grep -Fx "$name (runner_diagnostics_contract.RunnerDiagnosticsTests.$name) ... ok" "$RUNNER_TEMP/$name.log"
+          done
+      - name: Run standalone suites
+        env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/.github/consumer-fixture/Meta/cache-publish-contracts
+          CI_DOTNET_PREPARED: '1'
+          CI_DOTNET_EVIDENCE_PREPARED: '1'
+        run: python3 .github/scripts/test-suites.py standalone
   contract:
     name: Consumer fixture ${{ matrix.shard }}
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 16
     strategy:
       fail-fast: false
       matrix:
@@ -38,27 +125,127 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: the-omega-institute/trureturing
-          ref: d8752e95534e6fe173a4476bc663f3cdef0726f8
+          ref: 2f227f59cd917eb82b963196bd7fe4e76e8c1015
           path: fixture
+          persist-credentials: false
+      - name: Check out the independent Agent package for script and frozen tests
+        if: contains(fromJSON('["0", "1", "2", "3", "frozen"]'), matrix.shard)
+        uses: actions/checkout@v5
+        with:
+          repository: the-omega-institute/trureturing-agent-scripts
+          ref: ${{ env.AGENT_SOURCE }}
+          path: agent-scripts
           persist-credentials: false
       - name: Install the candidate archive in the pinned consumer
         run: python3 candidate/.github/scripts/install-fixture.py fixture
+      - name: Identify suites using the deposit fixture
+        if: contains(fromJSON('["0", "1", "2", "3"]'), matrix.shard)
+        id: playbook
+        working-directory: fixture
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: python3 ../candidate/.github/scripts/test-suites.py playbook-consumer "$SHARD" >> "$GITHUB_OUTPUT"
+      - name: Check out the pinned deposit consumer
+        if: steps.playbook.outputs.required == 'true'
+        uses: actions/checkout@v5
+        with:
+          repository: the-omega-institute/trureturing
+          ref: dab1dc026df84c66762452715b009f748c268854
+          path: playbook-host
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /Makefile
+            /.config/mise/conf.d/reg-interface.toml
+            /Meta/admission-test-project/mise.toml
+            /Meta/frozen-membership/mise.toml
+            /Meta/lean-deposit-standalone/mise.toml
+            /Meta/scoped-report-workspace/mise.toml
+          persist-credentials: false
+      - name: Install the issued project-test commands
+        if: steps.playbook.outputs.required == 'true'
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        with:
+          version: '2026.11.12'
+          install: false
+          cache: false
+          env: false
+      - name: Resolve the direct deposit command from Admission
+        if: steps.playbook.outputs.required == 'true'
+        run: |
+          host="$GITHUB_WORKSPACE/playbook-host"
+          export MISE_CEILING_PATHS="$host/Meta" MISE_TRUSTED_CONFIG_PATHS="$host/Meta/admission-test-project"
+          mise -C "$host/Meta/admission-test-project" install http:trureturing-admission
+          runner="$(MISE_ACTIVATE_AGGRESSIVE=1 mise --quiet -C "$host/Meta/admission-test-project" exec http:trureturing-admission -- /usr/bin/which trureturing-admission)"
+          deposit="${runner%/*}/project-tests/playbook/trureturing-lean-deposit"
+          test -x "$deposit"
+          echo "TRURETURING_PLAYBOOK_TEST_CHECKOUT=$host" >> "$GITHUB_ENV"
+          echo "TRURETURING_PLAYBOOK_TEST_DEPOSIT=$deposit" >> "$GITHUB_ENV"
+      - name: Exercise the queue and search with the installed host
+        if: matrix.shard == '0'
+        working-directory: fixture
+        env:
+          TRURETURING_AGENT_SCRIPTS_ROOT: ${{ github.workspace }}/agent-scripts
+          TRURETURING_AGENT_HOST_ROOT: ${{ github.workspace }}/fixture
+        run: |
+          bash "$TRURETURING_AGENT_SCRIPTS_ROOT/tools/scripts/agent/openproblem/pipeline/gptpro-queue.sh" --selftest
+          bash "$TRURETURING_AGENT_SCRIPTS_ROOT/tools/scripts/agent/openproblem/pipeline/gptpro-search.sh" --selftest
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        if: matrix.shard == '0'
+        with:
+          version: '2026.11.12'
+          working_directory: fixture/Meta/admission-selftest
+          cache: false
+          env: false
       - name: Test the release bootstrap and pinning
         if: matrix.shard == '0'
         working-directory: fixture
-        run: python3 -m unittest discover -s tools/consumer/tests
+        run: python3 -m unittest discover -s ../candidate/.github/scripts/consumer-tests
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: fixture/global.json
+          cache: true
+          cache-dependency-path: 'fixture/**/packages.lock.json'
+      - name: Restore the pinned Lean toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: tools-lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('fixture/lean-toolchain') }}
+      - name: Install the research readouts for the workflow-script tests
+        if: matrix.shard == '0'
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        with:
+          version: '2026.11.12'
+          working_directory: fixture/tools/consumer/research-readouts
+          cache: false
+          env: false
+      - name: Install the compiled dependency command and its test runner
+        if: matrix.shard == '0' || matrix.shard == 'remaining'
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        with:
+          version: '2026.11.12'
+          working_directory: fixture/tools/consumer/compiled-dependencies
+          cache: false
+          env: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        if: contains(fromJSON('["0","1","2","3"]'), matrix.shard)
+        with:
+          version: '2026.11.12'
+          cache: false
+          env: false
+          install: false
       - name: Exercise candidate tools against the consumer fixture
         working-directory: fixture
         env:
           SHARD: ${{ matrix.shard }}
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/fixture/Meta/cache-publish-contracts
+          TRURETURING_AGENT_HOST_ROOT: ${{ github.workspace }}/fixture
+          TRURETURING_AGENT_SCRIPTS_ROOT: ${{ github.workspace }}/agent-scripts
         run: python3 ../candidate/.github/scripts/test-suites.py contract "$SHARD"
 
   package:
-    needs: [verify, contract]
+    needs: [verify, contract, worktree]
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
         with:

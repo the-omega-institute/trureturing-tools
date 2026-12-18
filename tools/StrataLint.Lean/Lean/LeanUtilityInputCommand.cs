@@ -20,8 +20,8 @@ internal static class LeanUtilityInputCommand
     internal static ExplicitCommandResult Run(Func<RawRepositorySnapshot> readCurrent, IReadOnlyList<string> arguments)
     {
         var mode = arguments.FirstOrDefault();
-        var remaining = mode is "--scope" or "--modules" ? arguments.Skip(1).ToArray() : arguments.ToArray();
-        if (remaining.Length == 0 ? mode == "--modules" : remaining is not ["--targets", _])
+        var remaining = mode is "--scope" or "--with-scope" or "--modules" ? arguments.Skip(1).ToArray() : arguments.ToArray();
+        if (remaining.Length == 0 ? mode is "--modules" or "--with-scope" : remaining is not ["--targets", _])
             return new(2, string.Empty, "USAGE: StrataLint lean-utility-input [--scope] [--targets MODULES] | --modules --targets MODULES\n");
         try
         {
@@ -37,6 +37,7 @@ internal static class LeanUtilityInputCommand
                 return new(0, JsonSerializer.Serialize(selected.Paths.Select(LeanImportClosure.ModuleName)
                     .Order(StringComparer.Ordinal)), string.Empty);
             var obligations = new List<object>();
+            var scope = new List<object>();
             foreach (var (path, file) in snapshot.Files.OrderBy(static item => item.Key.Value, StringComparer.Ordinal))
             {
                 if (selected is not null && !selected.Paths.Contains(path)) continue;
@@ -45,13 +46,13 @@ internal static class LeanUtilityInputCommand
                     || !UtilitySyntax.TryParse(header.Utility, out var declaration, out _)
                     || declaration is null)
                     continue;
-                if (mode == "--scope")
+                if (mode is "--scope" or "--with-scope")
                 {
                     var inputModules = UtilityDeclarationValidator.DeclarationReferences(declaration)
                         .Select(static gid => LeanImportClosure.ModuleName(gid.Path))
                         .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-                    if (inputModules.Length > 0) obligations.Add(new { modulePath = path.Value, inputModules });
-                    continue;
+                    if (inputModules.Length > 0) scope.Add(new { modulePath = path.Value, inputModules });
+                    if (mode == "--scope") continue;
                 }
                 if (declaration is not { BasisKind: UtilityBasisKind.Refutes, Claim: { } claim, Result: { } result })
                     continue;
@@ -73,8 +74,15 @@ internal static class LeanUtilityInputCommand
                 });
             }
 
-            return new(0, System.Text.Encoding.UTF8.GetString(
-                StructuredCanonicalWriter.WriteJson(JsonSerializer.SerializeToElement(obligations)).AsSpan()), string.Empty);
+            static string Document(List<object> rows) => System.Text.Encoding.UTF8.GetString(
+                StructuredCanonicalWriter.WriteJson(JsonSerializer.SerializeToElement(rows)).AsSpan());
+            var output = mode switch
+            {
+                "--scope" => Document(scope),
+                "--with-scope" => Document(obligations) + Document(scope),
+                _ => Document(obligations),
+            };
+            return new(0, output, string.Empty);
         }
         catch (Exception exception) when (exception is FormatException or InvalidOperationException or ArgumentException or IOException)
         {

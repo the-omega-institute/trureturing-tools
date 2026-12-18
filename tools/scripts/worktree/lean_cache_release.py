@@ -421,6 +421,37 @@ def prune(partition, tag, deadline, *, indexed=False):
         return pruned, str(error)
 
 
+def requires_tools_install_guard(root):
+    config = pathlib.Path(os.environ.get("TRURETURING_REG_CONFIG_DIR") or root / ".config/mise/conf.d")
+    return (root / "Meta/tools-release.json").is_file() or (config / "reg-workspace.toml").is_file()
+
+
+@contextlib.contextmanager
+def tools_install_guard(root):
+    if not requires_tools_install_guard(root):
+        yield
+        return
+
+    try:
+        import fcntl
+    except ImportError as error:
+        raise OSError(f"POSIX tools installation locking unavailable: {error}") from error
+
+    build = root / "build"
+    cache = build / "tools-releases"
+    for directory in (build, cache):
+        if directory.is_symlink():
+            raise ValueError(f"unexpected symbolic link at {directory}")
+        directory.mkdir(exist_ok=True)
+    with open(cache / "install.lock", "a",
+              opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW)) as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise OSError("tools installation guard is busy") from error
+        yield
+
+
 @contextlib.contextmanager
 def cache_guard(root, shared=False):
     # Same POSIX lock protocol as LeanCacheGuard. Snapshot reads share ownership;
@@ -595,7 +626,7 @@ def cache_tar_member(member):
 
 def published_tar_filter(root):
     from functools import cache
-    from lean_artifact_inventory import (inspector_build_path, lean_artifact_paths, project_imports,
+    from lean_artifact_inventory import (inspector_build_path, interface_binding, lean_artifact_paths, project_imports,
                                          release_scope, workspace_modules)
 
     @cache
@@ -605,6 +636,11 @@ def published_tar_filter(root):
         return {path for name in scope if inspector_build_path(modules[name].build)
                 for path in lean_artifact_paths(name, modules[name])}
 
+    @cache
+    def additional_build():
+        component = interface_binding(root)
+        return pathlib.PurePosixPath(component["build"]) if component else None
+
     def accept(member):
         path = pathlib.PurePosixPath(member.name).relative_to("build")
         if cache_tar_member(member) is None:
@@ -613,7 +649,8 @@ def published_tar_filter(root):
             return member
         # Old Actions seeds may carry optional programs and inputs in the same build.
         if len(path.parts) >= 2 and path.parts[1] not in ("producer", "interface", "reg"):
-            return None
+            if pathlib.PurePosixPath(*path.parts[:2]) != additional_build():
+                return None
         if member.isdir():
             return member
         return member if path.parts[2:3] in (("lib",), ("ir",)) and path in inspector_outputs() else None
@@ -736,7 +773,7 @@ def publish(root, partition, verification=None, *, build_cache=True, indexed=Fal
                                   verification=verification is not None, metadata=draft,
                                   cache_key=cache_key, expect_draft=True)
             else:
-                gh(deadline, "release", "edit", tag, "--repo", REPO, "--draft=false")
+                gh(deadline, "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest=false")
             if verification is not None:
                 if physical:
                     publish_progress("snapshot_verify_restore", tag=tag)
@@ -795,7 +832,7 @@ def publish(root, partition, verification=None, *, build_cache=True, indexed=Fal
                 deadline = operation_deadline()
                 if physical:
                     publish_progress("snapshot_promote", tag=tag)
-                gh(deadline, "release", "edit", tag, "--repo", REPO, "--draft=false")
+                gh(deadline, "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest=false")
             pruned, prune_error = 0, None
             if indexed or verification is None:
                 if physical:
@@ -1362,7 +1399,7 @@ def fetch_candidate(root, partition, tag, producer, *, targets=()):
 
 
 def fetch(root, partition, writer_owned=False, refresh_stale=False, approved_tag=None, approved_producer=None,
-          local_assets=None, *, indexed=False, targets=()):
+          local_assets=None, *, indexed=False, targets=(), generation_tag=None):
     if os.environ.get("GITHUB_ACTIONS") == "true":
         receipt("fetch", "skipped", reason="CI does not consume Release seeds")
         return 0
@@ -1381,9 +1418,20 @@ def fetch(root, partition, writer_owned=False, refresh_stale=False, approved_tag
     try:
         deadline = operation_deadline()
         with contextlib.nullcontext() if writer_owned else cache_guard(root):
+            if approved_tag is None and local_assets is None:
+                if generation_tag is None or generation_tag.startswith('lean-modules-'):
+                    from lean_module_cache import fetch_published as fetch_modules
+                    result = fetch_modules(root, targets, deadline, refresh_stale=refresh_stale, version=generation_tag)
+                    if result is not None or generation_tag:
+                        return 1 if result is None else result
+                from lean_cache_generation import fetch_published
+                result = fetch_published(root, targets, deadline, refresh_stale=refresh_stale,
+                                         tag=generation_tag, compiler_only=True)
+                if result is not None:
+                    return result
             return fetch_locked(root, partition, deadline, refresh_stale, approved_tag, approved_producer,
                                 local_assets, indexed=indexed, targets=targets)
-    except (OSError, ImportError, ValueError) as error:
+    except (OSError, ImportError, ValueError, KeyError, tarfile.TarError, subprocess.SubprocessError) as error:
         receipt("fetch", "miss", _error=error, reason=str(error), partition=partition)
         return 1
 
@@ -1733,8 +1781,13 @@ def _main():
     LOG_LAST = {}
     if LOG is not None:
         LOG.emit("operation_started", operation=CURRENT_OPERATION, action=CURRENT_OPERATION, mode=CURRENT_MODE)
+    lifetime = contextlib.ExitStack()
     try:
         args.repository = args.repository.resolve()
+        # Direct Release callers take the install lock before any cache guard.
+        # The .NET archive fetch already owns the guards needed by its workspace.
+        if not args.writer_owned:
+            lifetime.enter_context(tools_install_guard(args.repository))
         if args.prepare_only and args.command != "publish":
             raise ValueError("--prepare-only requires publish")
         if args.command in ("select-base", "install-base"):
@@ -1746,8 +1799,12 @@ def _main():
             raise ValueError("--target requires an indexed production or exact indexed candidate fetch")
         if args.no_build and args.command != "publish":
             raise ValueError("--no-build requires publish")
-        if args.tag and (args.mode != "candidate" or args.command != "fetch"):
-            raise ValueError("--tag requires candidate fetch")
+        generation_tag = (args.tag if args.mode == "production" and args.command == "fetch"
+                          and re.fullmatch(r"lean-generation-v1-[0-9a-f]{64}|lean-modules-[0-9a-f]{40}", args.tag) else None)
+        if args.tag and not generation_tag and (args.mode != "candidate" or args.command != "fetch"):
+            raise ValueError("--tag requires candidate fetch or an immutable generation tag")
+        if generation_tag and (args.approved_tag or args.local_assets):
+            raise ValueError("an immutable generation tag selects one Release source")
         if args.refresh_stale and (args.command != "fetch" or args.mode != "production"):
             raise ValueError("--refresh-stale requires production fetch")
         if args.approved_tag is not None or args.approved_producer is not None:
@@ -1787,7 +1844,10 @@ def _main():
                 return fetch_verification(args.repository, partition, verification, indexed=args.indexed)
             return fetch(args.repository, partition, args.writer_owned, args.refresh_stale,
                          args.approved_tag, args.approved_producer, args.local_assets,
-                         indexed=args.indexed, targets=args.target)
+                         indexed=args.indexed, targets=args.target, generation_tag=generation_tag)
+        if (not args.prepare_only and args.mode != "verification"
+                and REPO.lower() == "the-omega-institute/trureturing"):
+            raise ValueError("shared Lean cache publication requires Cache Release Publish")
         return publish(args.repository, partition, verification, build_cache=not args.no_build, indexed=args.indexed,
                        prepare_only=args.prepare_only)
     except RollbackFailed as error:
@@ -1797,6 +1857,8 @@ def _main():
         receipt(args.command, "miss" if args.command == "fetch" else "failed",
                 _error=error, reason=("verification: " if args.mode == "verification" else "") + str(error))
         return 1 if args.command == "fetch" else 2
+    finally:
+        lifetime.close()
 
 
 def main():

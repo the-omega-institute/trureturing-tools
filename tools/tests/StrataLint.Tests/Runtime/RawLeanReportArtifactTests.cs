@@ -20,7 +20,40 @@ public sealed class RawLeanReportArtifactTests
         + "\"imports\": [], \"information_registration_errors\": [], \"module\": \"Trureturing\", "
         + "\"source_path\": \"Trureturing.lean\", \"source_sha256\": "
         + "\"sha256:da33f5efbd5a92bd6c18a7a11a36dfbcd0ac00fbe05c267a85dec98370deadd4\"}], "
-        + "\"schema\": \"stratalint-raw-lean-report-v3\"}\n";
+        + "\"schema\": \"stratalint-raw-lean-report-v4\"}\n";
+
+    [Fact]
+    public void PublicationReaderCrossesBufferBoundariesAndBindsExactBytes()
+    {
+        var bytes = Encoding.UTF8.GetBytes(CanonicalReport.Replace(
+            "\"information_registration_errors\": []",
+            "\"information_registration_errors\": [\"" + new string('x', 400_000) + "\"]",
+            StringComparison.Ordinal));
+        using var input = new MemoryStream(bytes);
+        var snapshot = Snapshot();
+        var read = RawLeanReportArtifact.ReadForPublication(input, snapshot, out var digest);
+
+        Assert.Equal(RawLeanReportArtifact.ContentAddress(bytes), digest);
+        Assert.Equal(bytes, RawLeanReportArtifact.Write(snapshot, read).ToArray());
+    }
+
+    [Fact]
+    public void PublicationReaderRejectsInvalidBytesAndModuleCoverage()
+    {
+        var module = CanonicalReport["{\"modules\": [".Length..CanonicalReport.IndexOf("], \"schema\":", StringComparison.Ordinal)];
+        foreach (var invalid in new[]
+        {
+            CanonicalReport.TrimEnd(),
+            CanonicalReport.Replace("\"declarations\": ", "\"declarations\":", StringComparison.Ordinal),
+            CanonicalReport.Replace(module, "", StringComparison.Ordinal),
+            CanonicalReport.Replace(module, module + ", " + module, StringComparison.Ordinal),
+            CanonicalReport + " ",
+        })
+        {
+            using var input = new MemoryStream(Encoding.UTF8.GetBytes(invalid));
+            Assert.Throws<FormatException>(() => RawLeanReportArtifact.ReadForPublication(input, Snapshot(), out _));
+        }
+    }
 
     [Fact]
     public void ReportRoundTripPreservesDeclarationsAndRegistrationEvidence()
@@ -43,8 +76,8 @@ public sealed class RawLeanReportArtifactTests
     public void PreviousReportFormatIsRejected()
     {
         // The strict reader accepts only the current extraction format.
-        var previous = CanonicalReport.Replace("stratalint-raw-lean-report-v3",
-            "stratalint-raw-lean-report-v2", StringComparison.Ordinal);
+        var previous = CanonicalReport.Replace("stratalint-raw-lean-report-v4",
+            "stratalint-raw-lean-report-v3", StringComparison.Ordinal);
         Assert.Throws<FormatException>(() =>
             RawLeanReportArtifact.Read(Encoding.UTF8.GetBytes(previous), Snapshot()));
     }
@@ -55,8 +88,8 @@ public sealed class RawLeanReportArtifactTests
         var snapshot = Snapshot();
         var scope = LeanReportScope.Create(snapshot, [RepoPath.CreateKnown("Trureturing.lean")]);
         var scoped = CanonicalReport.Replace(
-            "stratalint-raw-lean-report-v3",
-            "stratalint-scoped-lean-report-v1",
+            "stratalint-raw-lean-report-v4",
+            "stratalint-scoped-lean-report-v2",
             StringComparison.Ordinal).Replace("\"imports\": []", "\"imports\": [\"Init\"]", StringComparison.Ordinal);
 
         var report = RawLeanReportArtifact.ReadForScope(
@@ -65,6 +98,41 @@ public sealed class RawLeanReportArtifactTests
         Assert.True(report.IsScoped);
         Assert.Throws<FormatException>(() =>
             RawLeanReportArtifact.Read(Encoding.UTF8.GetBytes(scoped), snapshot));
+    }
+
+    [Fact]
+    public void ProtectedRowsReuseStatementIdentityAndKeepNamedMaterialAddressed()
+    {
+        using var temporary = new TemporaryDirectory();
+        var path = Path.Combine(temporary.Path, "scoped.json");
+        var contents = "statement-v1(test)";
+        WriteMaterialFixture(path, contents);
+        var singleton = File.ReadAllText(path)
+            .Replace("\"imports\": []", "\"imports\": [\"Init\"]", StringComparison.Ordinal);
+        var sha = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(singleton)));
+        var scoped = singleton.Replace(RawLeanReportArtifact.Schema, RawLeanReportArtifact.ScopedFactSchema,
+            StringComparison.Ordinal);
+        File.WriteAllText(path, scoped);
+        var selection = Path.Combine(temporary.Path, "protected.json");
+        var scope = LeanReportScope.Create(Snapshot(), [RepoPath.CreateKnown("Trureturing.lean")]);
+        const string variable = "STRATALINT_REPORT_FACT_SELECTION";
+        var previous = Environment.GetEnvironmentVariable(variable);
+        try
+        {
+            File.WriteAllText(selection, System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "lean-report-fact-selection-v1", rows = new Dictionary<string, string> { ["Trureturing"] = sha }
+            }));
+            Environment.SetEnvironmentVariable(variable, selection);
+            var report = RawLeanReportArtifact.ReadFileForScope(path, scope, validateMaterials: true);
+            Assert.Equal(contents, report.Files.Single().Value.Declarations.Single().LoadTypeRepresentation());
+            File.WriteAllText(path, scoped.Replace("\"name\": \"probe\"", "\"name\": \"altered\"", StringComparison.Ordinal));
+            Assert.Throws<FormatException>(() => RawLeanReportArtifact.ReadFileForScope(path, scope, validateMaterials: true));
+            File.WriteAllText(path, scoped);
+            Environment.SetEnvironmentVariable(variable, null);
+            Assert.Throws<FormatException>(() => RawLeanReportArtifact.ReadFileForScope(path, scope, validateMaterials: true));
+        }
+        finally { Environment.SetEnvironmentVariable(variable, previous); }
     }
 
     [Theory]
@@ -85,7 +153,7 @@ public sealed class RawLeanReportArtifactTests
         switch (defect)
         {
             case "missing":
-                bytes = "{\"modules\": [], \"schema\": \"stratalint-scoped-lean-report-v1\"}\n";
+                bytes = "{\"modules\": [], \"schema\": \"stratalint-scoped-lean-report-v2\"}\n";
                 File.Delete(RawLeanReportArtifact.MaterialsPath(path));
                 using (var archive = ZipFile.Open(RawLeanReportArtifact.MaterialsPath(path), ZipArchiveMode.Create)) { }
                 break;
@@ -660,6 +728,18 @@ public sealed class RawLeanReportArtifactTests
             RawLeanReportArtifact.Read(Encoding.UTF8.GetBytes(noncanonical), Snapshot()));
 
         Assert.Contains("canonical", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("", "0x0a", "end-of-file")]
+    [InlineData("\n ", "end-of-file", "0x20")]
+    public void ReaderReportsCanonicalMismatchAtEndOfDocument(string suffix, string expected, string actual)
+    {
+        var body = CanonicalReport.TrimEnd('\n');
+        var bytes = Encoding.UTF8.GetBytes(body + suffix);
+        var mismatch = Encoding.UTF8.GetByteCount(body) + (suffix.Length == 0 ? 0 : 1);
+        var exception = Assert.Throws<FormatException>(() => RawLeanReportArtifact.Read(bytes, Snapshot()));
+        Assert.Contains($"byte {mismatch}: expected {expected}, actual {actual}.", exception.Message);
     }
 
     [Fact]

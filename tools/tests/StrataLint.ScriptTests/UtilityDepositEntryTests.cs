@@ -75,6 +75,10 @@ public sealed class UtilityDepositEntryTests
             """);
         WriteExecutable(root, "dotnet", """
             #!/usr/bin/env bash
+            if [[ ${1:-} == */managed/StrataLint.dll && -f $1 ]]; then
+                shift
+                exec "$UTILITY_TEST_CLI" "$@"
+            fi
             while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
             shift
             exec "$UTILITY_TEST_CLI" "$@"
@@ -82,6 +86,7 @@ public sealed class UtilityDepositEntryTests
         var baseline = Encoding.UTF8.GetString(RequireSuccess(TestProcessRunner.Run("git", ["rev-parse", "HEAD"], root,
             TestBudgets.LeanProcessHangGuard, 8 * 1024 * 1024)).StandardOutput).Trim();
         var result = TestProcessRunner.Run("env", [
+            $"MISE_TRUSTED_CONFIG_PATHS={root}",
             "PATH=" + Path.Combine(root, "bin") + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"),
             "UTILITY_TEST_CLI=" + cli,
             "PLAYBOOK_TEST_CALLS=" + Path.Combine(root, "calls"),

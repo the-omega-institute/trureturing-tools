@@ -22,6 +22,11 @@ lean_exe reportInspector where
   root := `Inspector
   supportInterpreter := true
 
+lean_exe reportWorkspace where
+  root := `ReportWorkspace
+  supportInterpreter := true
+  moreLinkArgs := #["-lLake_shared", "-lleanshared"]
+
 lean_exe inputDiscovery where
   root := `LeanInformationAudit.Contract.InputDiscovery
 
@@ -216,6 +221,7 @@ module_facet judgeInputs (mod : Module) : FilePath := withCurrPackage mod.pkg do
     -- artifacts keep tracing their own compiler exports and source files.
     addTrace (BuildTrace.ofHash (Hash.ofString "stratalint-judge-input-types-v2"))
     let file := root / ".lake/build/lean-inspector" / "judge-inputs" / s!"{mod.name}.json"
+    let classifierInputs := (← getTrace).hash.hex
     buildFileUnlessUpToDate' file do
       observePhase "lake-input-discovery" "start"
       IO.FS.createDirAll file.parent.get!
@@ -224,6 +230,12 @@ module_facet judgeInputs (mod : Module) : FilePath := withCurrPackage mod.pkg do
         args := #[mod.name.toString, mod.oleanFile.toString, file.toString],
         cwd := some root,
         env := (← getWorkspace).augmentedEnvVars }
+      -- Bind the result at classification time. Report-only releases may carry
+      -- this optional evidence without modifying the module ZIP or its trace.
+      let proof := Json.mkObj [("algorithm", Lean.toJson "stratalint-judge-input-types-v2"),
+        ("compiler_inputs", Lean.toJson classifierInputs), ("module", Lean.toJson mod.name.toString),
+        ("projection", ← readJson file)]
+      writeBinFileIfChanged (file.addExtension "classification.json") proof.compress.toUTF8
       observePhase "lake-input-discovery" "finish"
       pure PUnit.unit
     return file
@@ -332,12 +344,13 @@ private def prepareNativeModuleReport (mod : Module) : FetchM (Job PreparedArtif
     observePhase "lake-module-inputs" "finish"
     let ownInputs ← IO.ofExcept (inputs.getObjValAs? (Array Json) "inputs")
     let mut deps := deps
+    let mut tracedExports := exports
     unless ownInputs.isEmpty do
       let some registry := (← getWorkspace).findModule? `LeanInformationAudit.TemplateEnrollment
         | error "IE-C050 reason=incomplete_closure rule=dtr.report_producer"
       let enrollment ← reportState.graphFetch.atomically fun _ =>
         JobM.runFetchM (prebuilt registry.exportInfo.fetch)
-      deps := deps.add enrollment
+      tracedExports := tracedExports.push enrollment
     deps := deps.mix (← inputBinFile mod.leanFile)
     deps := deps.mix (← inputBinFile utility)
     -- Await without mixing: the compiled tool must be current, but its implementation
@@ -348,13 +361,13 @@ private def prepareNativeModuleReport (mod : Module) : FetchM (Job PreparedArtif
     -- Schedule the format input before the callback. Waiting on a freshly
     -- created job inside every callback makes the runtime spawn spare workers.
     let format ← inputBinFile (root / ".lake/build/lean-inspector" / "report-format")
-    (deps.add (Job.mixArray exports) |>.add projection |>.add inspector |>.add format).mapM fun _ => do
+    (deps.add (Job.mixArray tracedExports) |>.add projection |>.add inspector |>.add format).mapM fun _ => do
       observePhase "lake-report-programs-callback" "start"
       -- The compiler reader consumes transitive private values, also
       -- through public imports. Lake's legacy trace follows that same closure;
       -- allTransTrace follows each import's visibility and can omit those values.
-      -- Apply this to the module and every external utility claim.
-      for exportJob in exports do
+      -- Trace the module, its external utility claims, and the registry used for typed inputs.
+      for exportJob in tracedExports do
         let info ← exportJob.await
         addTrace (info.allArtsTrace.mix info.legacyTransTrace)
       addTrace format.getTrace
@@ -489,12 +502,25 @@ script frozenDependencies args do
   let exe ← runBuild (cfg := {outLv := .error, noBuild := true}) do
     let exports ← modules.mapM (·.exportInfo.fetch)
     return (← reportInspector.fetch).add (mixModuleJobs exports)
-  return ← IO.Process.spawn {
+  let root ← repositoryDir ws.root
+  let status ← IO.Process.spawn {
     cmd := exe.toString, args := #["--frozen-dependencies-v1", request, output],
-    cwd := some (← repositoryDir ws.root), env := ws.augmentedEnvVars
+    cwd := some root, env := ws.augmentedEnvVars
+  } >>= (·.wait)
+  unless status == 0 do return status
+  let host := root / "src/D5Checks/portable.py"
+  let portable := if ← host.pathExists then host else root / "src/OmegaChecks/portable.py"
+  -- Older checkouts and standalone tools fixtures have only the official backend.
+  unless ← portable.pathExists do return 0
+  -- Remain within the canonical cache guard for compilation and the paired read.
+  return ← IO.Process.spawn {
+    cmd := "python3",
+    args := #["-B", portable.toString, "--frozen-request", request,
+      "--official-measurement", output, "--inspector", exe.toString, "--frozen-output", output],
+    cwd := some root
   } >>= (·.wait)
 
-private def collectNativeReports (pkg : Package) (config : Json) :
+private def collectNativeReports (pkg : Package) (config : Json) (names : Array String) :
     FetchM (Job (Array ReportArtifact)) := do
   let reportState ← (← fetch <| pkg.facet `reportBatch).await
   -- Shared native dependency jobs compose continuations; no per-miss promise
@@ -508,7 +534,7 @@ private def collectNativeReports (pkg : Package) (config : Json) :
   let mut modules := #[]
   let mut roots := #[]
   let mut seen : Lean.NameSet := {}
-  for name in ← strings config "modules" do
+  for name in names do
     let some mod := (← getWorkspace).findModule? name.toName
       | error s!"registered report module is not in the Lake workspace: {name}"
     modules := modules.push mod
@@ -575,4 +601,27 @@ private def collectNativeReports (pkg : Package) (config : Json) :
 package_facet moduleReports (owner : Package) : Array FilePath := withCurrPackage owner do
   let pkg := (← getWorkspace).root
   let config ← (← fetch <| pkg.facet `reportInputData).await
-  return (← collectNativeReports pkg config).map (·.map (·.path))
+  return (← collectNativeReports pkg config (← strings config "modules")).map (·.map (·.path))
+
+/-- Prepare shard compiler inputs before opening the prebuilt report facets.
+Collect selected members in native batches with the full registered source whitelist. -/
+script shardModuleReports args do
+  let [path] := args | throw <| IO.userError "shardModuleReports requires a request file"
+  let request ← readJson path
+  let names ← strings request "reports"
+  let inputs ← strings request "inputs"
+  let ws ← getWorkspace
+  let modules ← inputs.mapM fun name => do
+    let some mod := ws.findModule? name.toName
+      | throw <| IO.userError s!"unknown report compiler input {name}"
+    return mod
+  runBuild (cfg := {outLv := .error}) do
+    let compiled ← if (request.getObjValAs? Bool "prebuilt").toOption == some true then
+      pure (mixModuleJobs (← modules.mapM fun mod => prebuilt mod.leanArts.fetch))
+    else
+      pure (mixModuleJobs (← modules.mapM (·.leanArts.fetch)))
+    return (compiled.add (← reportInspector.fetch) |>.add (← inputDiscovery.fetch))
+  let _ ← runBuild (cfg := {outLv := .error}) do
+    let config ← (← fetch <| ws.root.facet `reportInputData).await
+    collectNativeReports ws.root config names
+  return 0

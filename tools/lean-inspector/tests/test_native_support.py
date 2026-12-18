@@ -63,7 +63,8 @@ def transport_inspector(source):
     end = source.index('  let store ← state.get', start)
     source = source[:start] + source[end:]
     start = source.index('  let (current, generatedNames, binding, enrollmentErrors) ←')
-    end = source.index('  let row ← inspectData', start)
+    assessment_end = '    else pure (store, #[], empty, #[])\n'
+    end = source.index(assessment_end, start) + len(assessment_end)
     source = source[:start] + ('  let current := store\n'
         '  let generatedNames : Array Name := #[]\n'
         '  let binding := empty\n'
@@ -175,6 +176,19 @@ defaultFacets = ["static"]
         # Even root-selected tests need the mandatory, valid empty Reg package.
         self.copy('Reg/lakefile.toml')
         reg = json.loads((ROOT / 'Reg/lake-manifest.json').read_text())
+        # The fixture already supplies its own interface sources. Bind both
+        # Lake inputs to that checkout even when the host pins a Git release.
+        for package in reg['packages']:
+            if package['name'] == 'leanInspectorInterface' and package['type'] == 'git':
+                interface = '../tools/lean-inspector-interface'
+                package.clear()
+                package.update(type='path', scope='', name='leanInspectorInterface',
+                               dir=interface, inherited=False, configFile='lakefile.toml',
+                               manifestFile='lake-manifest.json')
+                config = self.root / 'Reg/lakefile.toml'
+                prefix, rule = config.read_text().split('name = "leanInspectorInterface"\n')
+                suffix = rule[rule.index('[['):]
+                config.write_text(prefix + f'name = "leanInspectorInterface"\npath = "{interface}"\n\n' + suffix)
         # The fixture root requires the Impl package, so it reaches Reg through
         # `trureturing` as an inherited path entry (the real root requires none).
         reg['packages'] = [p for p in reg['packages'] if p['type'] == 'path'] + [
@@ -207,7 +221,10 @@ defaultFacets = ["static"]
                 '"LeanInformationAudit.ContractInputs", "LeanInformationAudit.Support"]\n'
                 'globs = ["LeanInformationAudit.TemplateEnrollment", "LeanInformationAudit.FixturePins", '
                 '"LeanInformationAudit.ContractInputs", "LeanInformationAudit.Support"]\n')
-        for name in ['Inspector.lean', 'lakefile.lean', 'lake-manifest.json', 'native.py', 'publication.py', 'materials.py', 'build_inputs.py', 'build_work.py']:
+        for name in ['Inspector.lean', 'ReportWorkspace.lean', 'lakefile.lean', 'lake-manifest.json',
+                     'native.py', 'publication.py', 'materials.py', 'build_inputs.py', 'build_work.py',
+                     'cached_roots.py', 'direct_report.py', 'compiled_scope.py', 'independent.py', 'report_trace.py', 'projection_cache.py',
+                     'report_workspace.py', 'program_inputs.py']:
             self.copy('tools/lean-inspector/' + name)
         for name in ['RawArtifacts', 'CompiledMetadata', 'CompiledAxioms', 'Sha256']:
             self.copy('tools/lean-inspector/LeanInformationAudit/' + name + '.lean')
@@ -245,8 +262,11 @@ defaultFacets = ["static"]
                      'tools/scripts/worktree/cache_material.py',
                      'tools/scripts/worktree/lean_cache_release.py', 'tools/scripts/worktree/lean_cache_release_io.py',
                      'tools/scripts/worktree/lean_cache_topology.py',
+                     'tools/scripts/worktree/lean_artifact_inventory.py',
+                     'tools/scripts/worktree/lean_module_shards.py', 'tools/scripts/worktree/lean_compile_layers.py',
+                     'tools/scripts/worktree/lean_release_index.py',
                      'lean-toolchain', 'Makefile',
-                     'tools/scripts/worktree/lean-cache-ensure.sh', 'tools/scripts/worktree/lean-cache-run.sh',
+                     'tools/scripts/worktree/lean-cache-run.sh',
                      'tools/scripts/worktree/lean-git/git',
                      'tools/scripts/report/report-supervisor.sh',
                      'tools/scripts/lib/resource-observation-lib.sh',
@@ -261,7 +281,9 @@ defaultFacets = ["static"]
             + '    print(Path("scope-inputs.json").read_text() if Path("scope-inputs.json").exists() else "[]"); raise SystemExit(0)\n'
             + 'if "lean-utility-input" not in sys.argv: raise SystemExit("unexpected fixture dotnet command")\n'
             + 'with Path("utility-calls").open("a") as out: out.write("call\\n")\n'
-            + 'print(Path("utility.json").read_text())\n')
+            + 'print(Path("utility.json").read_text().rstrip("\\n"))\n'
+            + 'if "--with-scope" in sys.argv:\n'
+            + '    print(Path("scope-inputs.json").read_text().rstrip("\\n") if Path("scope-inputs.json").exists() else "[]")\n')
         (self.root / 'bin/dotnet').chmod(0o755)
         self.utility()
         paths = lambda *names: dict(include=[dict(pattern=n, optional=False) for n in names], exclude=[])
@@ -442,7 +464,7 @@ defaultFacets = ["static"]
                     suite=self.id() if isinstance(self, unittest.TestCase) else type(self).__name__,
                     sequence=sequence, executable=Path(args[0]).name,
                     operations=[arg for arg in args[1:] if arg in
-                        ('lean-cache-ensure', 'lean-report', 'build', 'cache', 'stage', 'unstage', ':moduleReports')],
+                        ('ensure-cache', 'lean-report', 'build', 'cache', 'stage', 'unstage', ':moduleReports')],
                     elapsed_seconds=observation_delta(started, observation_value(time.perf_counter)),
                     reaped_children_cpu_seconds=observation_delta(cpu, observation_value(reaped_children_cpu)),
                     cpu_scope='process-wide-reaped-children-including-observers',
@@ -537,9 +559,19 @@ defaultFacets = ["static"]
             return subprocess.CompletedProcess(args, process.returncode,
                 stdout.read().decode('utf-8', 'replace'), stderr.read().decode('utf-8', 'replace'))
 
+    def run_ensure(self, *, restore_dependencies=False):
+        # The synthetic checkout has its own Inspector sources and no host runtime profile.
+        command = [self.dotnet, str(self.cli), 'ensure-cache']
+        donor = self.env.get('STRATALINT_LEAN_CACHE_DONOR_REPOSITORY')
+        if donor:
+            command.extend(['--donor-repository', donor])
+        if restore_dependencies:
+            command.append('--restore-dependencies')
+        return self.guarded_command(command, cwd=self.root, env=self.env,
+                                    text=True, capture_output=True, timeout=120)
+
     def ensure(self):
-        result = self.guarded_command(['make', 'lean-cache-ensure', 'FULL_BUILD=1'], cwd=self.root, env=self.env,
-            text=True, capture_output=True, timeout=120)
+        result = self.run_ensure()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(next(line.removeprefix('LEAN_CACHE ') for line in result.stdout.splitlines()
                                if line.startswith('LEAN_CACHE ')))
@@ -587,7 +619,7 @@ defaultFacets = ["static"]
             modules = sorted(publication.selection.Selection(self.root).modules())
             utilities = json.loads((self.root / 'utility.json').read_text())
             modules.extend(sorted({entry['claimModule'] for entry in utilities}))
-        programs = ['leanInspector/reportInspector', 'leanInspector/inputDiscovery']
+        programs = ['leanInspector/reportInspector', 'leanInspector/inputDiscovery', 'leanInspector/reportWorkspace']
         if full and (self.root / 'LeanInformationAudit/TemplateEnrollment.lean').is_file():
             programs.append('+LeanInformationAudit.TemplateEnrollment')
         directory = ['-d', workspace] if workspace else []

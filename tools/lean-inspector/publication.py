@@ -276,7 +276,7 @@ def _validate_row(row, archive, available, verified_materials, identities):
 
 
 def validated_rows(report, archive_path, verified_materials=None, *, identities=True,
-                   schema=materials.REPORT_SCHEMA):
+                   schema=materials.REPORT_SCHEMA, trusted=None, required=()):
     """Validate each module and release its certificate and reference map on advance."""
     previous = None
     paths, used = set(), set()
@@ -292,7 +292,20 @@ def validated_rows(report, archive_path, verified_materials=None, *, identities=
                 raise ValueError('invalid or duplicate module/source binding')
             previous = name
             paths.add(path)
-            used.update(_validate_row(row, archive, available, verified_materials, identities))
+            trusted_digest = trusted.get(name) if trusted else None
+            if trusted_digest is not None:
+                if trusted_digest != hashlib.sha256(materials.canonical_json(
+                        dict(schema=materials.REPORT_SCHEMA, modules=[row]))).hexdigest():
+                    raise ValueError('scoped report differs from protected module: ' + name)
+                addresses = {'sha256/' + d['type_sha256'][7:] for d in row['declarations']}
+                if name in required and not addresses <= available:
+                    raise ValueError('missing required scoped material for ' + name)
+                for entry in sorted((addresses & available) - used):
+                    with open_zip_member(archive, archive.getinfo(entry)) as stream:
+                        materials.verify_material(stream, 'sha256:' + entry[7:])
+                used.update(addresses & available)
+            else:
+                used.update(_validate_row(row, archive, available, verified_materials, identities))
             yield row
             del row
         if used != available:
@@ -389,29 +402,46 @@ def publish(report, destination, *, validator):
         destination.parent.mkdir(parents=True, exist_ok=True)
         previous = Path(directory) / 'previous'
         previous.mkdir()
-        backups = {}
-        for suffix in SUFFIXES:
-            path = member(destination, suffix)
-            backup = previous / (destination.name + suffix)
-            if os.path.lexists(path):
-                # Replacements never write through these links. Keep the old
-                # bytes available without copying a second material archive.
-                os.link(path, backup, follow_symlinks=False)
-                backups[suffix] = backup
-        # Publish the validated report last. Concurrent readers fail closed on a
-        # transitional sidecar mismatch; they can never accept a mixed bundle.
-        replaced = []
+        # Different workspaces can explicitly publish into the same directory.
+        # Lock only the short commit, after validation and material I/O.
+        import fcntl
+        directory_fd = os.open(destination.parent, os.O_RDONLY)
         try:
-            for suffix in (*SUFFIXES[1:], ''):
+            fcntl.flock(directory_fd, fcntl.LOCK_EX)
+            install_bundle(staged, destination, previous)
+        finally:
+            os.close(directory_fd)
+
+
+def install_bundle(staged, destination, previous):
+    seal = '.input.attestation'
+    backups = {}
+    for suffix in SUFFIXES:
+        path = member(destination, suffix)
+        if os.path.lexists(path):
+            # A replacement never modifies an inode retained by a backup link.
+            backup = previous / (destination.name + suffix)
+            os.link(path, backup, follow_symlinks=False)
+            backups[suffix] = backup
+    replaced = []
+    try:
+        member(destination, seal).unlink(missing_ok=True)
+        for suffix in SUFFIXES:
+            if suffix != seal:
                 os.replace(member(staged, suffix), member(destination, suffix))
                 replaced.append(suffix)
-        except BaseException:
-            for suffix in reversed(replaced):
-                if suffix in backups:
-                    os.replace(backups[suffix], member(destination, suffix))
-                else:
-                    member(destination, suffix).unlink()
-            raise
+        # A killed writer leaves either an unsealed bundle or a complete one.
+        os.replace(member(staged, seal), member(destination, seal))
+    except BaseException:
+        for suffix in reversed(replaced):
+            if suffix in backups:
+                os.replace(backups[suffix], member(destination, suffix))
+            else:
+                member(destination, suffix).unlink()
+        if seal in backups:
+            os.replace(backups[seal], member(destination, seal))
+        raise
+
 
 if __name__ == '__main__':
     raise SystemExit('For scoped verification, use lean-report-input.sh verify-scoped.')

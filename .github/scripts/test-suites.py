@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 
 
@@ -12,7 +13,6 @@ STANDALONE = (
     "StrataLint.CliIntegration.Tests",
     "StrataLint.Configuration.Tests",
     "StrataLint.Engineering.Tests",
-    "StrataLint.HeaderScript.Tests",
     "StrataLint.ReportSupervisor.Tests",
     "StrataLint.ResourceObservation.Tests",
     "StrataLint.Rules.Tests",
@@ -20,6 +20,10 @@ STANDALONE = (
     "StrataLint.TestEvidence.Tests",
     "Trureturing.Truth.Tests",
 )
+
+PREPARED_PROJECTS = frozenset(("StrataLint.Engineering.Tests", "StrataLint.TestEvidence.Tests"))
+
+PERFORMANCE_GOALS = Path(__file__).with_name("ci-performance.json")
 
 FOURIER_MODULES = ("D5.S3.Fourier.IntegerCharacterCoercivity",
                    "D5.S3.TotalVariation.PrimitiveBridgeCancellation")
@@ -51,15 +55,27 @@ def check(*arguments):
 def standalone():
     check(sys.executable, ".github/scripts/test-preview-source.py")
     check(sys.executable, ".github/scripts/test-adopt-tools.py")
-    check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/worktree",
+    check(sys.executable, "-B", ".github/scripts/test-request-cgroup.py")
+    check(sys.executable, "-B", ".github/scripts/truth_release/test_report.py")
+    check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/worktree-tests",
           "-p", "test_lean_compile_layers.py")
+    # Protocol fixtures run without a consumer checkout. The DAG test uses a
+    # real, pinned, zero-dependency Lake project.
+    install_lean()
+    for suite in ("test_lean_cache_generation.py", "test_lean_generation_*.py"):
+        check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/generation-tests", "-p", suite)
+    check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/worktree-tests", "-p", "test_lean_module_*.py")
     for name in STANDALONE:
-        check("bash", "tools/scripts/dotnet-test.sh", "--project-assembly",
-              f"tools/tests/{name}/{name}.csproj", "--no-build")
+        if name in PREPARED_PROJECTS:
+            assembly = Path("tools/tests") / name / "bin/Release/net10.0" / (name + ".dll")
+            check("mise", "--quiet", "-C", ".github/admission-projects", "exec", "--", "/usr/bin/env",
+                  "-C", str(Path.cwd()), "trureturing-admission", "project-test", "--built-assembly", str(assembly))
+        else:
+            test_project(name, "--no-build")
     for proof in ("banned-api-proof", "capability-proof"):
         check("make", "-C", "tools", "compile-proof", f"PROOF={proof}")
-    check("bash", "tools/scripts/agent/integration-mirror-test.sh")
-    check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/lean-fork-contribute/tests")
+    check("bash", ".github/scripts/standalone-git-tests/integration-mirror-test.sh")
+    check(sys.executable, "-m", "unittest", "discover", "-s", ".github/scripts/standalone-git-tests", "-p", "test_check.py")
 
 
 LEAN_PROJECT = "StrataLint.Lean.Tests"
@@ -70,6 +86,7 @@ LEAN_CLASSES = {
     "scoped": ("LeanReportScopedTests", "InspectorNativeInterfaceTests"),
     "modules": ("InspectorNativeModuleCacheTests", "InspectorNativeInvalidationTests"),
 }
+EVIDENCE_PREPARED = os.environ.get("CI_DOTNET_EVIDENCE_PREPARED") == "1"
 
 
 def install_lean():
@@ -78,8 +95,33 @@ def install_lean():
 
 
 def test_project(name, *args):
-    check("bash", "tools/scripts/dotnet-test.sh", "--project-assembly",
-          f"tools/tests/{name}/{name}.csproj", *args)
+    global EVIDENCE_PREPARED
+    inherited = os.environ.get("CI_DOTNET_EVIDENCE_PREPARED")
+    try:
+        if EVIDENCE_PREPARED:
+            os.environ["CI_DOTNET_EVIDENCE_PREPARED"] = "1"
+        else:
+            os.environ.pop("CI_DOTNET_EVIDENCE_PREPARED", None)
+        check("bash", "tools/scripts/dotnet-test.sh", "--project-assembly",
+              f"tools/tests/{name}/{name}.csproj", *args)
+        EVIDENCE_PREPARED = True
+    finally:
+        if inherited is None:
+            os.environ.pop("CI_DOTNET_EVIDENCE_PREPARED", None)
+        else:
+            os.environ["CI_DOTNET_EVIDENCE_PREPARED"] = inherited
+
+
+PLAYBOOK_CONSUMERS = {"StrataLint.PlaybookScript.Tests", "StrataLint.ScriptTests", "StrataLint.Tests"}
+
+
+def selected_projects(shard):
+    if shard not in {"0", "1", "2", "3"}:
+        raise ValueError(f"unknown consumer fixture shard {shard}")
+    dedicated = {ARCHITECTURE_PROJECT, TEMPLATE_PROJECT, LEAN_PROJECT}
+    return sorted(p.stem for p in Path("tools/tests").glob("*/*.csproj")
+                  if p.stem not in STANDALONE and p.stem not in dedicated
+                  and ET.parse(p).findtext(".//IsTestProject") == "true")[int(shard)::4]
 
 
 def contract(shard):
@@ -100,9 +142,17 @@ def contract(shard):
     elif shard == "frozen":
         install_lean()
         check("lake", "exe", "cache", "get", "Mathlib.Data.Nat.Prime.Basic")
-        check(sys.executable, "-B", "tools/tests/StrataLint.Lean.Tests/FrozenDependencies/run.py")
+        # Keep the host as the working directory for Lake, the ledger and its frozen state.
+        candidate = Path(__file__).resolve().parents[2]
+        check(sys.executable, "-B", str(candidate / "tools/tests/StrataLint.Lean.Tests/FrozenDependencies/run.py"))
     elif shard in LEAN_CLASSES or shard == "remaining":
         install_lean()
+        if shard == "scoped":
+            for suite in ("test_report_trace.py", "test_report_workspace.py", "test_program_inputs.py",
+                          "test_cached_roots.py"):
+                check(sys.executable, "-B", str(Path(__file__).with_name("scoped-report-tests").resolve() / suite), "-v")
+            check(sys.executable, "-B", "-m", "unittest", "discover", "-s",
+                  str(Path(__file__).with_name("worktree-tests").resolve()), "-p", "test_restore_observations.py")
         if shard == "remaining":
             # The complement also runs newly added tests in this assembly.
             filters = (f"FullyQualifiedName!~.{name}." for group in LEAN_CLASSES.values() for name in group)
@@ -111,27 +161,63 @@ def contract(shard):
             expression = "|".join(f"FullyQualifiedName~.{name}." for name in LEAN_CLASSES[shard])
         test_project(LEAN_PROJECT, "--filter", expression)
     else:
-        if shard not in {"0", "1", "2", "3"}:
-            raise ValueError(f"unknown consumer fixture shard {shard}")
-        dedicated = {ARCHITECTURE_PROJECT, TEMPLATE_PROJECT, LEAN_PROJECT}
-        selected = sorted(p.stem for p in Path("tools/tests").glob("*/*.csproj")
-                          if p.stem not in STANDALONE and p.stem not in dedicated
-                          and ET.parse(p).findtext(".//IsTestProject") == "true")[int(shard)::4]
+        selected = selected_projects(shard)
         if shard == "0" or {"StrataLint.Cache.Native.Tests", "StrataLint.ScriptTests", "StrataLint.Tests"}.intersection(selected):
             install_lean()
         for name in selected:
             test_project(name)
         if shard == "0":
-            check(sys.executable, "-B", "tools/scripts/worktree/test_lean_release_volumes.py")
+            check(sys.executable, "-B", str(Path(__file__).with_name("worktree-tests").resolve() / "test_lean_release_volumes.py"))
             check("make", "-C", "tools", "selftest")
-            check("bash", "tools/scripts/workflow/ci-entry-test.sh")
-            check(sys.executable, "-m", "unittest", "discover", "-s", "tools/scripts/workflow", "-p", "test_ci_*.py")
+            check("bash", str(Path(__file__).with_name("test-ci-entry.sh").resolve()))
+            check(sys.executable, "-m", "unittest", "discover", "-s",
+                  str(Path(__file__).with_name("workflow-tests").resolve()), "-p", "test_ci_*.py")
+
+
+def performance_key(arguments):
+    if arguments == ["standalone"]:
+        return "standalone"
+    if len(arguments) == 2 and arguments[0] == "contract":
+        return "contract:frozen" if arguments[1] == "frozen" else "contract"
+    return None
+
+
+def report_performance(key, elapsed):
+    goals = json.loads(PERFORMANCE_GOALS.read_text())
+    target = goals["targets"][key]
+    status = "within-target" if elapsed <= target["target_seconds"] else "over-target"
+    if elapsed > target["budget_seconds"]:
+        status = "over-budget"
+    print(
+        "CI_PERFORMANCE "
+        f"name={key} elapsed_seconds={elapsed:.1f} "
+        f"target_seconds={target['target_seconds']} "
+        f"budget_seconds={target['budget_seconds']} status={status}",
+        flush=True,
+    )
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as stream:
+            stream.write("### CI performance\n\n| Suite | Elapsed | Target | Budget | Status |\n")
+            stream.write("| --- | ---: | ---: | ---: | --- |\n")
+            stream.write(
+                f"| `{key}` | {elapsed:.1f}s | {target['target_seconds']}s | "
+                f"{target['budget_seconds']}s | {status} |\n"
+            )
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["standalone"]:
-        standalone()
-    elif len(sys.argv) == 3 and sys.argv[1] == "contract":
-        contract(sys.argv[2])
-    else:
+    if len(sys.argv) == 3 and sys.argv[1] == "playbook-consumer":
+        print("required=" + str(bool(PLAYBOOK_CONSUMERS.intersection(selected_projects(sys.argv[2])))).lower())
+        sys.exit(0)
+    key = performance_key(sys.argv[1:])
+    if key is None:
         sys.exit("usage: test-suites.py standalone | contract SHARD")
+    started = time.monotonic()
+    try:
+        if sys.argv[1:] == ["standalone"]:
+            standalone()
+        else:
+            contract(sys.argv[2])
+    finally:
+        report_performance(key, time.monotonic() - started)

@@ -2,12 +2,192 @@ using System.Text;
 using System.Text.Json;
 using StrataLint.Cli;
 using StrataLint.Engine;
+using StrataLint.Runtime;
 
 namespace StrataLint.Tests;
 
 [Collection("Lean cache environment")]
 public sealed partial class LeanCacheEnsureCommandTests
 {
+    [Theory]
+    [InlineData(true, "missing", "Missing prebuilt Git dependency leanInspectorInterface")]
+    [InlineData(true, "wrong-head", "is not checked out")]
+    [InlineData(true, "wrong-shape", "Reg workspace check failed")]
+    [InlineData(true, "duplicate", "invalid trureturing-reg-workspace check response")]
+    [InlineData(true, "owner-error", "stale override")]
+    [InlineData(true, "edited", "interface bytes differ from the pin")]
+    [InlineData(true, "wrong-inventory-revision", "inventory selected a different revision")]
+    [InlineData(true, "matching", null)]
+    [InlineData(false, "edited", "interface bytes differ from the pin")]
+    [InlineData(false, "missing", null)]
+    [InlineData(false, "materialized-edited", "interface bytes differ from the pin")]
+    public void GuardedLakeUsesTheInventoriedInterfaceRevision(bool prebuilt, string scenario, string? expected)
+    {
+        const string inventory = "/fixture/bin/trureturing-interface-inventory";
+        using var repository = new TemporaryDirectory();
+        var root = repository.Path;
+        InitializeRepository(root);
+        var config = Path.Combine(root, ".config/mise/conf.d");
+        Directory.CreateDirectory(config);
+        File.WriteAllText(Path.Combine(config, "reg-workspace.toml"), "");
+        var installLock = Path.Combine(root, "build", "tools-releases", "install.lock");
+        var packages = Path.Combine(root, ".lake", "packages");
+        Directory.CreateDirectory(Path.Combine(packages, "mathlib", ".git"));
+        var checkout = Path.Combine(packages, "leanInspectorInterface");
+        var needsMaterialization = scenario is "missing" or "materialized-edited";
+        if (!needsMaterialization)
+            Directory.CreateDirectory(Path.Combine(checkout, ".git"));
+        var revision = new string('a', 40);
+        var mathlib = ReadPins(root).MathlibRevision;
+        const string owner = "/fixture/bin/trureturing-reg-workspace";
+        var runner = new ScriptedWorktreeProcessRunner(new RecordingWorktreeProcessRunner(), (file, args, directory) =>
+        {
+            if (file == "env")
+            {
+                Assert.Equal([
+                    "MISE_OVERRIDE_CONFIG_FILENAMES=reg-workspace.toml",
+                    $"MISE_CEILING_PATHS={Path.GetDirectoryName(config)}",
+                    "mise", "-C", config, "which", "trureturing-reg-workspace", "--tool", "http:trureturing-reg-workspace",
+                ], args);
+                return Output(owner);
+            }
+            if (file == owner)
+            {
+                Assert.Equal(["check", root], args);
+                Assert.Throws<IOException>(() => File.Open(installLock, FileMode.Open, FileAccess.Write, FileShare.None));
+                using var guard = LeanCacheWriterGuard.TryAcquire(Path.Combine(root, ".lake"));
+                Assert.Null(guard);
+                return scenario switch
+                {
+                    "wrong-shape" => Output("[]"),
+                    "duplicate" => Output($$"""{"leanInspectorInterface":"{{revision}}","leanInspectorInterface":"{{revision}}"}"""),
+                    "owner-error" => new ProcessOutput(1, [], Encoding.UTF8.GetBytes("stale override")),
+                    _ => Output($$"""{"leanInspectorInterface":"{{revision}}"}"""),
+                };
+            }
+            if (file == "git")
+                return Output(directory == checkout
+                    ? (scenario == "wrong-head" ? new string('b', 40) : revision)
+                    : mathlib);
+            if (file == (prebuilt ? "python3" : inventory))
+            {
+                if (prebuilt)
+                    Assert.Equal(["-B", Path.Combine(root, "tools/lean-inspector/native.py"), "prebuilt-interface-inventory",
+                        inventory, root], args);
+                else
+                    Assert.Equal([root], args);
+                Assert.Throws<IOException>(() => File.Open(installLock, FileMode.Open, FileAccess.Write, FileShare.None));
+                Assert.Null(LeanCacheWriterGuard.TryAcquire(Path.Combine(root, ".lake")));
+                Assert.True(Directory.Exists(Path.Combine(checkout, ".git")));
+                return scenario switch
+                {
+                    "edited" or "materialized-edited" => new ProcessOutput(1, [],
+                        Encoding.UTF8.GetBytes("interface bytes differ from the pin")),
+                    "wrong-inventory-revision" => Output($$"""{"revision":"{{new string('b', 40)}}"}"""),
+                    _ => Output($$"""{"revision":"{{revision}}"}"""),
+                };
+            }
+            if (file == "lake")
+            {
+                Assert.Throws<IOException>(() => File.Open(installLock, FileMode.Open, FileAccess.Write, FileShare.None));
+                Assert.Equal(["-d", "Reg", "env", "true"], args);
+                Assert.False(prebuilt);
+                Assert.True(needsMaterialization);
+                Directory.CreateDirectory(Path.Combine(checkout, ".git"));
+                return Output("");
+            }
+            if (file == "dependent-lake")
+                return Output("");
+            return null;
+        });
+        var arguments = prebuilt ? new[] { "--prebuilt", "--", "dependent-lake" } : ["--", "dependent-lake"];
+        var environment = new Dictionary<string, string>
+        {
+            ["FULL_BUILD"] = "0",
+            ["TRURETURING_INTERFACE_INVENTORY"] = inventory,
+        };
+        var previous = environment.Keys.ToDictionary(name => name, Environment.GetEnvironmentVariable);
+        CommandResult result;
+        try
+        {
+            foreach (var (name, value) in environment) Environment.SetEnvironmentVariable(name, value);
+            result = LeanCacheEnsureCommand.RunWithWriter(root, arguments,
+                runner, new RecordingDirectoryCloner(), FileSystemLeanCacheStateProbe.Instance,
+                _ => throw new InvalidOperationException("scoped admission does not read cold consent"));
+        }
+        finally
+        {
+            foreach (var (name, value) in previous) Environment.SetEnvironmentVariable(name, value);
+        }
+        using var remediation = File.Open(installLock, FileMode.Open, FileAccess.Write, FileShare.None);
+        if (expected is null)
+        {
+            Assert.True(result.Success, result.Error);
+            Assert.Equal([prebuilt ? "python3" : inventory, "dependent-lake"],
+                runner.Invocations.TakeLast(2).Select(call => call.FileName));
+        }
+        else
+        {
+            Assert.False(result.Success);
+            Assert.Contains(expected, result.Error);
+            Assert.DoesNotContain(runner.Invocations, call => call.FileName == "dependent-lake");
+        }
+
+        static ProcessOutput Output(string value) => new(0, Encoding.UTF8.GetBytes(value), []);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void ExplicitControllerCannotHideTheSourcesWorkspacePin(bool prebuilt, bool declaresOwner)
+    {
+        using var repository = new TemporaryDirectory();
+        using var controller = new TemporaryDirectory();
+        var root = repository.Path;
+        InitializeRepository(root);
+        var config = Path.Combine(root, ".config/mise/conf.d");
+        Directory.CreateDirectory(config);
+        if (declaresOwner)
+            File.WriteAllText(Path.Combine(config, "reg-workspace.toml"), "");
+        Directory.CreateDirectory(Path.Combine(root, ".lake/packages/mathlib/.git"));
+        var mathlib = ReadPins(root).MathlibRevision;
+        var runner = new ScriptedWorktreeProcessRunner(new RecordingWorktreeProcessRunner(), (file, _, _) => file switch
+        {
+            "git" => new ProcessOutput(0, Encoding.UTF8.GetBytes(mathlib), []),
+            "dependent-lake" => new ProcessOutput(0, [], []),
+            _ => throw new InvalidOperationException($"Unexpected command {file}"),
+        });
+        var previousController = Environment.GetEnvironmentVariable("TRURETURING_REG_CONFIG_DIR");
+        var previousFullBuild = Environment.GetEnvironmentVariable("FULL_BUILD");
+        try
+        {
+            Environment.SetEnvironmentVariable("TRURETURING_REG_CONFIG_DIR", controller.Path);
+            Environment.SetEnvironmentVariable("FULL_BUILD", "0");
+            var arguments = prebuilt ? new[] { "--prebuilt", "--", "dependent-lake" } : ["--", "dependent-lake"];
+            var result = LeanCacheEnsureCommand.RunWithWriter(root, arguments, runner, new RecordingDirectoryCloner());
+            if (declaresOwner)
+            {
+                Assert.False(result.Success);
+                Assert.Contains($"Missing declared Reg workspace pin: {Path.Combine(controller.Path, "reg-workspace.toml")}", result.Error);
+                Assert.Empty(runner.Invocations);
+                Assert.True(File.Exists(Path.Combine(root, "build/tools-releases/install.lock")));
+            }
+            else
+            {
+                Assert.True(result.Success, result.Error);
+                Assert.Equal("dependent-lake", runner.Invocations[^1].FileName);
+                Assert.False(Directory.Exists(Path.Combine(root, "build/tools-releases")));
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("TRURETURING_REG_CONFIG_DIR", previousController);
+            Environment.SetEnvironmentVariable("FULL_BUILD", previousFullBuild);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

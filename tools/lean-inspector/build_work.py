@@ -9,9 +9,29 @@ import sys
 import subprocess
 import uuid
 import tempfile
+from contextlib import contextmanager
+import time
 
 BUILT = re.compile(r'^[^\s]+ \[[0-9]+/[0-9]+\](?: \(Optional\))? Built ([^\s:]+)')
 COMPLETED = re.compile(r'^Build completed successfully \([0-9]+ jobs?\)\.$', re.MULTILINE)
+
+
+@contextmanager
+def scoped_phase(path, phase):
+    """Record nested wall time independently of report acceptance."""
+    started = time.monotonic_ns()
+    success = False
+    try:
+        yield
+        success = True
+    finally:
+        if path:
+            try:
+                with Path(path).open('a', encoding='utf-8') as stream:
+                    stream.write(json.dumps(dict(phase=phase, boundary='duration', success=success,
+                                                 elapsed_ns=time.monotonic_ns() - started)) + '\n')
+            except OSError:
+                print('LEAN_INSPECTOR_TIMING_UNAVAILABLE phase=' + phase, file=sys.stderr)
 
 
 def observations(logs, phases):
@@ -26,7 +46,9 @@ def observations(logs, phases):
             boundary = row['boundary']
             if boundary not in ('duration', 'start', 'finish'):
                 continue
-            item = timing.setdefault(row['phase'], dict(started=0, finished=0, elapsed_ns=0))
+            item = timing.setdefault(row['phase'], dict(started=0, finished=0, failed=0, elapsed_ns=0))
+            if row.get('success') is False:
+                item['failed'] += 1
             if boundary == 'duration':
                 item['started'] += 1
                 item['finished'] += 1

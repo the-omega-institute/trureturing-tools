@@ -21,7 +21,8 @@ class SharedArtifactCacheTests(unittest.TestCase):
                        STRATALINT_LEAN_PRODUCER_DLL=str(ROOT / 'tools/StrataLint.Lean/bin/Release/net10.0/StrataLint.Lean.dll'),
                        COMPILE_LOG=str(compile_log), MATHLIB_NO_CACHE_ON_UPDATE='1', GIT_ALLOW_PROTOCOL='file')
             for var in ('MAKEFLAGS', 'MAKELEVEL', 'STRATALINT_WARM_DONOR', 'FULL_BUILD',
-                        'STRATALINT_ACCEPT_COLD_BUILD', 'STRATALINT_LEAN_CACHE_DONOR_REPOSITORY'):
+                        'STRATALINT_ACCEPT_COLD_BUILD', 'STRATALINT_LEAN_CACHE_DONOR_REPOSITORY',
+                        'TRURETURING_REG_CONFIG_DIR'):
                 env.pop(var, None)
 
             def call(directory, *args):
@@ -103,6 +104,7 @@ class SharedArtifactCacheTests(unittest.TestCase):
             make(main, 'lean', 'LEAN_TARGETS=Fixture')
             self.assertEqual(['Support', 'Fixture'], compile_log.read_text().splitlines())
             self.assertFalse(snapshot())
+            self.assertEqual('', call(main, 'git', 'status', '--porcelain', '--untracked-files=normal'))
             compile_log.write_text('')
             result = make(main, 'warm-donor', 'FULL_BUILD=1', 'LEAN_TARGETS=Fixture')
             self.assertIn('"status":"warmed"', result)

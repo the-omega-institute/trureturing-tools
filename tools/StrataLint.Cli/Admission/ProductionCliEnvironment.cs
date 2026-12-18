@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
+using System.Text;
 using System.Text.Json;
 using StrataLint.Engine;
+using StrataLint.Runtime;
 using StrataLint.Scribe;
 
 namespace StrataLint.Cli;
@@ -76,6 +78,8 @@ internal interface IRepositoryGateway
     /// Reads selected paths and the FILEMAP inputs and link referents needed to validate them.
     RawRepositorySnapshot ReadRevision(string revision, IReadOnlyList<string> paths) =>
         throw new InvalidOperationException("scoped revision reads are not supported by this gateway");
+
+    IReadOnlySet<string>? ChangedPathsBetween(string fromCommit, string toCommit) => null;
 
     RawChangeSet ReadCurrentChanges();
 
@@ -258,6 +262,20 @@ internal sealed partial class ProductionCliEnvironment : ICliEnvironment
                 return new CommandResult(false, string.Empty, "USAGE: StrataLint selftest\n");
             }
 
+            const string profile = "Meta/admission-selftest";
+            if (!Path.Exists(Path.Combine(repositoryRoot, RepositoryRules.TowerManifestPath))
+                && File.Exists(Path.Combine(repositoryRoot, profile, "mise.toml"))
+                && ToolsRelease.Current(repositoryRoot) is { } release
+                && !release.Files.ContainsKey(RepositoryRules.TowerManifestPath))
+            {
+                var result = BoundedProcessRunner.Run("mise",
+                    ["--quiet", "-C", profile, "exec", "http:trureturing-admission", "--",
+                     "/usr/bin/env", "-C", repositoryRoot, "trureturing-admission", "selftest"],
+                    repositoryRoot, BoundedProcessRunner.HangDetectionBudget, 1024 * 1024);
+                return new CommandResult(result.ExitCode == 0, Encoding.UTF8.GetString(result.StandardOutput),
+                    Encoding.UTF8.GetString(result.StandardError), result.ExitCode);
+            }
+
             var fileMap = LoadPolicy();
             var probe = new ManifestSyntax("D5", "F", "Carrier", "Probe", "G", string.Empty, "lean", string.Empty, null);
             var route = RouteEngine.Route(fileMap.Policy, probe);
@@ -320,9 +338,6 @@ internal sealed partial class ProductionCliEnvironment : ICliEnvironment
 
     public ExplicitCommandResult TruthRelease(IReadOnlyList<string> arguments) =>
         TruthReleaseCommand.Run(repository, arguments);
-
-    public CommandResult CleanLanes(IReadOnlyList<string> arguments) =>
-        CleanLanesCommand.Run(repositoryRoot, arguments, TimeProvider.System.GetUtcNow());
 
     public CommandResult Worktree(IReadOnlyList<string> arguments) =>
         WorktreeCommand.Run(repositoryRoot, arguments);

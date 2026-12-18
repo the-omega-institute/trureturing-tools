@@ -1,3 +1,4 @@
+using System.Text;
 using StrataLint.EngineeringScope;
 using static StrataLint.TestSupport.TestExecutable;
 
@@ -6,6 +7,37 @@ namespace StrataLint.LeanCacheScript.Tests;
 [Collection("Lean cache environment")]
 public sealed class LeanCacheRunScriptTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ManagedLauncherChecksInstallLockBeforeReadingAdapter(bool prebuilt)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var fixture = new TemporaryDirectory();
+        var root = fixture.Path;
+        const string relativeScript = "tools/scripts/worktree/lean-cache-run.sh";
+        var script = Path.Combine(root, relativeScript);
+        Directory.CreateDirectory(Path.GetDirectoryName(script)!);
+        File.Copy(Path.Combine(TestRepositoryLayout.FindRoot(), relativeScript), script);
+        Directory.CreateDirectory(Path.Combine(root, "Meta"));
+        File.WriteAllText(Path.Combine(root, "Meta/tools-release.json"), "{}");
+        var cache = Directory.CreateDirectory(Path.Combine(root, "build/tools-releases"));
+        var installLock = Path.Combine(cache.FullName, "install.lock");
+        string[] arguments = prebuilt ? [script, "--prebuilt", "true"] : [script, "true"];
+
+        using (File.Open(installLock, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
+        {
+            var busy = TestProcessRunner.Run("/bin/bash", arguments, root, TestBudgets.ScriptProcessHangGuard, 65536);
+            Assert.Equal(2, busy.ExitCode);
+            Assert.Contains("tools installation guard is busy", Encoding.UTF8.GetString(busy.StandardError));
+        }
+
+        var missing = TestProcessRunner.Run("/bin/bash", arguments, root, TestBudgets.ScriptProcessHangGuard, 65536);
+        Assert.Equal(2, missing.ExitCode);
+        Assert.Contains("reader Git adapter is absent", Encoding.UTF8.GetString(missing.StandardError));
+        using var repair = File.Open(installLock, FileMode.Open, FileAccess.Write, FileShare.None);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -93,6 +125,7 @@ public sealed class LeanCacheRunScriptTests
 
         Assert.Equal(97, result.ExitCode);
         Assert.False(File.Exists(wrappedMarker));
+        Assert.False(Directory.Exists(Path.Combine(repository, "build")));
         Assert.Equal(
             new[]
             {

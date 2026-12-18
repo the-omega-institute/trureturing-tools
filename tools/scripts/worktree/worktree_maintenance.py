@@ -8,18 +8,21 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import plistlib
 import shutil
 import stat
 import subprocess
 import sys
+import tempfile
+import tomllib
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Nested adapters must share the script entry point's reentrant lock state.
 if __name__ == "__main__":
     sys.modules["worktree_maintenance"] = sys.modules[__name__]
-from worktree_protocol import GitFailure, common, inventory
+from worktree_protocol import GitFailure, common, git, inventory
 
 _HELD = ContextVar("worktree_maintenance_locks", default={})
 INTERVAL_SECONDS = 900
@@ -118,6 +121,77 @@ def run(source):
         return dict(event="worktree_maintenance", status="busy", requests_consumed=0)
 
 
+PROVIDER_CONFIG = ".chrono-harness/worktree-maintenance.json"
+WORKTREE_PIN = ".config/mise/conf.d/chrono-worktree.toml"
+
+
+def pinned_worker(anchor):
+    if os.environ.get("WORKTREE_CLEANUP") == "legacy":
+        return None
+    head = git(anchor, "rev-parse", "--verify", "HEAD").stdout.decode().strip()
+    if not git(anchor, "ls-tree", "-z", head, "--", PROVIDER_CONFIG).stdout:
+        return None
+    provider = json.loads(git(anchor, "show", head + ":" + PROVIDER_CONFIG).stdout)
+    if provider != {"provider": "chrono-worktree", "pin": WORKTREE_PIN}:
+        raise ValueError("unsupported host maintenance provider")
+    pin = tomllib.loads(git(anchor, "show", head + ":" + WORKTREE_PIN).stdout.decode())
+    platforms = {("Darwin", "arm64"): "macos-arm64", ("Linux", "x86_64"): "linux-x64"}
+    key = platforms.get((platform.system(), platform.machine()))
+    if key is None:
+        raise ValueError("unsupported maintenance worker platform")
+    tool = pin["tools"]["http:chrono-worktree"]
+    checksum = tool["platforms"][key]["checksum"]
+    version = tool["version"]
+    if tool["bin"] != "chrono-worktree" or not checksum.startswith("sha256:"):
+        raise ValueError("invalid maintenance worker pin")
+    selection = "http:chrono-worktree@" + version
+    subprocess.run(["mise", "install", selection], cwd=anchor, check=True, stdout=sys.stderr)
+    path = subprocess.check_output(["mise", "which", "chrono-worktree", "--tool", selection],
+                                   cwd=anchor, text=True).strip()
+    return Path(path), checksum[7:]
+
+
+def verified_worker(anchor, runtime):
+    selected = pinned_worker(anchor)
+    if selected is None:
+        return None
+    binary, digest = selected
+    runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=runtime, delete=False) as output:
+        temporary = Path(output.name)
+    try:
+        shutil.copyfile(binary, temporary)
+        with temporary.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise ValueError("maintenance worker bytes differ from the committed pin")
+        temporary.chmod(0o700)
+        worker = runtime / ("chrono-worktree-" + digest)
+        temporary.replace(worker)
+        return [str(worker), "host-maintenance", "--host-root", str(anchor)]
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def run_selected(source):
+    anchor = Path(inventory(source)[0]["worktree"]).resolve()
+    command = verified_worker(anchor, directory(anchor) / "runtime")
+    if command is None:
+        return run(source)
+    result = subprocess.run(command, cwd=anchor, capture_output=True, text=True)
+    if not result.stdout:
+        raise ValueError(result.stderr.strip() or "maintenance worker produced no result")
+    report = json.loads(result.stdout)
+    if result.returncode:
+        status = "failed"
+    elif report.get("round_started"):
+        status = "succeeded"
+    else:
+        status = "busy"
+    return dict(event="worktree_maintenance", status=status, items=report.get("items", []),
+                requests_consumed=report.get("requests_consumed", 0),
+                report_path=report.get("report_path"), error=report.get("error"))
+
+
 def _service_identity(root):
     return "org.trureturing.worktree-maintenance." + hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
 
@@ -141,16 +215,18 @@ def install(source):
     runtime = root / "runtime"
     runtime.mkdir(mode=0o700, exist_ok=True)
     code = Path(__file__).resolve().parent
-    # Every installed module has a tracked source; only this active projection is kept.
     with lease(source):
-        for name in ("worktree_maintenance", "worktree_protocol", "worktree_pool",
-                     "worktree_preservation", "worktree_agent_state", "worktree_publication"):
-            temporary = runtime / (name + ".py.new")
-            shutil.copyfile(code / (name + ".py"), temporary)
-            temporary.replace(runtime / (name + ".py"))
-        shutil.copyfile(code.parent / "maintenance_log.py", runtime / "maintenance_log.py")
-    command = [sys.executable, "-B", str(runtime / "worktree_maintenance.py"),
-               "--source", str(anchor), "run"]
+        command = verified_worker(anchor, runtime)
+        provider = "chrono-worktree" if command else "legacy"
+        if command is None:
+            for name in ("worktree_maintenance", "worktree_protocol", "worktree_pool",
+                         "worktree_preservation", "worktree_agent_state", "worktree_publication"):
+                temporary = runtime / (name + ".py.new")
+                shutil.copyfile(code / (name + ".py"), temporary)
+                temporary.replace(runtime / (name + ".py"))
+            shutil.copyfile(code.parent / "maintenance_log.py", runtime / "maintenance_log.py")
+            command = [sys.executable, "-B", str(runtime / "worktree_maintenance.py"),
+                       "--source", str(anchor), "run-installed-legacy"]
     if sys.platform == "darwin":
         domain = "gui/" + str(os.getuid())
         target = domain + "/" + label
@@ -184,6 +260,7 @@ def install(source):
                        scope="user-session")
     else:
         raise OSError("maintenance service requires launchd or systemd --user")
+    service["provider"] = provider
     _write_json(root / "service.json", service)
     return dict(status="installed", **service, notification=notify(source))
 
@@ -207,7 +284,7 @@ def uninstall(source):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Path.cwd())
-    parser.add_argument("action", choices=("notify", "run", "install", "uninstall", "status"))
+    parser.add_argument("action", choices=("notify", "run", "run-installed-legacy", "install", "uninstall", "status"))
     options = parser.parse_args(argv)
     try:
         if options.action == "status":
@@ -217,11 +294,15 @@ def main(argv=None):
                           last_run=json.loads((root / "status.json").read_text())
                           if (root / "status.json").exists() else None,
                           pending=len(list((root / "requests").glob("*"))))
+        elif options.action == "run":
+            result = run_selected(options.source)
+        elif options.action == "run-installed-legacy":
+            result = run(options.source)
         else:
             result = globals()[options.action](options.source)
         print(json.dumps(result), flush=True)
         return 1 if result.get("status") in ("failed", "unavailable") else 0
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, GitFailure) as error:
         print(json.dumps(dict(status="failed", reason=str(error))), file=sys.stderr, flush=True)
         return 1
 

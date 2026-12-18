@@ -7,38 +7,23 @@ namespace StrataLint.Cache.Tests;
 public sealed class LeanCachePublishTests
 {
     [Fact]
-    public void PrPreparationActivatesOnlyForSourceHeadOrActualMerge()
+    public void PrPreparationActivatesOnlyForSourceHeadOrActualMerge() => Run("pr");
+
+    [Fact]
+    public void ActionsSeedsValidateRestoreAndSnapshotMaterial() => Run("snapshot");
+
+    [Fact]
+    public void ActionsInputPartitionUsesPinnedGenerationAndElanKey() => Run("partition");
+
+    private static void Run(string suite)
     {
         if (OperatingSystem.IsWindows()) return;
         var root = TestRepositoryLayout.FindRoot();
-        var result = EngineeringProcess.Process(root, "python3", ["-B",
-            Path.Combine(root, "tools/tests/StrataLint.ScriptTests/Fixtures/pr_cache_contract.py")],
+        var project = Path.Combine(root, "Meta/cache-publish-contracts");
+        var result = EngineeringProcess.Process(root, "mise",
+            ["-C", project, "exec", "http:trureturing-cache-publish-contracts", "--",
+             "trureturing-cache-publish-contracts", suite, "--repository", root],
             hangGuard: TestBudgets.LongWorkflowProcessHangGuard, maximumOutputBytes: 1024 * 1024);
         Assert.True(result.Exit == 0, result.Text);
     }
-
-    [Fact]
-    public void ActionsSeedsValidateRestoreAndSnapshotMaterial()
-    {
-        if (OperatingSystem.IsWindows()) return;
-        var root = TestRepositoryLayout.FindRoot();
-        var result = EngineeringProcess.Process(root, "python3", ["-B",
-            Path.Combine(root, "tools/tests/StrataLint.ScriptTests/Fixtures/cache_snapshot_contract.py"), "SnapshotContracts"],
-            hangGuard: TestBudgets.LongWorkflowProcessHangGuard, maximumOutputBytes: 1024 * 1024);
-        Assert.True(result.Exit == 0,
-            result.Text);
-    }
-
-    [Fact]
-    public void ActionsInputPartitionUsesPinnedGenerationAndElanKey()
-    {
-        if (OperatingSystem.IsWindows()) return;
-        var root = TestRepositoryLayout.FindRoot();
-        var result = EngineeringProcess.Process(root, "python3", ["-B",
-            Path.Combine(root, "tools/tests/StrataLint.ScriptTests/Fixtures/lean_input_contract.py"), "PartitionTests"],
-            hangGuard: TestBudgets.LongWorkflowProcessHangGuard, maximumOutputBytes: 1024 * 1024);
-        Assert.True(result.Exit == 0,
-            result.Text);
-    }
-
 }

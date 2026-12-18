@@ -26,7 +26,8 @@ public sealed partial class DepositCoverWorkflowScriptTests
         Assert.NotEqual(0, result.ExitCode);
         Assert.Equal(0, fixture.FreezeCount());
         Assert.Empty(fixture.CallKinds());
-        Assert.Contains("usage: playbook-workflows.sh", Diagnostics(result), StringComparison.Ordinal);
+        Assert.Contains("usage:", Diagnostics(result), StringComparison.Ordinal);
+        Assert.Contains("deposit-uncovered", Diagnostics(result), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -46,14 +47,16 @@ public sealed partial class DepositCoverWorkflowScriptTests
         Assert.Equal(1, fixture.FreezeCount());
         Assert.Equal(commitsBefore, fixture.CommitCount());
         Assert.Equal(backfillBefore, fixture.BackfillContents());
+        // The packaged command reads frozen membership in process.
+        string[] probes = throughMake && fixture.PackagedMake ? [] : ["dotnet:ledger-frozen"];
         Assert.Equal(
             [
                 "make:lean-report-prepare", "make:lean-report-scoped",
                 "dotnet:deposit-header-check",
                 "make:emit",
-                "dotnet:ledger-frozen",
+                .. probes,
                 "dotnet:ledger-align",
-                "dotnet:ledger-frozen",
+                .. probes,
             ],
             fixture.CallKinds());
         Assert.Contains(

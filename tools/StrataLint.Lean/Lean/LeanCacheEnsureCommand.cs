@@ -86,6 +86,14 @@ internal static partial class LeanCacheEnsureCommand
             return new CommandResult(false, string.Empty, Usage + "\n");
         }
 
+        // Pin admission reads the installed archive manifests before the workspace check.
+        // Take this lock before the .lake cache writer guard.
+        var needsInstallGuard = RegWorkspaceCommand.RequiresInstallGuard(root, RegWorkspaceCommand.ConfigDirectory(root));
+        using var toolsInstall = needsInstallGuard ? LeanCacheGuard.TryAcquireToolsInstall(root) : null;
+        if (needsInstallGuard && toolsInstall is null)
+            return FailureReceipt("busy", root, donor: null, method: "none", pinSha256: null,
+                "tools installation guard is busy or unavailable");
+
         var pins = LeanPinSet.TryReadWorktree(root, out var pinReason);
         if (pins is null)
         {
@@ -236,6 +244,11 @@ internal static partial class LeanCacheEnsureCommand
                         // matching warm cache; age alone does not require an archive.
                         refreshWarmArchive: refreshWarmArchive);
                 }
+
+                // Reproduction can update a checkout and a stale partition can replace the whole tree.
+                var sourceError = pins.CheckOmegaBeforeProvision(root, runner);
+                if (sourceError is not null)
+                    return FailureReceipt("failed", root, null, "none", pins.Sha256, sourceError);
 
                 if (stamp.State == LeanCacheStampState.Mismatch)
                 {

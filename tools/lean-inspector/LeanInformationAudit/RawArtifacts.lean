@@ -6,15 +6,24 @@ open Lean
 
 namespace LeanInformationAudit.RawArtifacts
 
+/-- All targets sharing this compiled module share its input classification.
+The classification reads the module's own constants on first demand. -/
+structure LoadedModule extends ModuleData where
+  typedInputs : Thunk Bool
+
 /-- The pinned compiler's private declaration view, without an Environment or
 extension state. Each store owns only the regions loaded into that store. -/
 structure Store where
-  modules : NameMap ModuleData := {}
+  modules : NameMap LoadedModule := {}
   constants : SMap Name ConstantInfo := {}
   owners : SMap Name Name := {}
   -- Like Lean's module index, `owners` records the first import. A compatible
   -- later declaration can replace the term without changing that index.
   selectedOwnerOverrides : NameMap Name := {}
+  -- A downstream report resolves a name through its first imported module, as
+  -- the compiler does for exported declaration metadata. Retain the actual
+  -- term for that view when a compatible later import replaces the kernel term.
+  duplicateDefinitions : NameMap (NameMap ConstantInfo) := {}
   moduleOrder : Array Name := #[]
   moduleIndices : Std.TreeMap Name Nat Name.quickCmp := {}
   protectedModules : Std.TreeMap Name Bool Name.quickCmp := {}
@@ -29,6 +38,27 @@ def Store.fork (base : Store) : Store :=
 
 def Store.selectedOwner? (store : Store) (name : Name) : Option Name :=
   (store.selectedOwnerOverrides.find? name).orElse fun _ => store.owners.find? name
+
+-- Shared batch inputs may be loaded in a different order to a target's imports.
+-- Resolve only duplicated names in the target's dependency-first import order.
+def Store.reportOverrides (store : Store) (targets : Array Name) : NameMap ConstantInfo := Id.run do
+  if store.duplicateDefinitions.isEmpty then return {}
+  let mut seen : NameSet := {}
+  let mut first : NameMap ConstantInfo := {}
+  let mut todo := targets.reverse.map (fun name => (name, false))
+  while !todo.isEmpty do
+    let (name, visited) := todo.back!
+    todo := todo.pop
+    if visited then
+      if let some defs := store.duplicateDefinitions.find? name then
+        first := defs.foldl (fun entries n info =>
+          if entries.contains n then entries else entries.insert n info) first
+    else if !seen.contains name then
+      seen := seen.insert name
+      todo := todo.push (name, true)
+      if let some data := store.modules.find? name then
+        for item in data.imports.reverse do todo := todo.push (item.module, false)
+  return first
 
 /-- Assessment can replace compiled entries with generated report declarations. -/
 def Store.insertGenerated (store : Store) (owner : Name) (info : ConstantInfo) : Store :=
@@ -187,12 +217,19 @@ unsafe def loadModule (name : Name) (store : IO.Ref Store) : IO Unit := do
   let (data, regions) ← readOwn name
   store.modify fun s => { s with regions := s.regions ++ regions }
   for item in data.imports do loadModule item.module store
-  let (constants, overrides) ← store.modifyGet fun s =>
-    ((s.constants, s.selectedOwnerOverrides), { s with constants := {}, selectedOwnerOverrides := {} })
+  let (constants, overrides, duplicates, owners) ← store.modifyGet fun s =>
+    ((s.constants, s.selectedOwnerOverrides, s.duplicateDefinitions, s.owners),
+     { s with constants := {}, selectedOwnerOverrides := {}, duplicateDefinitions := {} })
   let mut constants := constants
   let mut overrides := overrides
+  let mut duplicates := duplicates
   for info in data.constants do
     if let some previous := constants.find? info.name then
+      let some previousOwner := (overrides.find? info.name).orElse (fun _ => owners.find? info.name)
+        | throw <| IO.userError s!"raw.missing_module_owner:{info.name}"
+      for (owner, entry) in #[(previousOwner, previous), (name, info)] do
+        let owned := (duplicates.find? owner).getD {}
+        duplicates := duplicates.insert owner (owned.insert entry.name entry)
       if subsumes constants info previous then
         constants := constants.insert info.name info
         overrides := overrides.insert info.name name
@@ -204,8 +241,9 @@ unsafe def loadModule (name : Name) (store : IO.Ref Store) : IO Unit := do
     { s with
     constants := constants
     selectedOwnerOverrides := overrides
+    duplicateDefinitions := duplicates
     owners := data.constNames.foldl (fun owners constant => if owners.contains constant then owners else owners.insert constant name) s.owners
-    modules := s.modules.insert name data
+    modules := s.modules.insert name ⟨data, Thunk.mk fun _ => hasTypedInputs data⟩
     moduleIndices
     protectedModules := s.protectedModules.insert name (moduleIsProtected name data s.protectedModules)
     moduleOrder := s.moduleOrder.push name
@@ -240,7 +278,7 @@ unsafe def checkBatchConstants (base store : Store) (seen : IO.Ref (NameMap Name
 def Store.getModule (store : Store) (name : Name) : IO ModuleData := do
   let some data := store.modules.find? name
     | throw <| IO.userError s!"raw.missing_module:{name}"
-  return data
+  return data.toModuleData
 
 def getConstant (find : Name → Option ConstantInfo) (name : Name) : IO ConstantInfo := do
   let some info := find name

@@ -35,6 +35,37 @@ public sealed class SourcePrerequisiteCliTests
         Assert.Equal(expected, messages);
     }
 
+    [Fact]
+    public void RejectedSourceReportsOnlyBlockingFindingsOnStandardErrorEvenWithLargeJson()
+    {
+        const int observationCount = 2200;
+        const string invalidPath = "unexpected/path\r\n::notice::fixture\n##[warning]fixture.txt";
+        var fixture = new RuleFixture();
+        var softLimitArtifact = new string('\n', 801);
+        for (var i = 0; i < observationCount; i++)
+            fixture.Files[$"tools/fixtures/Group{i / 80}/Observation{i}.cs"] = softLimitArtifact;
+        fixture.Files[RuleFixture.RingPath] += new string('\n', 1001);
+        fixture.Files[invalidPath] = "invalid path\n";
+
+        var result = Source(fixture, RawChangeSet.Create([]), delta: false);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.True(result.Output.Length > 402_979);
+        using var json = JsonDocument.Parse(result.Output);
+        var diagnostics = json.RootElement.GetProperty("diagnostics");
+        Assert.Equal(observationCount, diagnostics.EnumerateArray().Count(d =>
+            d.GetProperty("AdmissionEffect").GetInt32() == (int)AdmissionEffect.Observe));
+        Assert.Contains(diagnostics.EnumerateArray(), d => d.GetProperty("Path").GetString() == invalidPath);
+
+        var lines = result.Error.Split('\n');
+        Assert.Equal(new[]
+        {
+            $"SL-003 {RuleFixture.RingPath}: artifact exceeds 1000 lines",
+            @"SL-000 unexpected/path ::notice::fixture ##\u005Bwarning]fixture.txt: path must match exactly one FILEMAP entry; matches=0",
+            "",
+        }, lines);
+    }
+
     [Theory]
     [InlineData(96, false, false, false)]
     [InlineData(97, true, true, false)]
@@ -121,9 +152,14 @@ public sealed class SourcePrerequisiteCliTests
         Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base");
         var baseline = Git("rev-parse", "HEAD");
         var index = Git("ls-files", "--stage");
-        Assert.Equal(0, Run().ExitCode);
+        var accepted = Run();
+        Assert.Equal(0, accepted.ExitCode);
+        AdmissionStandardError.AssertOnlyTimingEvents(accepted.StandardError);
         Write("Library/notes/Untracked.md", new string('\n', 3001));
-        Assert.Equal(1, Run().ExitCode);
+        var rejected = Run();
+        Assert.Equal(1, rejected.ExitCode);
+        Assert.Contains(Encoding.UTF8.GetString(rejected.StandardError).Split('\n'),
+            line => line.StartsWith("SL-003 Library/notes/Untracked.md: ", StringComparison.Ordinal));
         Write("Library/notes/Untracked.md", new string('\n', 3000));
         Assert.Equal(0, Run().ExitCode);
         Write(RuleFixture.RingPath, fixture.Files[RuleFixture.RingPath] + new string('\n', 1001));

@@ -8,7 +8,6 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("StrataLint.Tests")]
 
 [assembly: InternalsVisibleTo("StrataLint.CliIntegration.Tests")]
-[assembly: InternalsVisibleTo("StrataLint.PrScript.Tests")]
 [assembly: InternalsVisibleTo("StrataLint.ReportSupervisor.Tests")]
 [assembly: InternalsVisibleTo("StrataLint.LeanReportScript.Tests")]
 [assembly: InternalsVisibleTo("StrataLint.ResourceObservation.Tests")]

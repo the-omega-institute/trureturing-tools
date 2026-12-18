@@ -146,6 +146,16 @@ class Contract(unittest.TestCase):
         self.assertEqual(actual.count('Engine/Main.cs'), 1)
         self.assertEqual(actual, sorted(actual))
 
+        symlink = self.repo / 'Engine/Nested/Indirect.cs'
+        symlink.symlink_to(self.repo / 'Engine/Main.cs')
+        with self.assertRaisesRegex(ValueError, 'must not traverse a symlink'):
+            self.selection().producer_paths('lean-report')
+        symlink.unlink()
+        (self.repo / 'Alias').symlink_to(self.repo / 'Engine', target_is_directory=True)
+        selected['include'].append(spec('Alias/Nested/**/*.cs', True))
+        with self.assertRaisesRegex(ValueError, 'glob root is a symlink'):
+            self.selection().producer_paths('lean-report')
+
     def test_source_and_policy_identity(self):
         before = self.address()
         self.write('D5/AloneNew.lean', 'def next := 2\n')

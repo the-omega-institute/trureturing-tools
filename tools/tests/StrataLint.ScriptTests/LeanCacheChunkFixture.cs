@@ -31,7 +31,11 @@ internal sealed class LeanCacheChunkFixture : IDisposable
         owner = Path.Combine(Path.GetDirectoryName(script)!, "lean_cache_release.py");
         foreach (var directory in new[] { repository, bin, releases, Path.GetDirectoryName(script)!, Path.Combine(repository, ".lake/build") })
             ScriptHarnessScratch.EnsureDirectory(directory);
-        foreach (var name in new[] { "lean-cache-publish.sh", "lean_cache_release.py", "lean_cache_release_io.py", "lean_artifact_inventory.py", "lean_cache_topology.py", "lean_cache.py", "cache_material.py" })
+        foreach (var name in new[] { "lean-cache-publish.sh", "lean_cache_release.py", "lean_cache_release_io.py", "lean_artifact_inventory.py", "lean_cache_topology.py", "lean_cache.py", "cache_material.py",
+            "lean_cache_generation.py", "lean_generation_index.py", "lean_generation_remote.py",
+            "lean_module_cache.py", "lean_module_shards.py", "lean_module_remote.py", "lean_generation_plan.py",
+            "lean_generation_checkpoints.py", "lean_generation_objects.py", "lean_release_index.py", "lean_release_volume_remote.py",
+            "lean_release_volumes.py", "lean_compile_layers.py" })
             ScriptHarnessScratch.CopyScriptInto(
                 Path.Combine(TestRepositoryLayout.FindRoot(), "tools/scripts/worktree", name),
                 Path.Combine(Path.GetDirectoryName(script)!, name));
@@ -49,6 +53,8 @@ internal sealed class LeanCacheChunkFixture : IDisposable
         // this fixture isolates multipart transport from those dependencies.
         WriteStub("git", """
             case "$*" in
+              '-c protocol.version=2 ls-remote --tags https://github.com/fixture/cache.git refs/tags/lean-modules-*')
+                printf '%s\n' "$*" >> "$CHUNK_FIXTURE/module-tag-queries" ;;
               *--absolute-git-dir*|*--git-common-dir*) printf '%s/.git\n' "$PWD" ;;
               *"worktree list --porcelain -z") printf 'worktree %s\000HEAD 0123456789abcdef0123456789abcdef01234567\000branch refs/heads/dev\000\000' "$PWD" ;;
               *rev-parse*) printf '%s\n' '0123456789abcdef0123456789abcdef01234567' ;;
@@ -102,6 +108,7 @@ internal sealed class LeanCacheChunkFixture : IDisposable
     internal string? UnpackedReport => ReadInstalled("build/lean-inspector/modules/Trureturing.zip");
     internal string[] DownloadPatterns => ScriptHarnessScratch.ReadRecordedCalls(Path.Combine(temporary.Path, "download-patterns"));
     internal string[] DownloadTags => ScriptHarnessScratch.ReadRecordedCalls(Path.Combine(temporary.Path, "download-tags"));
+    internal string[] ModuleTagQueries => ScriptHarnessScratch.ReadRecordedCalls(Path.Combine(temporary.Path, "module-tag-queries"));
     internal string[][] GhCalls => ScriptHarnessScratch.ReadRecordedCalls(Path.Combine(temporary.Path, "gh-calls"))
         .Select(line => JsonSerializer.Deserialize<string[]>(line)!).ToArray();
     internal string[] BuildRuns => ScriptHarnessScratch.ReadRecordedCalls(Path.Combine(temporary.Path, "build-runs"));
@@ -301,6 +308,9 @@ internal sealed class LeanCacheChunkFixture : IDisposable
             print(json.dumps(dict(nodes=rows, pageInfo=dict(hasNextPage=False))))
             sys.exit(0)
         if args[0] == "api":
+            if args[1].endswith("/git/ref/heads/lean-cache-published"):
+                print(json.dumps({"status": "404", "message": "Not Found"}))
+                sys.exit(1)
             if args[1].endswith("/branches/dev"):
                 print(json.dumps({"name":"dev", "protected":True, "commit":{"sha":"0123456789abcdef0123456789abcdef01234567"}}))
                 sys.exit(0)

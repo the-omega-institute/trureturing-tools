@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Text.Json;
 using StrataLint.Engine;
 
@@ -17,6 +18,19 @@ internal static class ForkScopedEntry
                 ?? throw new FormatException("missing request");
             var root = Directory.GetCurrentDirectory();
             var report = LeanCompiledArtifactReports.ReadScopedRepositoryFiles(root, request.Roots, request.Report);
+            var component = Path.Combine(root, "Meta/fork-frozen");
+            var independent = File.Exists(Path.Combine(component, "mise.toml"));
+            if (independent)
+            {
+                var start = new ProcessStartInfo("mise") { UseShellExecute = false };
+                foreach (var argument in new[] { "-C", component, "exec", "http:trureturing-fork-frozen",
+                    "--", "trureturing-fork-frozen", requestPath })
+                    start.ArgumentList.Add(argument);
+                start.Environment["MISE_ACTIVATE_AGGRESSIVE"] = "1";
+                using var check = Process.Start(start) ?? throw new IOException("cannot start the fork frozen verifier");
+                check.WaitForExit();
+                if (check.ExitCode != 0) return check.ExitCode;
+            }
             foreach (var (path, module) in report.Files)
             {
                 if (module.Error is not null) throw new FormatException(path.Value + ": " + module.Error);
@@ -24,7 +38,7 @@ internal static class ForkScopedEntry
                     if (declaration.Kind == "axiom" || declaration.Axioms.Any(axiom => !LeanAxiomFacts.IsStandard(axiom)))
                         throw new FormatException("unaccepted axiom closure: " + path.Value + "/"
                             + declaration.Name + " [" + string.Join(",", declaration.Axioms) + "]");
-                if (!path.Value.StartsWith("D5/", StringComparison.Ordinal)) continue;
+                if (independent || !path.Value.StartsWith("D5/", StringComparison.Ordinal)) continue;
                 var pinPath = FrozenStatePath.FromModulePath(path);
                 var pin = Path.Combine(root, pinPath.Value);
                 if (!File.Exists(pin)) continue;

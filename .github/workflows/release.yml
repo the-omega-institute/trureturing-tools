@@ -11,6 +11,10 @@ on:
         description: 'Tested branch name or pr/NUMBER to preview'
         required: true
         default: dev
+      ci_run_id:
+        description: 'Test tools run ID for the selected source'
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -41,6 +45,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ inputs.source }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
           SERIES: ${{ vars.TOOLS_RELEASE_SERIES || '0.1.0' }}
         run: python3 .github/scripts/preview-source.py
       - name: Check the CI archive against the source commit

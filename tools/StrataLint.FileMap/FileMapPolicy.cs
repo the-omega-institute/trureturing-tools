@@ -61,6 +61,7 @@ internal static partial class FileMapPolicy
             ["lean-build"] = "tools/scripts/worktree/lean-cache-run.sh",
             ["lean-inspector"] = "tools/scripts/report/lean-report-scoped.sh",
             ["ToolsRelease"] = "tools/StrataLint.Engine/Snapshot/ToolsRelease.cs",
+            ["OmegaMathRelease"] = ".github/scripts/verify-omegamath-release.py",
             ["NativeArchivePaths"] = "tools/scripts/worktree/lean_actions.py",
             ["ProblemCandidateCatalog"] = ProblemCandidateCatalogPath,
             ["DomainsLoader"] = DomainsLoaderPath,

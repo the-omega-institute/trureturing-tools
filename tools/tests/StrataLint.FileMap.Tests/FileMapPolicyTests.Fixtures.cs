@@ -45,6 +45,24 @@ public sealed partial class FileMapPolicyTests
         Assert.Equal("FILEMAP-DATA-VERIFIER", finding.Code);
     }
 
+    [Fact]
+    public void OmegaMathReleaseReceiptRequiresItsRegisteredVerifierScript()
+    {
+        const string script = ".github/scripts/verify-omegamath-release.py";
+        var manifest = Parse(
+            Entry(script, "program", "none", "GitHub-Actions", "make-gate"),
+            DataEntryVerifiedBy("Meta/omegamath-release.json", "OmegaMathRelease"));
+        var available = FileMapPolicy.AvailableDataVerifiers(manifest,
+            new HashSet<string>(StringComparer.Ordinal) { script });
+        Assert.Empty(FileMapPolicy.InspectDataVerifiers(manifest, available));
+        Assert.Empty(FileMapPolicy.InspectDataVerifierNames(manifest, available));
+
+        var missing = FileMapPolicy.AvailableDataVerifiers(manifest,
+            new HashSet<string>(StringComparer.Ordinal));
+        Assert.Equal("FILEMAP-DATA-VERIFIER", Assert.Single(FileMapPolicy.InspectDataVerifiers(manifest, missing)).Code);
+        Assert.Equal("FILEMAP-DATA-VERIFIER-DANGLING", Assert.Single(FileMapPolicy.InspectDataVerifierNames(manifest, missing)).Code);
+    }
+
     // 存量证据:#1116 删掉 emit-check 之后,`Library/*/*.md` 仍写着它,而
     // InspectDataVerifiers 的 `.Any(...)` 因同条目还留着 LibraryNoteCatalog 而放行。
     [Fact]

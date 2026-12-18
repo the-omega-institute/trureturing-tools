@@ -69,9 +69,17 @@ def main():
     if not Path(git).is_absolute() or Path(git).resolve() == Path(__file__).resolve():
         raise ValueError("reader Git executable must be an absolute native executable")
     arguments = sys.argv[1:]
-    if try_local_package_command(git, arguments):
-        return 0
     offset = command_offset(arguments)
+    if os.environ.get("STRATALINT_LEAN_INVENTORY_READ_ONLY") == "1":
+        # The inventory and Lake may read packages but must never materialize
+        # or change the Git metadata of a projected checkout.
+        command = arguments[offset:offset + 1]
+        if not (command in (["rev-parse"], ["ls-tree"], ["ls-files"], ["cat-file"])
+                or arguments[offset:offset + 2] == ["remote", "get-url"]
+                or arguments[offset:] == ["diff", "--exit-code", "HEAD"]):
+            raise ValueError("prebuilt interface inventory requires read-only Git")
+    elif try_local_package_command(git, arguments):
+        return 0
     if offset >= len(arguments) or arguments[offset] != "diff" or "--no-index" in arguments[offset + 1:]:
         os.execv(git, [git, *arguments])
     prefix = arguments[:offset]

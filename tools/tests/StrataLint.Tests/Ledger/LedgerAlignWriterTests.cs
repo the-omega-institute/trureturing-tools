@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.IO.Compression;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using StrataLint.Cli;
 using StrataLint.Engine;
@@ -9,6 +10,10 @@ using static StrataLint.TestSupport.FrozenLedgerTestData;
 
 namespace StrataLint.Tests;
 
+[CollectionDefinition("Frozen measurement environment", DisableParallelization = true)]
+public sealed class FrozenMeasurementEnvironmentCollection;
+
+[Collection("Frozen measurement environment")]
 public sealed class LedgerAlignWriterTests
 {
     [Theory]
@@ -52,32 +57,59 @@ public sealed class LedgerAlignWriterTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void OrdinaryAlignmentRetainsAnnotationsOnlyForTheSamePin(bool changesPin)
+    [InlineData(false, true, null)]
+    [InlineData(true, true, null)]
+    [InlineData(true, true, "axioms")]
+    [InlineData(true, true, "libraries")]
+    [InlineData(true, false, null)]
+    public void OrdinaryChangedPinRemeasuresSharedAnnotatedDeclarations(
+        bool changesPin, bool hasSharedIdentity, string? emptyMeasuredField)
     {
         var baseline = Module("A");
-        var current = changesPin ? baseline with { StatementMaterial = "True = True" } : baseline;
+        var current = changesPin ? baseline with
+        {
+            StatementMaterial = "True = True",
+            Axioms = ["Quot.sound"],
+            Declarations = hasSharedIdentity ? baseline.Declarations : ["replacement"],
+            Source = hasSharedIdentity ? baseline.Source : "theorem replacement : True := by trivial\n",
+        } : baseline;
         using var fixture = new AlignFixture(current);
         fixture.Install(BuildCatalog(baseline));
         var path = fixture.StateFile("A");
         var record = JsonNode.Parse(File.ReadAllText(path))!;
         var declaration = record["declarations"]![0]!;
-        declaration["libraries"] = new JsonArray("Init");
-        declaration["axioms"] = new JsonArray("propext");
+        if (emptyMeasuredField is null)
+        {
+            declaration["libraries"] = new JsonArray("Init");
+            declaration["axioms"] = new JsonArray("propext");
+        }
+        else
+        {
+            declaration[emptyMeasuredField] = new JsonArray();
+        }
         var annotated = record.ToJsonString() + "\n";
         File.WriteAllText(path, annotated);
 
         var result = fixture.Align("--selector", PathFor("A"));
 
         Assert.True(result.Success, result.Error);
-        if (changesPin)
+        if (changesPin && hasSharedIdentity)
         {
+            Assert.Equal(new[] { RepoPathFor("A") }, fixture.LastMeasurementPaths);
+            Assert.Contains("changed=1", result.Output, StringComparison.Ordinal);
+            var measured = Assert.Single(fixture.Load("A").Declarations);
+            Assert.Equal(new[] { "Quot.sound" }, measured.Axioms!.Value);
+            Assert.Empty(measured.Libraries!.Value);
+        }
+        else if (changesPin)
+        {
+            Assert.Empty(fixture.LastMeasurementPaths);
             var expected = Assert.Single(StateFiles(BuildCatalog(current)));
             Assert.Equal(expected.RawBytes.AsSpan().ToArray(), File.ReadAllBytes(path));
         }
         else
         {
+            Assert.Empty(fixture.LastMeasurementPaths);
             Assert.Equal(annotated, File.ReadAllText(path));
             Assert.Contains("changed=0", result.Output, StringComparison.Ordinal);
         }
@@ -171,6 +203,239 @@ public sealed class LedgerAlignWriterTests
             Assert.Empty(declaration.Axioms!.Value);
         });
         Assert.Equal(expected.Path.Value, Assert.Single(fixture.Image()).Key);
+    }
+
+    [Fact]
+    public void CompiledResponseWritesPairedAndOfficialOnlyRecordsWithExactMeasuredArrays()
+    {
+        var full = new[] { "Classical.choice", "Quot.sound", "propext" }.ToImmutableArray();
+        using var fixture = new AlignFixture(Module("A", axioms: full), Module("B", axioms: ["propext"]), Module("C"));
+        var result = fixture.AlignWithMeasurement(["--add", PathFor("A"), "--add", PathFor("B"), "--add", PathFor("C")],
+            response =>
+            {
+                response[1]!["declarations"]![0]!["strict_omega"]!["axioms"] = new JsonArray("propext");
+                response[2]!["strictEligible"] = false;
+                response[2]!["declarations"]![0]!.AsObject().Remove("strict_omega");
+            });
+        Assert.True(result.Success, result.Error);
+        var a = Assert.Single(fixture.Load("A").Declarations);
+        var b = Assert.Single(fixture.Load("B").Declarations);
+        var c = Assert.Single(fixture.Load("C").Declarations);
+        Assert.Equal(full.ToArray(), a.Axioms!.Value.ToArray());
+        Assert.Equal(["Init", "OmegaMath"], a.Libraries!.Value.ToArray());
+        Assert.Equal(["OmegaInit", "OmegaMath"], a.StrictOmega!.Libraries.ToArray());
+        Assert.Empty(a.StrictOmega.Axioms);
+        Assert.NotEqual(a.StrictOmega.OfficialStatementTypeAddress, a.StrictOmega.StatementTypeAddress);
+        Assert.Equal(["propext"], b.StrictOmega!.Axioms.ToArray());
+        Assert.Null(c.StrictOmega);
+        Assert.Empty(c.Axioms!.Value);
+
+        var before = fixture.Image();
+        var ordinary = fixture.Align("--selector", PathFor("A"));
+        Assert.True(ordinary.Success, ordinary.Error);
+        var retry = fixture.AlignWithMeasurement(["--refresh-annotations", "--selector", PathFor("A")]);
+        Assert.True(retry.Success, retry.Error);
+        Assert.Contains("changed=0", retry.Output, StringComparison.Ordinal);
+        Assert.Equal(before, fixture.Image());
+    }
+
+    [Theory]
+    [InlineData("official-derived-with-strict")]
+    [InlineData("official-derived-ineligible")]
+    [InlineData("official-derived-false")]
+    [InlineData("official-derived-string")]
+    [InlineData("eligibility")]
+    [InlineData("eligible-mathlib-only")]
+    [InlineData("missing")]
+    [InlineData("ineligible")]
+    [InlineData("identity")]
+    [InlineData("stale")]
+    [InlineData("crossed")]
+    [InlineData("official-axioms")]
+    public void InvalidCompiledResponseDoesNotWriteAnySelectedRecord(string defect)
+    {
+        using var fixture = new AlignFixture(Module("A"), Module("B"));
+        var result = fixture.AlignWithMeasurement(["--add", PathFor("A"), "--add", PathFor("B")], response =>
+        {
+            var module = response[1]!.AsObject();
+            var row = module["declarations"]![0]!.AsObject();
+            var strict = row["strict_omega"]!.AsObject();
+            switch (defect)
+            {
+                case "official-derived-with-strict": row["officialDerivedOnly"] = true; break;
+                case "official-derived-ineligible":
+                    module["strictEligible"] = false;
+                    row.Remove("strict_omega");
+                    row["officialDerivedOnly"] = true;
+                    break;
+                case "official-derived-false":
+                    row.Remove("strict_omega");
+                    row["officialDerivedOnly"] = false;
+                    break;
+                case "official-derived-string":
+                    row.Remove("strict_omega");
+                    row["officialDerivedOnly"] = "true";
+                    break;
+                case "eligible-mathlib-only": module["mathlibOnly"] = new JsonArray(module["module"]!.GetValue<string>()); break;
+                case "eligibility": module.Remove("strictEligible"); break;
+                case "missing": row.Remove("strict_omega"); break;
+                case "ineligible": module["strictEligible"] = false; break;
+                case "identity": strict["declaration_name_key"] = "ns(n0,1:a)"; break;
+                case "stale": strict["official_statement_type_address"] = Sha256("previous official statement"); break;
+                case "crossed": row["statementTypeAddress"] = strict["statement_type_address"]!.GetValue<string>(); break;
+                case "official-axioms": row["axioms"] = new JsonArray("propext"); break;
+            }
+        });
+        Assert.False(result.Success);
+        Assert.Contains("LEDGER_ALIGN_FAILED", result.Error, StringComparison.Ordinal);
+        Assert.Empty(fixture.Image());
+    }
+
+    [Fact]
+    public void CertifiedOfficialGeneratedRowRetainsOfficialEvidence()
+    {
+        using var fixture = new AlignFixture(Module("A"), Module("B", axioms: ["propext"]));
+        var result = fixture.AlignWithMeasurement(["--add", PathFor("A"), "--add", PathFor("B")], response =>
+        {
+            var row = response[1]!["declarations"]![0]!.AsObject();
+            row.Remove("strict_omega");
+            row["officialDerivedOnly"] = true;
+        });
+        Assert.True(result.Success, result.Error);
+        Assert.NotNull(Assert.Single(fixture.Load("A").Declarations).StrictOmega);
+        var derived = Assert.Single(fixture.Load("B").Declarations);
+        Assert.Null(derived.StrictOmega);
+        Assert.Equal(["propext"], derived.Axioms!.Value.ToArray());
+        Assert.Equal(["Init", "OmegaMath"], derived.Libraries!.Value.ToArray());
+    }
+
+    [Fact]
+    public void RefreshRejectsLosingAnExistingStrictMeasurement()
+    {
+        using var fixture = new AlignFixture(Module("A"));
+        var initial = fixture.AlignWithMeasurement(["--add", PathFor("A")]);
+        Assert.True(initial.Success, initial.Error);
+        var before = fixture.Image();
+        var refresh = fixture.AlignWithMeasurement(["--refresh-annotations", "--selector", PathFor("A")], response =>
+        {
+            response[0]!["strictEligible"] = false;
+            response[0]!["declarations"]![0]!.AsObject().Remove("strict_omega");
+        });
+        Assert.False(refresh.Success);
+        Assert.Contains("discard strict_omega measurement", refresh.Error, StringComparison.Ordinal);
+        Assert.Equal(before, fixture.Image());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RefreshCanClearPairedRowsForCompiledMathlibOnlyPath(bool inherited)
+    {
+        var owner = inherited ? Module("A", source: "import D5.S0.Carrier.B\ntheorem a : True := by trivial\n", imports: ["B"]) : Module("A");
+        using var fixture = new AlignFixture(owner, Module("B"));
+        Assert.True(fixture.AlignWithMeasurement(["--add", PathFor("A")]).Success);
+        var old = fixture.Load("A");
+        var refresh = fixture.AlignWithMeasurement(["--refresh-annotations", "--selector", PathFor("A")], response =>
+        {
+            var module = response[0]!;
+            var name = module["module"]!.GetValue<string>();
+            module["strictEligible"] = false;
+            module["mathlibOnly"] = inherited ? new JsonArray(name, "D5.S0.Carrier.B") : new JsonArray(name);
+            module["declarations"]![0]!.AsObject().Remove("strict_omega");
+        });
+        Assert.True(refresh.Success, refresh.Error);
+        var current = fixture.Load("A");
+        Assert.Equal(old.StatementId, current.StatementId);
+        Assert.Null(Assert.Single(current.Declarations).StrictOmega);
+        Assert.DoesNotContain("mathlibOnly", File.ReadAllText(fixture.StateFile("A")), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("[17]")]
+    [InlineData("""["D5.Other"]""")]
+    [InlineData("""["D5.S0.Carrier.A", "D5.Unrelated"]""")]
+    [InlineData("""["D5.S0.Carrier.A", "D5.S0.Carrier.A"]""")]
+    [InlineData("""["D5.S0.Carrier.A", "D5..Child"]""")]
+    [InlineData("false")]
+    public void RefreshRejectsInvalidCompiledMathlibOnlyPath(string reason)
+    {
+        using var fixture = new AlignFixture(Module("A"));
+        Assert.True(fixture.AlignWithMeasurement(["--add", PathFor("A")]).Success);
+        var before = fixture.Image();
+        var refresh = fixture.AlignWithMeasurement(["--refresh-annotations", "--selector", PathFor("A")], response =>
+        {
+            response[0]!["strictEligible"] = false;
+            response[0]!["mathlibOnly"] = JsonNode.Parse(reason);
+            response[0]!["declarations"]![0]!.AsObject().Remove("strict_omega");
+        });
+        Assert.False(refresh.Success);
+        Assert.Contains("invalid compiled mathlibOnly path", refresh.Error, StringComparison.Ordinal);
+        Assert.Equal(before, fixture.Image());
+    }
+
+    [Fact]
+    public void OrdinaryRepinRemeasuresAnExistingStrictPair()
+    {
+        var baseline = Module("A");
+        using var first = new AlignFixture(baseline);
+        var initial = first.AlignWithMeasurement(["--add", PathFor("A")]);
+        Assert.True(initial.Success, initial.Error);
+        using var next = new AlignFixture(baseline with { StatementMaterial = "True = True" });
+        Directory.CreateDirectory(Path.GetDirectoryName(next.StateFile("A"))!);
+        File.Copy(first.StateFile("A"), next.StateFile("A"));
+        var repin = next.AlignWithMeasurement(["--selector", PathFor("A")]);
+        Assert.True(repin.Success, repin.Error);
+        var prior = first.Load("A");
+        var current = next.Load("A");
+        Assert.NotEqual(prior.StatementId, current.StatementId);
+        Assert.NotEqual(Assert.Single(prior.Declarations).StrictOmega!.OfficialStatementTypeAddress,
+            Assert.Single(current.Declarations).StrictOmega!.OfficialStatementTypeAddress);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ChangedSelectorUsesPinnedMeasurerWithOrWithoutAdd(bool includeAdd)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var baseline = Module("A");
+        using var first = new AlignFixture(baseline);
+        var initial = first.AlignWithMeasurement(["--add", PathFor("A")]);
+        Assert.True(initial.Success, initial.Error);
+
+        using var fixture = new AlignFixture(baseline with { StatementMaterial = "True = True" }, Module("B"));
+        Directory.CreateDirectory(Path.GetDirectoryName(fixture.StateFile("A"))!);
+        File.Copy(first.StateFile("A"), fixture.StateFile("A"));
+        fixture.WriteMeasurementResponse("pinned-response.json", ["--selector", PathFor("A")]);
+        fixture.WriteMeasurementResponse("fallback-response.json", ["--add", PathFor("B")]);
+        var pinned = Path.Combine(fixture.Root, "pinned measurer");
+        File.WriteAllText(pinned, "#!/bin/bash\n[ \"$1\" = measure-dependencies ] && cp pinned-response.json \"$3\"\n");
+        File.SetUnixFileMode(pinned, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var fallback = Path.Combine(fixture.Root, "tools/scripts/agent/frozen-dependencies.sh");
+        Directory.CreateDirectory(Path.GetDirectoryName(fallback)!);
+        File.WriteAllText(fallback, "cp fallback-response.json \"$2\"\n");
+
+        const string measurerVariable = "STRATALINT_FROZEN_REFRESH_MEASURER";
+        const string agentRootVariable = "TRURETURING_AGENT_SCRIPTS_ROOT";
+        var previousMeasurer = Environment.GetEnvironmentVariable(measurerVariable);
+        var previousAgentRoot = Environment.GetEnvironmentVariable(agentRootVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(measurerVariable, pinned);
+            Environment.SetEnvironmentVariable(agentRootVariable, fixture.Root);
+            string[] options = includeAdd ? ["--selector", PathFor("A"), "--add", PathFor("B")] : ["--selector", PathFor("A")];
+            var result = DagLedgerAlignWriter.Align(fixture.Root, fixture.Repository,
+                [.. options, "--candidate-lean-report", fixture.ReportPath(scoped: true, options)]);
+            Assert.True(result.Success, result.Error);
+            Assert.Contains(includeAdd ? "changed=1 added=1" : "changed=1 added=0", result.Output, StringComparison.Ordinal);
+            Assert.NotEqual(first.Load("A").StatementId, fixture.Load("A").StatementId);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(measurerVariable, previousMeasurer);
+            Environment.SetEnvironmentVariable(agentRootVariable, previousAgentRoot);
+        }
     }
 
     [Fact]
@@ -284,7 +549,9 @@ public sealed class LedgerAlignWriterTests
         private readonly RepositorySnapshot snapshot;
         private readonly LeanAxiomReport report;
         private readonly string fullReport;
+        internal string Root => temporary.Path;
         internal FakeRepositoryGateway Repository { get; }
+        internal RepoPath[] LastMeasurementPaths { get; private set; } = [];
         internal AlignFixture(params ModuleSpec[] modules)
         {
             var files = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -302,8 +569,9 @@ public sealed class LedgerAlignWriterTests
             Repository = new FakeRepositoryGateway(RawChangeSet.Create([]), raw, null);
         }
         internal CommandResult Invoke(string[] arguments) => DagLedgerAlignWriter.Align(temporary.Path, Repository, arguments,
-            static (_, reports, records) =>
+            (_, reports, records) =>
             {
+                LastMeasurementPaths = reports.Keys.ToArray();
                 foreach (var (path, report) in reports)
                 {
                     var axioms = report.Declarations.ToDictionary(static declaration => declaration.NameKey,
@@ -318,10 +586,53 @@ public sealed class LedgerAlignWriterTests
                         }).ToImmutableArray(),
                     };
                 }
+                return ImmutableHashSet<RepoPath>.Empty;
             });
         internal CommandResult Align(params string[] options) =>
             Invoke(options.Any(static option => option is "--selector" or "--add")
                 ? [.. options, "--candidate-lean-report", ReportPath(scoped: true, options)] : options);
+        internal CommandResult AlignWithMeasurement(string[] options, Action<JsonArray>? modify = null)
+        {
+            WriteMeasurementResponse("measurement-response.json", options, modify);
+            var package = Path.Combine(temporary.Path, "agent package");
+            var script = Path.Combine(package, "tools/scripts/agent/frozen-dependencies.sh");
+            Directory.CreateDirectory(Path.GetDirectoryName(script)!);
+            File.WriteAllText(script, "cp measurement-response.json \"$2\"\n");
+            return DagLedgerAlignWriter.Align(temporary.Path, Repository,
+                [.. options, "--candidate-lean-report", ReportPath(scoped: true, options)],
+                (root, reports, records) => FrozenDependencyMeasurement.Attach(root, reports, records, null, package));
+        }
+        internal void WriteMeasurementResponse(string fileName, string[] options, Action<JsonArray>? modify = null)
+        {
+            var selected = options.Select((option, index) => (option, index))
+                .Where(static item => item.option is "--selector" or "--add")
+                .Select(item => RepoPath.CreateKnown(options[item.index + 1]));
+            var response = JsonSerializer.SerializeToNode(selected.Select(path => new
+            {
+                module = LeanImportClosure.ModuleName(path),
+                strictEligible = true,
+                declarations = report.Files[path].Declarations.Select(declaration => new
+                {
+                    nameKey = declaration.NameKey,
+                    kind = declaration.Kind,
+                    includeInStatement = declaration.IncludeInStatement,
+                    statementTypeAddress = declaration.StatementTypeAddress,
+                    libraries = new[] { "OmegaMath", "Init" },
+                    axioms = declaration.Axioms,
+                    strict_omega = new StrictOmegaMeasurement(declaration.NameKey, declaration.Kind,
+                        Sha256("strict:" + declaration.StatementTypeAddress), declaration.StatementTypeAddress,
+                        ["OmegaInit", "OmegaMath"], []),
+                }),
+            }))!.AsArray();
+            modify?.Invoke(response);
+            File.WriteAllText(Path.Combine(temporary.Path, fileName), response.ToJsonString());
+        }
+        internal FrozenStateRecord Load(string name)
+        {
+            var bytes = File.ReadAllBytes(StateFile(name)).ToImmutableArray();
+            return FrozenStateRecordLoader.Load(new(FrozenStatePath.FromModulePath(RepoPathFor(name)),
+                bytes, Encoding.UTF8.GetString(bytes.AsSpan())));
+        }
         internal string ReportPath(bool scoped, params string[] options)
         {
             var targets = options.Select((option, index) => (option, index))

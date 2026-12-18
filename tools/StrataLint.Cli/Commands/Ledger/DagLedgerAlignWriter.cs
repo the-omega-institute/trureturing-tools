@@ -17,12 +17,14 @@ internal static class DagLedgerAlignWriter
             var truth = selected.Length > 0
                 ? DagLedgerCommandPreparation.BuildTruthScoped(repository,
                     new DagLedgerCommandPreparation.FileLeanReportSource(options.ReportPath!), selected,
-                    requireAllSources: !options.Retirements.IsEmpty)
+                    requireAllSources: !options.Retirements.IsEmpty,
+                    frozenRoot: options.RefreshAnnotations || !options.Adds.IsEmpty ? root : null)
                 : null;
             var snapshot = truth?.Snapshot ?? DagLedgerCommandPreparation.ReadRetirementSources(repository);
             var states = truth is null ? null : LeanTruthStates.Resolve(snapshot, truth.Lean);
             var planned = new Dictionary<RepoPath, FrozenStateRecord>();
             var measurementReports = new Dictionary<RepoPath, LeanFileReport>();
+            var previousPairs = new Dictionary<RepoPath, HashSet<(string, string)>>();
             var backups = new Dictionary<RepoPath, ImmutableArray<byte>?>();
             foreach (var path in selected)
             {
@@ -37,6 +39,12 @@ internal static class DagLedgerAlignWriter
                 if (!truth!.Report.Files.TryGetValue(path, out var report))
                     throw new InvalidOperationException($"module {path.Value} has no current Lean report");
                 var record = FrozenStateRecord.FromReport(path, report);
+                if (existing is not null)
+                {
+                    var pairs = existing.Declarations.Where(static declaration => declaration.StrictOmega is not null)
+                        .Select(static declaration => declaration.Identity).ToHashSet();
+                    if (pairs.Count != 0) previousPairs.Add(path, pairs);
+                }
                 if (options.RefreshAnnotations)
                 {
                     if (existing!.StatementId != record.StatementId || !existing.HasInventory(record.Declarations))
@@ -53,7 +61,10 @@ internal static class DagLedgerAlignWriter
                     };
                 }
                 planned.Add(path, record);
-                if (current is null || options.RefreshAnnotations) measurementReports.Add(path, report);
+                if (existing is null || options.RefreshAnnotations
+                    || existing.StatementId != record.StatementId
+                        && (previousPairs.ContainsKey(path) || HasSharedMeasuredDeclaration(existing, record)))
+                    measurementReports.Add(path, report);
             }
             if (!options.Retirements.IsEmpty)
             {
@@ -78,7 +89,16 @@ internal static class DagLedgerAlignWriter
                     if (LeanSourceCatalog.ParseFileImports(file).Contains(LeanImportClosure.ModuleName(retired)))
                         throw new InvalidOperationException($"module {file.Path.Value} still imports retired registration {retired.Value}");
             }
-            (measure ?? FrozenDependencyMeasurement.Attach)(root, measurementReports, planned);
+            var mathlibOnly = measure is not null ? measure(root, measurementReports, planned)
+                : AttachMeasurements(root, options, measurementReports, planned);
+            foreach (var (path, record) in planned)
+            {
+                FrozenStateRecord.ValidateDeclarations(record.Declarations);
+                record.ValidatePairedStatements(truth!.Report.Files[path]);
+                if (!mathlibOnly.Contains(path) && previousPairs.TryGetValue(path, out var pairs) && record.Declarations.Any(declaration =>
+                        pairs.Contains(declaration.Identity) && declaration.StrictOmega is null))
+                    throw new FormatException($"selector {path.Value} update would discard strict_omega measurement");
+            }
             using var writeGuard = FrozenStateWriter.AcquireWriteGuard(root);
             foreach (var (path, previous) in backups)
             {
@@ -116,6 +136,31 @@ internal static class DagLedgerAlignWriter
             return new(false, Summary(0, 0, 0, 0, 1), "LEDGER_ALIGN_FAILED " + exception.Message
                 + (exception.InnerException is null ? string.Empty : " Cause: " + exception.InnerException.Message) + "\n");
         }
+    }
+
+    private static IReadOnlySet<RepoPath> AttachMeasurements(string root, AlignOptions options,
+        IReadOnlyDictionary<RepoPath, LeanFileReport> reports, IDictionary<RepoPath, FrozenStateRecord> records)
+    {
+        if (reports.Count == 0 || options.Selectors.IsEmpty
+            || Environment.GetEnvironmentVariable("STRATALINT_FROZEN_REFRESH_MEASURER") is not { } pinnedMeasurer)
+            return FrozenDependencyMeasurement.Attach(root, reports, records, null);
+
+        if (options.Adds.IsEmpty)
+            return FrozenDependencyMeasurement.Attach(root, reports, records, pinnedMeasurer);
+
+        var mathlibOnly = new HashSet<RepoPath>();
+        foreach (var group in reports.GroupBy(report => options.Selectors.Contains(report.Key)))
+            mathlibOnly.UnionWith(FrozenDependencyMeasurement.Attach(root, group.ToDictionary(), records,
+                group.Key ? pinnedMeasurer : null));
+        return mathlibOnly;
+    }
+
+    private static bool HasSharedMeasuredDeclaration(FrozenStateRecord existing, FrozenStateRecord candidate)
+    {
+        var measuredIdentities = existing.Declarations
+            .Where(static declaration => declaration.Axioms is not null || declaration.Libraries is not null)
+            .Select(static declaration => declaration.Identity).ToHashSet();
+        return candidate.Declarations.Any(declaration => measuredIdentities.Contains(declaration.Identity));
     }
 
     private static FrozenStateRecord LoadState(RepoPath path, ImmutableArray<byte> bytes) =>

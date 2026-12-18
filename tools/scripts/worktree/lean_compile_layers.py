@@ -2,7 +2,9 @@
 
 import argparse
 from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import partial
 from graphlib import TopologicalSorter
 import gzip
 import hashlib
@@ -12,15 +14,16 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 
 from lean_artifact_inventory import (
     PROJECT_BUILD, REG_INSPECTOR, build_inventory, import_closure, lake_configuration,
-    lean_artifact_paths, project_imports, required_compiler_paths, workspace_modules, release_roots,
+    compiler_variants, lean_artifact_paths, project_imports, required_compiler_paths, workspace_modules, release_roots,
 )
 from lean_cache import binary_platform
-from lean_cache_release import cache_guard, install_scoped, report_selection
+from lean_cache_release import cache_guard, install_scoped, report_selection, requires_tools_install_guard, tools_install_guard
 from lean_cache_release_io import copy_chunks
 from lean_release_index import MemberInput, check_compiler_outputs, safe_path
 
@@ -38,7 +41,7 @@ def terminal(nodes, graph):
     return nodes.difference(dep for name in nodes for dep in graph[name])
 
 
-def scoped_imports(root, modules, targets):
+def scoped_imports(root, modules, targets, *, external=None):
     pending = set(targets)
     unknown = pending - modules.keys()
     if unknown:
@@ -47,7 +50,7 @@ def scoped_imports(root, modules, targets):
     while pending:
         discovered = set()
         for batch in batched(sorted(pending), 512):
-            imported = project_imports(root, modules, sources=batch)
+            imported = project_imports(root, modules, sources=batch, external=external)
             graph.update(imported)
             for deps in imported.values():
                 discovered.update(deps)
@@ -109,46 +112,48 @@ def checkout(root):
     dirty = subprocess.check_output(
         ["git", "status", "--porcelain=v1", "--untracked-files=all", "--",
          "*.lean", "lean-toolchain", "*lake-manifest.json", "*lakefile.toml",
-         "Meta/tools-release.json", "lean-report-inputs.json"], cwd=root,
+         "Meta/tools-release.json", "lean-report-inputs.json", "src/D5Checks/*.py", "src/OmegaChecks/*.py"], cwd=root,
     )
     if dirty:
         raise ValueError("compile inputs differ from the checked-out commit")
     return sha
 
 
-def compile_roots(root, modules, roots, *, no_build=False):
+def compile_roots(root, modules, roots, *, no_build=False, build=None):
     # Each invocation uses the downstream Lake workspace that owns all five packages.
     # Bound total argv bytes as well as the number of targets on ordinary Linux runners.
+    build = build or lake_build
     batch = []
     size = 0
     for name in roots:
         target = f"@{modules[name].package}/+{name}:olean"
         length = len(os.fsencode(target)) + 1
         if batch and (size + length > 48 * 1024 or len(batch) >= 512):
-            lake_build(root, batch, no_build)
+            build(root, batch, no_build)
             batch = []
             size = 0
         batch.append(target)
         size += length
     if batch:
-        lake_build(root, batch, no_build)
+        build(root, batch, no_build)
 
 
-def lake_build(root, batch, no_build):
+def lake_build(root, batch, no_build, *, writer_owned=False):
     options = ["--no-build"] if no_build else []
-    subprocess.run(["bash", "tools/scripts/worktree/lean-cache-run.sh",
-                    "lake", "-d", str(REG_INSPECTOR), *options, "build", *batch], cwd=root, check=True)
+    wrapper = [] if writer_owned else ["bash", "tools/scripts/worktree/lean-cache-run.sh"]
+    subprocess.run([*wrapper, "lake", "-d", str(REG_INSPECTOR), *options, "build", *batch], cwd=root, check=True)
 
 
 def check_outputs(build, modules, grouped):
     for name, module in modules.items():
-        paths = grouped[name]
-        if not required_compiler_paths(name, module) <= paths:
-            raise ValueError(f"incomplete compiler artifacts: {name}")
-        check_compiler_outputs(build, {"module": name, "paths": paths})
-        if any(path.with_name(path.name + ".hash") not in paths for path in paths
-               if path.suffix not in (".trace", ".hash")):
-            raise ValueError(f"missing compiler output hash: {name}")
+        for variant in compiler_variants(module):
+            paths = grouped[name] & lean_artifact_paths(name, variant)
+            if not required_compiler_paths(name, variant) <= paths:
+                raise ValueError(f"incomplete compiler artifacts: {name} in {variant.build}")
+            check_compiler_outputs(build, {"module": name, "paths": paths})
+            if any(path.with_name(path.name + ".hash") not in paths for path in paths
+                   if path.suffix not in (".trace", ".hash")):
+                raise ValueError(f"missing compiler output hash: {name} in {variant.build}")
 
 
 def pack(root, modules, destination, identity):
@@ -230,10 +235,29 @@ def main():
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--target", action="extend", nargs="+", default=[],
                         help="scope to the import closure of named workspace modules")
+    parser.add_argument("--writer-owned", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not args.stage and args.action != "verify":
         parser.error("build and recover require --stage")
     root = Path.cwd()
+    if args.action == "recover":
+        if args.writer_owned:
+            parser.error("recovery owns its cache guard")
+        with tools_install_guard(root):
+            run(root, args)
+    elif not args.writer_owned and requires_tools_install_guard(root):
+        # Keep one writer for the whole managed compile or verification. The
+        # guarded child runs Lake directly using the writer's Lake environment.
+        result = subprocess.run(["bash", "tools/scripts/worktree/lean-cache-run.sh",
+                                 sys.executable, "-B", str(Path(__file__).resolve()),
+                                 *sys.argv[1:], "--writer-owned"], cwd=root)
+        raise SystemExit(result.returncode)
+    else:
+        run(root, args)
+
+
+def run(root, args):
+    build = partial(lake_build, writer_owned=True) if args.writer_owned else None
     sha = checkout(root)
     modules = workspace_modules(root)
     targets = args.target or release_roots(modules)
@@ -241,7 +265,7 @@ def main():
     if args.action == "verify":
         selected = [layers[args.stage]] if args.stage else layers.values()
         roots = sorted({name for layer in selected for name in layer.roots})
-        compile_roots(root, modules, roots, no_build=True)
+        compile_roots(root, modules, roots, no_build=True, build=build)
         print(f"LEAN_COMPILE_LAYER verified={args.stage or 'all'} source={sha} roots={len(roots)}")
         return
     layer = layers[args.stage]
@@ -254,8 +278,8 @@ def main():
     print(f"LEAN_COMPILE_LAYER stage={args.stage} source={sha} modules={len(owned)} "
           f"roots={len(layer.roots)}", flush=True)
     if args.action == "build":
-        compile_roots(root, modules, layer.roots)
-        with cache_guard(root, shared=True):
+        compile_roots(root, modules, layer.roots, build=build)
+        with nullcontext() if args.writer_owned else cache_guard(root, shared=True):
             pack(root, owned, archive, identity)
     else:
         with cache_guard(root):

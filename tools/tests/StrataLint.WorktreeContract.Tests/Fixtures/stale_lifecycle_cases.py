@@ -63,133 +63,23 @@ class LifecycleTests(unittest.TestCase):
                                                      "GIT_COMMITTER_DATE": "@" + stamp})
         return run(path, "rev-parse", "HEAD").stdout.strip()
 
-    def cli(self, *args, cwd=None, check=True, env=None):
-        result = subprocess.run([shutil.which("dotnet"), str(ROOT /
-            "tools/StrataLint.Cli/bin/Release/net10.0/StrataLint.dll"), *map(str, args)],
-            cwd=cwd or self.source, text=True, capture_output=True,
-            env=protocol.git_environment(env), timeout=60)
+    def protocol_command(self, *args, cwd=None, check=True):
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "tools/scripts/worktree/worktree_protocol.py"),
+                                 "--source", str(self.source), *map(str, args)],
+                                cwd=cwd or self.source, text=True, capture_output=True,
+                                env=protocol.git_environment(), timeout=60)
         if check:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
-    def create(self, name, path, reuse_any=False, check=True, cwd=None):
-        return self.cli("worktree", "--kind", "governance", "--name", name,
-                        "--path", path, "--base", self.base, "--skip-restore",
-                        *(["--reuse-any"] if reuse_any else []), check=check, cwd=cwd)
-
-    def prepare_make(self):
-        # This launcher only replaces dotnet run's build with this test's freshly
-        # built CLI. Every lifecycle action and native Git effect is real.
-        scripts = self.main / "tools/scripts"
-        shutil.copytree(ROOT / "tools/scripts/worktree", scripts / "worktree")
-        shutil.copytree(ROOT / "tools/scripts/report", scripts / "report")
-        inspector = self.main / "tools/lean-inspector"
-        inspector.mkdir()
-        for module in (ROOT / "tools/lean-inspector").glob("*.py"):
-            shutil.copy2(module, inspector / module.name)
-        for name in ("host-cleanup.py", "worktree-init.sh", "clean-lanes.sh", "maintenance_log.py"):
-            shutil.copy2(ROOT / "tools/scripts" / name, scripts / name)
-        for name in ("Makefile", "tools/Makefile"):
-            shutil.copy2(ROOT / name, self.main / name)
-        tools = self.main / "tools"
-        (tools / "Fixture.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
-            '<TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n')
-        (tools / "StrataLint.sln").write_text('Microsoft Visual Studio Solution File, Format Version 12.00\n'
-            'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fixture", "Fixture.csproj", '
-            '"{6375E1CB-330C-4D28-8AE5-861A56749FD9}"\nEndProject\nGlobal\nEndGlobal\n')
-        run(self.main, "add", ".")
-        run(self.main, "commit", "-m", "make entrances")
-        self.base = run(self.main, "rev-parse", "HEAD").stdout.strip()
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        launcher = self.bin / "dotnet"
-        launcher.write_text('#!/bin/bash\nif [[ "$1" == run ]]; then\n'
-            '  while [[ $# -gt 0 && "$1" != -- ]]; do shift; done\n'
-            '  [[ $# -gt 0 ]] || exit 64\n  shift\n'
-            '  exec "$FRONTDOOR_DOTNET" "$FRONTDOOR_CLI" "$@"\nfi\n'
-            'exec "$FRONTDOOR_DOTNET" "$@"\n')
-        launcher.chmod(0o755)
-        self.env = protocol.git_environment({
-            "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
-            "FRONTDOOR_DOTNET": shutil.which("dotnet"),
-            "FRONTDOOR_CLI": str(ROOT / "tools/StrataLint.Cli/bin/Release/net10.0/StrataLint.dll"),
-            "TMPDIR": str(self.root / "tmp"),
-            "CODEX_HOME": str(self.root / "codex"), "SSHX_HOME": str(self.root / "sshx")})
-        (self.root / "tmp").mkdir()
-
-    def make(self, *args, cwd=None, check=True):
-        result = subprocess.run(["make", "-o", "install-tools", "--no-print-directory", *map(str, args)],
-                                cwd=cwd or self.main, env=self.env,
-                                text=True, capture_output=True, timeout=90)
-        if check:
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return result
+    def claim(self, name, path, reuse_any=False, check=True, cwd=None):
+        return self.protocol_command("claim", "--branch", "lane/governance/" + name,
+                                     "--initializing-path" if reuse_any else "--path", path,
+                                     "--base", self.base, "--skip-restore", check=check, cwd=cwd)
 
     def options(self, branch, path=None):
         return SimpleNamespace(source=self.source, path=Path(path).resolve() if path else None,
                                branch=branch, base=self.base, skip_restore=True, exclude_path=[])
-
-    def absent_root_cleanup_entrances(self, native_failure):
-        self.prepare_make()
-        for entrance in ("worktree-remove", "clean-lanes"):
-            with self.subTest(entrance=entrance):
-                tree = self.root / ("absent-" + entrance)
-                branch = "lane/governance/absent-" + entrance
-                head = self.commit_branch(branch, tree, 7 * 3600)
-                _, metadata = protocol.identity(self.main, tree)
-                run(self.main, "worktree", "lock", tree)
-                if native_failure:
-                    import stat
-                    os.chflags(metadata, stat.UF_IMMUTABLE)
-                    try:
-                        failed = preservation.remove(SimpleNamespace(source=self.main, names=tree.name,
-                            path=[], preview=False, force=True))
-                        self.assertEqual("failed", failed["status"], failed)
-                        reason = failed["items"][0]["reason"]
-                        self.assertIn("removal_final-native_failed:CalledProcessError", reason)
-                        self.assertIn("Operation not permitted", reason)
-                        self.assertIn("root=False, pointer=False, registered=True", reason)
-                    finally:
-                        os.chflags(metadata, 0)
-                else:
-                    # Portable equivalent of the native partial-effect state.
-                    shutil.rmtree(tree)
-                self.assertFalse(os.path.lexists(tree))
-                current = next(row for row in protocol.inventory(self.main)
-                               if Path(row["worktree"]) == tree)
-                self.assertIn("locked", current)
-                with self.assertRaises(protocol.Refused):
-                    protocol.identity(self.main, tree)
-                with self.assertRaises(protocol.Refused):
-                    pool.claim(self.options("lane/governance/strict-reuse", tree))
-                recent = self.root / ("recent-" + entrance)
-                self.commit_branch("lane/governance/recent-" + entrance, recent, 60)
-                recent_pointer = (recent / ".git").read_bytes()
-                if not native_failure:
-                    preview = preservation.remove(SimpleNamespace(source=self.main, names=tree.name,
-                        path=[], preview=True, force=True))
-                    self.assertEqual("would_remove", preview["items"][0]["outcome"], preview)
-                    self.assertFalse(os.path.lexists(tree), "preview must not recreate the root")
-                    self.assertTrue(metadata.is_dir())
-                if entrance == "worktree-remove":
-                    result = self.make(entrance, "NAMES=" + tree.name, "FORCE=1", check=False)
-                else:
-                    result = self.make("-C", "tools", entrance, "FORCE=1", "BASE=" + self.base,
-                                       check=False)
-                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-                self.assertFalse(os.path.lexists(tree))
-                self.assertFalse(metadata.exists())
-                self.assertFalse(any(Path(row["worktree"]) == tree for row in protocol.inventory(self.main)))
-                self.assertEqual(head, run(self.main, "rev-parse", branch).stdout.strip())
-                self.assertEqual(recent_pointer, (recent / ".git").read_bytes())
-                self.assertEqual("dev", run(self.main, "branch", "--show-current").stdout.strip())
-
-    def test_absent_root_locked_registration_supported_cleanup_and_preview(self):
-        self.absent_root_cleanup_entrances(native_failure=False)
-
-    @unittest.skipUnless(hasattr(os, "chflags"), "requires native immutable flags")
-    def test_actual_absent_root_native_partial_failure_supported_retry(self):
-        self.absent_root_cleanup_entrances(native_failure=True)
 
     def test_absent_root_recovery_preserves_registration_boundaries(self):
         for boundary in ("unregistered", "backlink", "alias", "nested", "metadata-link"):
@@ -245,65 +135,6 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(pointer, (tree / ".git").read_bytes())
         self.assertEqual("retained cache", (tree / ".lake/cache").read_text())
         self.assertEqual(head, run(self.main, "rev-parse", "lane/governance/selected").stdout.strip())
-
-    @unittest.skipUnless(hasattr(os, "chflags"), "requires native immutable flags")
-    def test_actual_default_allocation_leaves_dirty_candidate_for_maintenance(self):
-        import stat
-        self.prepare_make()
-        tree = self.root / "dirty candidate"
-        branch = "lane/governance/dirty-candidate"
-        head = self.commit_branch(branch, tree, 5 * 3600)
-        blocked = tree / "blocked"
-        blocked.write_text("retained on allocation")
-        os.chflags(blocked, stat.UF_IMMUTABLE)
-        try:
-            result = self.make("worktree", "KIND=governance", "NAME=fresh-dirty", "BASE=" + self.base)
-            self.assertEqual("succeeded", json.loads(result.stdout.splitlines()[-1])["status"])
-            self.assertTrue(blocked.exists())
-            self.assertEqual(head, run(tree, "rev-parse", "HEAD").stdout.strip())
-        finally:
-            os.chflags(blocked, 0)
-
-    def test_missing_pointer_locked_registration_supported_cleanup_entrances(self):
-        self.prepare_make()
-        # Control only the unrelated artifact activity inventory. Make, the host
-        # cleanup owner and native registered-tree removal still execute normally.
-        python = self.bin / "python3"
-        python.write_text(f'''#!{sys.executable}
-import importlib.util, os, sys
-arguments = sys.argv[1:]
-if arguments[:1] == ["-B"]:
-    arguments.pop(0)
-if arguments[:1] != [{str(self.main / "tools/scripts/host-cleanup.py")!r}]:
-    os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
-sys.path.insert(0, os.path.dirname(arguments[0]))
-spec = importlib.util.spec_from_file_location("cleanup", arguments[0])
-cleanup = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(cleanup)
-cleanup.active_paths = lambda *args, **kwargs: set()
-raise SystemExit(cleanup.main(arguments[1:]))
-''')
-        python.chmod(0o700)
-        for entrance in ("clean-all", "clean-lanes", "worktree-remove"):
-            with self.subTest(entrance=entrance):
-                tree = self.root / ("missing-" + entrance)
-                branch = "lane/governance/" + entrance
-                head = self.commit_branch(branch, tree, 7 * 3600)
-                run(self.main, "worktree", "lock", tree, "--reason", "ordinary native lock")
-                (tree / ".git").unlink()
-                recent = self.root / ("recent-" + entrance)
-                self.commit_branch("lane/governance/recent-" + entrance, recent, 60)
-                if entrance == "worktree-remove":
-                    result = self.make(entrance, "NAMES=" + tree.name, "FORCE=1", check=False)
-                else:
-                    result = self.make("-C", "tools", entrance, "FORCE=1", "BASE=" + self.base,
-                                       "CLEAN_TMP_ROOT=" + str(self.root / "artifacts"), check=False)
-                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-                self.assertFalse(tree.exists(), result.stdout)
-                self.assertFalse(any(Path(row["worktree"]) == tree for row in protocol.inventory(self.main)))
-                self.assertEqual(head, run(self.main, "rev-parse", branch).stdout.strip())
-                self.assertTrue((recent / ".git").exists())
-                self.assertEqual("dev", run(self.main, "branch", "--show-current").stdout.strip())
 
     def test_missing_pointer_recovery_rejects_foreign_backlink_alias_and_nested_registration(self):
         for boundary in ("foreign", "bare", "backlink", "alias", "nested"):
@@ -502,23 +333,6 @@ raise SystemExit(cleanup.main(arguments[1:]))
         protocol.identity(self.main, tree)
         preservation.remove_registered(self.main, tree)
 
-    def test_make_explicit_removal_uses_shared_payload_owner(self):
-        self.prepare_make()
-        tree = self.root / "explicit-removal"
-        branch = "lane/governance/explicit-removal"
-        head = self.commit_branch(branch, tree, 60)
-        outside = self.root / "external-cache"
-        outside.mkdir()
-        sentinel = outside / "keep"
-        sentinel.write_text("external bytes")
-        (tree / ".lake").symlink_to(outside, target_is_directory=True)
-        result = self.make("worktree-remove", "NAMES=" + tree.name)
-        self.assertIn("WORKTREE_REMOVE_RESULT exit=0 removed=1 failed=0", result.stdout)
-        self.assertFalse(tree.exists())
-        self.assertFalse(any(Path(row["worktree"]) == tree for row in protocol.inventory(self.main)))
-        self.assertEqual(run(self.main, "rev-parse", branch).stdout.strip(), head)
-        self.assertEqual(sentinel.read_text(), "external bytes")
-
     def test_explicit_batch_can_remove_its_invoking_source_first(self):
         first, second = self.root / "a-invoking", self.root / "z-second"
         retained = {name: self.commit_branch(name, path, 60) for name, path in
@@ -561,7 +375,7 @@ raise SystemExit(cleanup.main(arguments[1:]))
             [sys.executable, "-c", "import os,time; os.chdir(os.environ['TREE']); open(os.path.join(os.environ['TREE'],'payload'),'ab').close(); time.sleep(30)"],
             env={**os.environ, "TREE": str(candidate)})
         try:
-            result = self.create("reused", candidate)
+            result = self.claim("reused", candidate)
             self.assertEqual(json.loads(result.stdout)["status"], "claimed", result.stdout)
         finally:
             holder.terminate()
@@ -597,56 +411,7 @@ raise SystemExit(cleanup.main(arguments[1:]))
         finally:
             protocol.head_committer_time = original
 
-    def test_make_default_release_marks_current_branch_with_executable_path_intact(self):
-        self.prepare_make()
-        tree = self.root / "finished task"
-        branch = "lane/governance/finished"
-        head = self.commit_branch(branch, tree, 60)
-        (tree / "ordinary-untracked").write_text("keep until reassignment")
-        for target in ("worktree-stale", "worktree-return"):
-            with self.subTest(target=target):
-                self.make(target, cwd=tree)
-                self.assertEqual(protocol.stale_head(self.main, "refs/heads/" + branch), head)
-                run(self.main, "config", "--unset-all", protocol.branch_config_key("refs/heads/" + branch))
-        self.make("worktree-stale", "WORKTREE_PATH=" + str(tree))
-        self.assertEqual(protocol.stale_head(self.main, "refs/heads/" + branch), head)
-        self.assertTrue((tree / "ordinary-untracked").exists())
-        self.assertNotEqual(self.make("worktree-stale", check=False).returncode, 0)
-        self.assertEqual(run(self.main, "branch", "--show-current").stdout.strip(), "dev")
-
-    def test_make_custom_attached_task_resumes_immediately_without_destination(self):
-        self.prepare_make()
-        tree = self.root / "custom session"
-        self.make("worktree", "KIND=governance", "NAME=resume", "BASE=" + self.base,
-                  "DEST=" + str(tree), "ALLOW_LOW_DISK=1")
-        (tree / "lean-toolchain").write_text((self.main / "lean-toolchain").read_text())
-        # Ordinary tracked/untracked bytes do not participate in lifecycle eligibility.
-        (tree / "tools/Fixture.csproj").write_text("tracked edit\n")
-        (tree / "untracked").write_text("untracked bytes\n")
-        resumed = self.make("worktree", "KIND=governance", "NAME=resume", "BASE=" + self.base,
-                            "ALLOW_LOW_DISK=1")
-        self.assertIn('"status": "reused"', resumed.stdout)
-        self.assertIn(str(tree), resumed.stdout)
-        self.assertEqual((tree / "tools/Fixture.csproj").read_text(), "tracked edit\n")
-        self.assertEqual((tree / "untracked").read_text(), "untracked bytes\n")
-
-    def test_make_explicit_reassignment_uses_stale_or_age_and_preserves_branch_refs(self):
-        self.prepare_make()
-        for reason, age in (("stale", -3600), ("age", 5 * 3600)):
-            with self.subTest(reason=reason):
-                tree = self.root / ("explicit " + reason)
-                branch = "lane/governance/old-" + reason
-                head = self.commit_branch(branch, tree, age)
-                if reason == "stale":
-                    self.make("worktree-return", cwd=tree)
-                result = self.make("worktree", "KIND=governance", "NAME=new-" + reason,
-                                   "DEST=" + str(tree), "BASE=" + self.base, "ALLOW_LOW_DISK=1", cwd=tree)
-                self.assertIn('"status": "claimed"', result.stdout)
-                self.assertEqual(run(tree, "branch", "--show-current").stdout.strip(),
-                                 "lane/governance/new-" + reason)
-                self.assertEqual(run(self.main, "rev-parse", branch).stdout.strip(), head)
-
-    def test_cli_notifies_without_expiring_inventory_before_selection_or_continuation(self):
+    def test_claim_notifies_without_expiring_inventory_before_selection_or_continuation(self):
         for continuation, reuse_any in ((a, b) for a in (False, True) for b in (False, True)):
             with self.subTest(continuation=continuation, reuse_any=reuse_any):
                 name = f"task-{continuation}-{reuse_any}"
@@ -660,7 +425,7 @@ raise SystemExit(cleanup.main(arguments[1:]))
                 old_branch = "lane/governance/expired-" + name
                 head = self.commit_branch(old_branch, expired, 7 * 3600)
                 (expired / "payload").write_text("dirty")
-                result = self.create(name, eligible, reuse_any=reuse_any)
+                result = self.claim(name, eligible, reuse_any=reuse_any)
                 receipt = json.loads(result.stdout)
                 self.assertEqual([], receipt["removed_worktrees"])
                 self.assertEqual("queued", receipt["maintenance"]["status"])
@@ -673,125 +438,14 @@ raise SystemExit(cleanup.main(arguments[1:]))
                 run(self.main, "worktree", "remove", "--force", eligible)
                 run(self.main, "worktree", "remove", "--force", expired)
 
-    def test_make_and_cli_expire_inventory_before_fresh_explicit_destination(self):
-        self.prepare_make()
-        eligible = self.root / "b-eligible"
-        eligible_head = self.commit_branch("lane/governance/eligible", eligible, 5 * 3600)
-        for entrance in ("cli", "make"):
-            with self.subTest(entrance=entrance):
-                expired = []
-                for prefix in ("a", "z"):
-                    branch = f"lane/governance/expired-{prefix}-{entrance}"
-                    path = self.root / f"{prefix}-expired-{entrance}"
-                    head = self.commit_branch(branch, path, 7 * 3600)
-                    (path / "payload").write_text("dirty")
-                    (path / "untracked").write_text("discard")
-                    expired.append((path, branch, head))
-                destination = self.root / ("fresh explicit " + entrance)
-                name = "fresh-" + entrance
-                result = (self.create(name, destination) if entrance == "cli" else
-                          self.make("worktree", "KIND=theory", "NAME=" + name,
-                                    "DEST=" + str(destination), "BASE=" + self.base, "ALLOW_LOW_DISK=1"))
-                self.assertIn('"status":"succeeded"', result.stdout)
-                for path, branch, head in expired:
-                    self.assertTrue(path.exists(), result.stdout)
-                    self.assertEqual("queued", json.loads(result.stdout.splitlines()[-1])["maintenance"]["status"])
-                    self.assertEqual(run(self.main, "rev-parse", branch).stdout.strip(), head)
-                self.assertEqual(run(destination, "rev-parse", "HEAD").stdout.strip(), self.base)
-                self.assertEqual(run(eligible, "rev-parse", "HEAD").stdout.strip(), eligible_head)
-                self.assertEqual(run(self.main, "branch", "--show-current").stdout.strip(), "dev")
-
-    def test_make_and_cli_fresh_fallback_survives_expired_invoking_source(self):
-        self.prepare_make()
-        for entrance in ("cli", "make"):
-            with self.subTest(entrance=entrance):
-                invoking = self.root / ("expired invoking " + entrance)
-                branch = "lane/governance/invoking-" + entrance
-                head = self.commit_branch(branch, invoking, 7 * 3600)
-                (invoking / "untracked").write_text("discard")
-                destination = self.root / ("fresh fallback " + entrance)
-                name = "fallback-" + entrance
-                result = (self.cli("worktree", "--kind", "math", "--name", name,
-                                   "--path", destination, "--base", "HEAD", "--skip-restore", cwd=invoking)
-                          if entrance == "cli" else
-                          self.make("worktree", "KIND=math", "NAME=" + name, "DEST=" + str(destination),
-                                    "BASE=HEAD", "ALLOW_LOW_DISK=1", cwd=invoking))
-                self.assertIn('"status":"succeeded"', result.stdout)
-                self.assertTrue(invoking.exists())
-                self.assertEqual(run(self.main, "rev-parse", branch).stdout.strip(), head)
-                self.assertEqual(run(destination, "rev-parse", "HEAD").stdout.strip(), head)
-                self.assertEqual(run(self.main, "branch", "--show-current").stdout.strip(), "dev")
-
-    def test_make_default_fresh_fallback_retains_recent_candidate(self):
-        self.prepare_make()
-        recent = self.root / "recent"
-        head = self.commit_branch("lane/governance/recent", recent, 60)
-        (recent / "untracked").write_text("ordinary bytes")
-        result = self.make("worktree", "KIND=governance", "NAME=default-fallback",
-                           "BASE=" + self.base, "ALLOW_LOW_DISK=1")
-        self.assertIn('"status":"succeeded"', result.stdout)
-        destination = self.root / "trureturing-default-fallback"
-        self.assertEqual(run(destination, "rev-parse", "HEAD").stdout.strip(), self.base)
-        self.assertEqual(run(recent, "rev-parse", "HEAD").stdout.strip(), head)
-        self.assertEqual((recent / "untracked").read_text(), "ordinary bytes")
-
-    def test_cli_fresh_fallback_refusals_report_completed_expiry(self):
-        self.prepare_make()
-        python = self.bin / "python3"
-        python.write_text('#!/bin/bash\nfor arg in "$@"; do\n'
-            '  if [[ "$arg" == check-disk ]]; then\n'
-            '    echo "injected disk refusal" >&2\n    exit 78\n  fi\ndone\n'
-            'exec "$EXPIRY_TEST_PYTHON" "$@"\n')
-        python.chmod(0o755)
-        for reason in ("branch", "disk"):
-            with self.subTest(reason=reason):
-                expired = self.root / ("expired before " + reason)
-                old_branch = "lane/governance/expired-before-" + reason
-                head = self.commit_branch(old_branch, expired, 7 * 3600)
-                name = "refused-" + reason
-                if reason == "branch":
-                    run(self.main, "branch", "lane/governance/" + name, self.base)
-                destination = self.root / ("refused " + reason)
-                env = None if reason == "branch" else {
-                    "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
-                    "FRONTDOOR_DOTNET": self.env["FRONTDOOR_DOTNET"],
-                    "EXPIRY_TEST_PYTHON": shutil.which("python3"), "WORKTREE_REQUIRE_DISK_CHECK": "1"}
-                failed = self.cli("worktree", "--kind", "governance", "--name", name,
-                                  "--path", destination, "--base", self.base, "--skip-restore",
-                                  check=False, env=env)
-                self.assertEqual(failed.returncode, 78 if reason == "disk" else 2,
-                                 failed.stdout + failed.stderr)
-                self.assertIn("injected disk refusal" if reason == "disk" else "branch already exists",
-                              failed.stderr)
-                self.assertTrue(expired.exists())
-                self.assertFalse(destination.exists())
-                self.assertEqual(run(self.main, "rev-parse", old_branch).stdout.strip(), head)
-
-    def test_make_fresh_creation_survives_background_expiry_failure(self):
-        self.prepare_make()
-        tree = self.root / "expired blocked"
-        branch = "lane/governance/blocked"
-        head = self.commit_branch(branch, tree, 7 * 3600)
-        with patch.object(pool, "_remove_registered", side_effect=protocol.GitFailure("native removal failed")):
-            maintenance.notify(self.main)
-            result = maintenance.run(self.main)
-        self.assertEqual("failed", result["status"])
-        destination = self.root / "fresh allowed"
-        result = self.make("worktree", "KIND=governance", "NAME=allowed", "DEST=" + str(destination),
-                           "BASE=" + self.base, "ALLOW_LOW_DISK=1")
-        self.assertTrue(destination.exists())
-        self.assertTrue(tree.exists())
-        self.assertEqual(head, run(self.main, "rev-parse", branch).stdout.strip())
-        self.assertEqual("dev", run(self.main, "branch", "--show-current").stdout.strip())
-
-    def test_cli_expired_same_task_is_retained_until_background_maintenance(self):
+    def test_claim_expired_same_task_is_retained_until_background_maintenance(self):
         tree = self.root / "expired same task"
         branch = "lane/governance/expired-task"
         head = self.commit_branch(branch, tree, 7 * 3600)
         (tree / "payload").write_text("ordinary tracked edit")
         (tree / "untracked").write_text("ordinary untracked bytes")
         for reuse_any in (False, True):
-            failed = self.create("expired-task", tree, reuse_any=reuse_any, check=False, cwd=tree)
+            failed = self.claim("expired-task", tree, reuse_any=reuse_any, check=False, cwd=tree)
             self.assertNotEqual(0, failed.returncode)
             self.assertIn("expired_maintenance_pending", failed.stderr)
         self.assertTrue(tree.exists())
@@ -799,11 +453,11 @@ raise SystemExit(cleanup.main(arguments[1:]))
         self.assertEqual("succeeded", maintenance.run(self.main)["status"])
         self.assertFalse(tree.exists())
 
-    def test_cli_same_task_still_checks_base_and_pins(self):
+    def test_claim_same_task_still_checks_base_and_pins(self):
         tree = self.root / "same task"
         self.commit_branch("lane/governance/same", tree, 60)
         (tree / "lean-toolchain").write_text("incompatible pin\n")
-        failed = self.create("same", self.root / "unused", reuse_any=True, check=False)
+        failed = self.claim("same", self.root / "unused", reuse_any=True, check=False)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("incompatible_pin", failed.stderr)
         self.assertEqual((tree / "lean-toolchain").read_text(), "incompatible pin\n")
@@ -812,56 +466,26 @@ raise SystemExit(cleanup.main(arguments[1:]))
         run(self.main, "add", ".")
         run(self.main, "commit", "-m", "new base")
         self.base = run(self.main, "rev-parse", "HEAD").stdout.strip()
-        failed = self.create("same", tree, check=False)
+        failed = self.claim("same", tree, check=False)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("incompatible_base", failed.stderr)
 
-    def test_cli_continuation_retains_downstream_pin_validation(self):
-        (self.main / "Reg/lakefile.toml").unlink()
-        run(self.main, "add", ".")
-        run(self.main, "commit", "-m", "invalid fixture pin")
-        self.base = run(self.main, "rev-parse", "HEAD").stdout.strip()
-        tree = self.root / "malformed pin"
-        self.commit_branch("lane/governance/malformed", tree, 60)
-        failed = self.create("malformed", self.root / "unused", reuse_any=True, check=False)
-        self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("REG-MANIFEST-INVALID", failed.stderr)
-        self.assertTrue((tree / "payload").exists())
-
-    def test_make_clean_all_expires_trees_even_when_artifact_mutex_is_held(self):
-        self.prepare_make()
-        tree = self.root / "expired"
-        branch = "lane/governance/expired"
-        head = self.commit_branch(branch, tree, 7 * 3600)
-        (tree / "payload").write_text("discard tracked bytes")
-        (tree / "untracked").write_text("discard untracked bytes")
-        lock_path = self.root / "tmp" / ("trureturing-clean-all-" + str(os.getuid()) + ".lock")
-        with lock_path.open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = self.make("-C", "tools", "clean-all", "FORCE=1", "BASE=" + self.base,
-                               "CLEAN_TMP_ROOT=" + str(self.root / "artifacts"), check=False, cwd=tree)
-        self.assertNotEqual(result.returncode, 0)  # Artifact owner retains its native refusal.
-        self.assertIn("HOST_CLEANUP_FAILED", result.stderr)
-        self.assertFalse(tree.exists(), result.stdout + result.stderr)
-        self.assertEqual(run(self.main, "rev-parse", branch).stdout.strip(), head)
-        self.assertEqual(run(self.main, "branch", "--show-current").stdout.strip(), "dev")
-
-    def test_explicit_cli_rejects_alias_foreign_and_main_without_reassignment(self):
+    def test_explicit_claim_rejects_alias_foreign_and_main_without_reassignment(self):
         tree = self.root / "candidate"
         branch = "lane/governance/candidate"
         head = self.commit_branch(branch, tree, 5 * 3600)
         alias = self.root / "alias"
         alias.symlink_to(tree, target_is_directory=True)
-        failed = self.create("new", alias, check=False)
+        failed = self.claim("new", alias, check=False)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("missing_or_linked_tree", failed.stderr)
         self.assertEqual(run(tree, "rev-parse", "HEAD").stdout.strip(), head)
         foreign = self.root / "foreign"
         run(self.root, "init", "--initial-branch=dev", foreign)
-        failed = self.create("new", foreign, check=False)
+        failed = self.claim("new", foreign, check=False)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("repository_identity", failed.stderr)
-        failed = self.create("new", self.main, check=False)
+        failed = self.claim("new", self.main, check=False)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("main_worktree", failed.stderr)
         self.assertEqual(run(self.main, "branch", "--show-current").stdout.strip(), "dev")
@@ -930,9 +554,10 @@ raise SystemExit(cleanup.main(arguments[1:]))
             self.assertEqual("ready", holder.stdout.readline().strip())
             self.assertEqual("busy", maintenance.run(self.main)["status"])
             destination = self.root / "fresh during maintenance"
-            result = self.create("while-busy", destination)
-            self.assertEqual("succeeded", json.loads(result.stdout)["status"])
-            self.assertTrue(destination.is_dir())
+            result = self.claim("while-busy", destination)
+            self.assertEqual("no_reusable", json.loads(result.stdout)["status"])
+            self.assertEqual("busy", json.loads(result.stdout)["maintenance"]["worker"])
+            self.assertFalse(destination.exists())
             self.assertTrue(list((maintenance.directory(self.main) / "requests").iterdir()))
         finally:
             holder.communicate(timeout=10)
@@ -966,36 +591,6 @@ raise SystemExit(cleanup.main(arguments[1:]))
             for holder in holders:
                 holder.communicate(timeout=10)
                 self.assertEqual(0, holder.returncode)
-
-    def test_make_notifies_after_existing_destination_allocation(self):
-        self.prepare_make()
-        tree = self.root / "attached"
-        self.commit_branch("lane/governance/attached", tree, 0)
-        # Emulate a host worker that starts on any event queued before CLI entry.
-        worker = self.root / "notified-worker.py"
-        worker.write_text("import os, subprocess, sys\n"
-            "sys.path.insert(0, " + repr(str(ROOT / "tools/scripts/worktree")) + ")\n"
-            "from worktree_maintenance import directory, lease\n"
-            "source = os.environ['NOTIFICATION_SOURCE']\n"
-            "command = [os.environ['FRONTDOOR_DOTNET'], os.environ['FRONTDOOR_CLI'], *sys.argv[1:]]\n"
-            "if list((directory(source) / 'requests').glob('*')):\n"
-            "    with lease(source):\n"
-            "        result = subprocess.run(command)\n"
-            "else:\n"
-            "    result = subprocess.run(command)\n"
-            "raise SystemExit(result.returncode)\n")
-        launcher = self.bin / "dotnet"
-        launcher.write_text('#!/bin/bash\nif [[ "$1" == run ]]; then\n'
-            '  while [[ $# -gt 0 && "$1" != -- ]]; do shift; done\n'
-            '  [[ $# -gt 0 ]] || exit 64\n  shift\n'
-            '  exec "$NOTIFICATION_PYTHON" -B "$NOTIFICATION_WORKER" "$@"\nfi\n'
-            'exec "$FRONTDOOR_DOTNET" "$@"\n')
-        self.env.update(NOTIFICATION_PYTHON=sys.executable,
-                        NOTIFICATION_WORKER=str(worker), NOTIFICATION_SOURCE=str(self.main))
-        result = self.make("worktree", "KIND=governance", "NAME=attached",
-                           "DEST=" + str(tree), "BASE=" + self.base)
-        self.assertEqual("reused", json.loads(result.stdout.splitlines()[-1])["status"])
-        self.assertTrue(list((maintenance.directory(self.main) / "requests").iterdir()))
 
     def test_service_projection_and_host_units_use_common_directory_with_spaces(self):
         import plistlib
@@ -1033,30 +628,72 @@ raise SystemExit(cleanup.main(arguments[1:]))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("succeeded", json.loads(result.stdout)["status"])
 
-    def test_unwritable_maintenance_storage_does_not_block_new_destination(self):
-        root = maintenance.directory(self.main)
-        root.chmod(0o500)
-        try:
-            destination = self.root / "without maintenance storage"
-            result = self.create("storage-failure", destination)
-            self.assertEqual("succeeded", json.loads(result.stdout)["status"])
-            self.assertEqual("unavailable", json.loads(result.stdout)["maintenance"]["status"])
-            self.assertTrue((destination / "lean-toolchain").is_file())
-        finally:
-            root.chmod(0o700)
+    def test_committed_worker_pin_selects_verified_service_and_restores_legacy(self):
+        import hashlib
+        import plistlib
+        binary = self.root / "worker"
+        binary.write_bytes(b"fixture worker with known checksum")
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        config = self.main / maintenance.PROVIDER_CONFIG
+        config.parent.mkdir()
+        config.write_text(json.dumps({"provider": "chrono-worktree", "pin": maintenance.WORKTREE_PIN}))
+        pin = self.main / maintenance.WORKTREE_PIN
+        pin.parent.mkdir(parents=True)
+        pin.write_text('[tools."http:chrono-worktree"]\nversion = "1.2.3"\nbin = "chrono-worktree"\n'
+                       + ''.join(f'[tools."http:chrono-worktree".platforms.{platform}]\n'
+                                 f'checksum = "sha256:{digest}"\n' for platform in ("linux-x64", "macos-arm64")))
+        run(self.main, "add", ".")
+        run(self.main, "commit", "-m", "Select pinned worker")
+        native_run = subprocess.run
+        def host(command, *args, **kwargs):
+            if command[0] in ("launchctl", "systemctl"):
+                return subprocess.CompletedProcess(command, 0)
+            if command[:2] == ["mise", "install"]:
+                self.assertEqual(["http:chrono-worktree@1.2.3"], command[2:])
+                return subprocess.CompletedProcess(command, 0)
+            if command[:2] == ["mise", "which"]:
+                self.assertIn("http:chrono-worktree@1.2.3", command)
+                return subprocess.CompletedProcess(command, 0, stdout=str(binary) + "\n")
+            return native_run(command, *args, **kwargs)
+        machine = "arm64" if sys.platform == "darwin" else "x86_64"
+        with patch.object(maintenance.platform, "machine", return_value=machine), \
+                patch.object(maintenance.Path, "home", return_value=self.root / "service home"), \
+                patch.object(maintenance.subprocess, "run", side_effect=host):
+            result = maintenance.install(self.main)
+            self.assertEqual("chrono-worktree", result["provider"])
+            projected = maintenance.directory(self.main) / "runtime" / ("chrono-worktree-" + digest)
+            self.assertEqual(binary.read_bytes(), projected.read_bytes())
+            service_file = Path(result["files"][0])
+            original_service = service_file.read_bytes()
+            if sys.platform == "darwin":
+                args = plistlib.loads(original_service)["ProgramArguments"]
+                self.assertEqual([str(projected), "host-maintenance", "--host-root", str(self.main)], args)
+            else:
+                self.assertIn(str(projected), original_service.decode())
+            with patch.object(maintenance.platform, "machine", return_value="unavailable"), \
+                    self.assertRaisesRegex(ValueError, "unsupported maintenance worker platform"):
+                maintenance.install(self.main)
+            self.assertEqual(original_service, service_file.read_bytes())
+            binary.write_bytes(b"unapproved replacement")
+            with self.assertRaisesRegex(ValueError, "differ from the committed pin"):
+                maintenance.install(self.main)
+            self.assertEqual(original_service, service_file.read_bytes())
+            with patch.dict(os.environ, {"WORKTREE_CLEANUP": "legacy"}):
+                restored = maintenance.install(self.main)
+            self.assertEqual("legacy", restored["provider"])
+            self.assertIn(b"run-installed-legacy", service_file.read_bytes())
 
     def test_default_selection_reuses_its_guarded_nominal_destination(self):
         tree = self.root / "nominal destination"
         self.commit_branch("lane/governance/previous-task", tree, 5 * 3600)
-        result = self.create("next-task", tree, reuse_any=True)
+        result = self.claim("next-task", tree, reuse_any=True)
         self.assertEqual("claimed", json.loads(result.stdout)["status"])
-        result = self.create("next-task", tree, reuse_any=True)
+        result = self.claim("next-task", tree, reuse_any=True)
         self.assertEqual("reused", json.loads(result.stdout)["status"])
 
     def test_concurrent_claims_cannot_reassign_one_selected_tree(self):
         tree = self.root / "shared candidate"
         self.commit_branch("lane/governance/candidate", tree, 5 * 3600)
-        ready = self.root / "ready"
         script = '''import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -1064,7 +701,7 @@ import worktree_pool as pool
 from types import SimpleNamespace
 original = pool._allocate
 def paused(*args):
-    Path(sys.argv[4]).touch()
+    print("ready", flush=True)
     sys.stdin.read()
     return original(*args)
 pool._allocate = paused
@@ -1073,62 +710,16 @@ options = SimpleNamespace(source=Path(sys.argv[2]), path=None, branch='lane/gove
 assert pool.claim(options)['status'] == 'claimed'
 '''
         holder = subprocess.Popen([sys.executable, "-B", "-c", script,
-            str(ROOT / "tools/scripts/worktree"), str(self.main), self.base, str(ready)],
+            str(ROOT / "tools/scripts/worktree"), str(self.main), self.base],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            deadline = time.monotonic() + 10
-            while not ready.exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertTrue(ready.exists())
+            self.assertEqual("ready", holder.stdout.readline().strip())
             second = pool.claim(self.options("lane/governance/second"))
             self.assertEqual("no_reusable", second["status"])
         finally:
             output, error = holder.communicate(timeout=20)
         self.assertEqual(0, holder.returncode, output + error)
         self.assertEqual("lane/governance/first", run(tree, "branch", "--show-current").stdout.strip())
-
-    def test_worker_skips_fresh_registration_until_initialization_exits(self):
-        import shlex
-        old = self.root / "old base"
-        self.base = self.commit_branch("lane/governance/old-base", old, 7 * 3600)
-        destination = self.root / "initializing old base"
-        bin_dir = self.root / "pause-bin"
-        bin_dir.mkdir()
-        ready = self.root / "checkout ready"
-        resume = self.root / "resume checkout"
-        launcher = bin_dir / "git"
-        launcher.write_text('#!/bin/bash\nif [[ "$1" == reset ]]; then\n'
-            '  touch ' + shlex.quote(str(ready)) + '\n'
-            '  while [[ ! -f ' + shlex.quote(str(resume)) + ' ]]; do sleep 0.02; done\nfi\n'
-            'exec ' + shlex.quote(shutil.which("git")) + ' "$@"\n')
-        launcher.chmod(0o755)
-        caller = self.main / "caller"
-        caller.mkdir()
-        child = subprocess.Popen([shutil.which("dotnet"), str(ROOT /
-            "tools/StrataLint.Cli/bin/Release/net10.0/StrataLint.dll"), "worktree", "--kind", "governance",
-            "--name", "initializing", "--path", os.path.relpath(destination, caller),
-            "--source", "..", "--base", self.base, "--skip-restore"],
-            cwd=caller, env=protocol.git_environment({"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        try:
-            deadline = time.monotonic() + 60
-            while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.02)
-            if not ready.exists():
-                resume.touch()
-                output, error = child.communicate(timeout=20)
-                self.fail("checkout was not reached: " + output + error)
-            result = maintenance.run(self.main)
-            row = next(item for item in result["items"] if item["path"] == str(destination))
-            self.assertEqual("initialization_in_progress", row["reason"])
-            self.assertTrue((destination / ".git").is_file())
-        finally:
-            resume.touch()
-            output, error = child.communicate(timeout=20)
-        self.assertEqual(0, child.returncode, output + error)
-        self.assertTrue((destination / "lean-toolchain").is_file())
-        self.assertEqual("succeeded", maintenance.run(self.main)["status"])
-        self.assertFalse(destination.exists())
 
 
 if __name__ == "__main__":

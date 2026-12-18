@@ -334,58 +334,40 @@ class HostCleanupTests(unittest.TestCase):
             self.assertEqual(1, cleanup.run_clean(options))
         lanes.assert_called_once_with(self.root, "base", True, working_directory=self.root / "main")
 
-    def test_worktree_make_blocks_before_dotnet_and_forwards_explicit_override(self):
+    def test_worktree_init_uses_the_selected_allocator(self):
         repository = self.root / "checkout with spaces"
         scripts = repository / "tools/scripts"
         scripts.mkdir(parents=True)
-        shutil.copy(SCRIPT, scripts / SCRIPT.name)
-        shutil.copy(SCRIPT.with_name("worktree-init.sh"), scripts / "worktree-init.sh")
-        shutil.copy(SCRIPT.parents[2] / "Makefile", repository / "Makefile")
-        bin_dir = self.root / "bin"
-        bin_dir.mkdir()
-        python = bin_dir / "python3"
-        python.write_text(
-            "#!" + sys.executable + "\nimport os,runpy,shutil,sys\n"
-            "free=int(os.environ['TEST_DISK_FREE'])\n"
-            "shutil.disk_usage=lambda path: shutil._ntuple_diskusage(100,100-free,free)\n"
-            "args=sys.argv[1:]\n"
-            "if args[0]=='-B': args.pop(0)\n"
-            "sys.argv=args\nrunpy.run_path(args[0],run_name='__main__')\n")
-        dotnet = bin_dir / "dotnet"
-        dotnet.write_text("#!/bin/sh\nprintf 'DOTNET_INVOKED\\nDISK_CHECK_PENDING=%s\\n' \"${WORKTREE_REQUIRE_DISK_CHECK:-0}\"\n")
-        python.chmod(0o700)
-        dotnet.chmod(0o700)
-        env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], TEST_DISK_FREE="4")
-        arguments = ["make", "-o", "install-tools", "-C", str(repository), "worktree", "KIND=governance", "NAME=test", "DEST=../new tree"]
-        blocked = subprocess.run(arguments, cwd=self.root, env=env, capture_output=True, text=True)
-        self.assertNotEqual(0, blocked.returncode)
-        self.assertIn("WORKTREE_LOW_DISK", blocked.stderr)
-        self.assertNotIn("DOTNET_INVOKED", blocked.stdout)
-        self.assertFalse((self.root / "new tree").exists())
-        inherited = subprocess.run(arguments, cwd=self.root, env=dict(env, ALLOW_LOW_DISK="1"), capture_output=True, text=True)
-        self.assertNotEqual(0, inherited.returncode)
-        self.assertNotIn("DOTNET_INVOKED", inherited.stdout)
-        allowed = subprocess.run(arguments + ["ALLOW_LOW_DISK=1"], cwd=self.root, env=env, capture_output=True, text=True)
+        wrapper = scripts / "worktree-init.sh"
+        shutil.copy(SCRIPT.with_name("worktree-init.sh"), wrapper)
+        launcher = self.root / "mise"
+        launcher.write_text(
+            "#!/bin/bash\n"
+            "printf '%s\\n' \"$@\"\n"
+            "exit \"${ALLOCATOR_STATUS:-0}\"\n")
+        launcher.chmod(0o700)
+        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"])
+        args = ["bash", str(wrapper), "governance", "test", "../new tree", "origin/dev"]
+        def invoke(*extra, **variables):
+            return subprocess.run([*args, *extra], cwd=self.root, env=dict(env, **variables),
+                                  capture_output=True, text=True)
+        missing = invoke()
+        self.assertNotEqual(0, missing.returncode)
+        self.assertFalse(missing.stdout)
+        profile = repository / "Meta/worktree-allocator/mise.toml"
+        profile.parent.mkdir(parents=True)
+        profile.write_text("[tools]\n")
+        blocked = invoke(ALLOW_LOW_DISK="1", ALLOCATOR_STATUS="73")
+        self.assertEqual(73, blocked.returncode)
+        self.assertIn("--allow-low-disk\n0\n", blocked.stdout)
+        self.assertIn("--selection\nexact\n", blocked.stdout)
+        allowed = invoke("1", WORKTREE_REUSE_ANY="1")
         self.assertEqual(0, allowed.returncode, allowed.stderr)
-        self.assertIn("DOTNET_INVOKED", allowed.stdout)
-        exact = subprocess.run(arguments, cwd=self.root, env=dict(env, TEST_DISK_FREE="5"), capture_output=True, text=True)
-        self.assertEqual(0, exact.returncode, exact.stderr)
-        invalid = subprocess.run(arguments + ["ALLOW_LOW_DISK=2"], cwd=self.root, env=env, capture_output=True, text=True)
-        self.assertNotEqual(0, invalid.returncode)
-        self.assertNotIn("DOTNET_INVOKED", invalid.stdout)
-        implicit = subprocess.run([arg for arg in arguments if not arg.startswith("DEST=")],
-                                  cwd=self.root, env=env, capture_output=True, text=True)
-        self.assertEqual(0, implicit.returncode, implicit.stderr)
-        self.assertIn("DOTNET_INVOKED", implicit.stdout)
-        self.assertIn("DISK_CHECK_PENDING=1", implicit.stdout)
-        self.assertNotIn("WORKTREE_LOW_DISK", implicit.stderr)
-        self.assertIn("DISK_CHECK_PENDING=0", allowed.stdout)
-        (self.root / "new tree").mkdir()
-        existing = subprocess.run(arguments, cwd=self.root, env=env, capture_output=True, text=True)
-        self.assertEqual(0, existing.returncode, existing.stderr)
-        self.assertIn("DOTNET_INVOKED", existing.stdout)
-        self.assertIn("DISK_CHECK_PENDING=1", existing.stdout)
-        self.assertNotIn("WORKTREE_LOW_DISK", existing.stderr)
+        self.assertIn("--allow-low-disk\n1\n", allowed.stdout)
+        self.assertIn("--selection\nany\n", allowed.stdout)
+        self.assertIn("--path\n../new tree\n", allowed.stdout)
+        self.assertIn("chrono-worktree\nallocate\n", allowed.stdout)
+        self.assertEqual(64, invoke("2").returncode)
 
     def test_cleanup_make_forwards_paths_flags_and_literal_shell_characters(self):
         repository = self.root / "checkout with spaces"
@@ -425,9 +407,13 @@ class HostCleanupTests(unittest.TestCase):
         shutil.copy(SCRIPT.with_name("clean-lanes.sh"), scripts / "clean-lanes.sh")
         bin_dir = self.root / "wrapper bin"
         bin_dir.mkdir()
-        dotnet = bin_dir / "dotnet"
-        dotnet.write_text("#!" + sys.executable + "\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n")
-        dotnet.chmod(0o700)
+        profile = repository / "Meta/clean-lanes/mise.toml"
+        profile.parent.mkdir(parents=True)
+        profile.write_text("[tools]\n")
+        (repository / "Makefile").write_text("worktree-pending:\n\t@:\n")
+        mise = bin_dir / "mise"
+        mise.write_text("#!" + sys.executable + "\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n")
+        mise.chmod(0o700)
         env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
         for force in (False, True):
             result = subprocess.run(
@@ -436,8 +422,24 @@ class HostCleanupTests(unittest.TestCase):
                 env=env, capture_output=True, text=True)
             self.assertEqual(0, result.returncode, result.stderr)
             args = json.loads(result.stdout)
-            self.assertEqual(["clean-lanes", "--base", "HEAD"] + (["--force"] if force else []),
-                             args[args.index("--") + 1:])
+            self.assertEqual(["chrono-worktree", "clean-lanes", "--host-root", str(repository.resolve()),
+                              "--base", "refs/remotes/origin/dev", "--report-base", "HEAD"]
+                             + (["--force"] if force else []), args[args.index("--") + 1:])
+
+    def test_maintenance_aliases_delegate_to_the_selected_host(self):
+        tools = self.root / "tools"
+        tools.mkdir()
+        shutil.copy(SCRIPT.parents[1] / "Makefile", tools / "Makefile")
+        host = self.root / "host with spaces"
+        host.mkdir()
+        (host / "Makefile").write_text("worktree-maintenance-%:\n\t@echo \"$@\"\n")
+        for action in ("install", "uninstall", "notify", "run", "status"):
+            target = "worktree-maintenance-" + action
+            result = subprocess.run(["make", "--no-print-directory", "-C", str(tools), target,
+                                     "REPOSITORY=" + str(host)], capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(target, result.stdout.strip())
+
     def test_physical_kernel_observation_does_not_reopen_endpoint_and_argv_resolves_alias(self):
         target = self.root / "active endpoint"
         target.write_text("owned")

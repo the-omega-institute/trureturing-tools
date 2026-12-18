@@ -77,17 +77,30 @@ public static class TruthGraphModelBuilder
             ["digestion"]);
     }
 
-    internal static TruthGraphExportModel WithDeclarationMarkers(TruthGraphExportModel graph, TruthExportModel export)
+    internal static TruthGraphExportModel WithDeclarationMarkers(TruthGraphExportModel graph, TruthExportModel export,
+        IReadOnlyDictionary<string, TruthGraphNode>? reused = null)
     {
         var byPath = export.Nodes.ToDictionary(static node => node.RepoPath, StringComparer.Ordinal);
         var nodes = graph.Truth.Nodes.Select(node =>
         {
+            if (reused is not null && reused.TryGetValue(node.RepoPath, out var previous))
+                return node with
+                {
+                    OmegaOnlyAxiomFreeDeclarations = previous.OmegaOnlyAxiomFreeDeclarations,
+                    StrictOmegaDeclarations = previous.StrictOmegaDeclarations,
+                };
             if (!byPath.TryGetValue(node.RepoPath, out var exported)) return node;
             var markers = exported.Declarations.Where(static declaration => declaration.OmegaOnlyAxiomFree is true)
                 .Select(static declaration => new TruthGraphDeclaration(
                     declaration.DeclarationNameKey, declaration.Kind, declaration.StatementId))
                 .ToImmutableArray();
-            return markers.IsEmpty ? node : node with { OmegaOnlyAxiomFreeDeclarations = markers };
+            var paired = exported.Declarations.Where(static declaration => declaration.StrictOmega is not null)
+                .ToImmutableArray();
+            return node with
+            {
+                OmegaOnlyAxiomFreeDeclarations = markers.IsEmpty ? null : markers,
+                StrictOmegaDeclarations = paired.IsEmpty ? null : paired,
+            };
         }).ToImmutableArray();
         return graph with { Truth = graph.Truth with { Nodes = nodes } };
     }
