@@ -127,9 +127,17 @@ public sealed class GitRepositoryGatewayRevisionTests
         File.WriteAllText(Path.Combine(repository.Path, "selected.txt"), "selected\n");
         File.WriteAllBytes(Path.Combine(repository.Path, "unrelated.bin"), new byte[2 * 1024 * 1024]);
         TestGit.Run(repository.Path, "add", ".");
-        TestGit.Run(repository.Path, "commit", "-m", "projection fixture");
+        TestGit.Run(repository.Path, "update-index", "--chmod=+x", "unrelated.bin");
+        TestGit.Run(repository.Path, "-c", "maintenance.auto=false", "commit", "-m", "projection fixture");
         var gateway = new GitRepositoryGateway(repository.Path);
         var revision = TestGit.Run(repository.Path, "rev-parse", "HEAD").Trim();
+        var unrelatedOid = TestGit.Run(repository.Path, "rev-parse", revision + ":unrelated.bin").Trim();
+        if (historical)
+        {
+            var looseBlob = Path.Combine(repository.Path, ".git", "objects", unrelatedOid[..2], unrelatedOid[2..]);
+            Assert.True(File.Exists(looseBlob));
+            File.Delete(looseBlob);
+        }
         var runner = new CountingBlobGitProcessRunner();
         var recordingGateway = new GitRepositoryGateway(repository.Path, runner, "git");
         var snapshot = historical
@@ -138,13 +146,18 @@ public sealed class GitRepositoryGatewayRevisionTests
 
         Assert.Equal(["selected.txt", "unrelated.bin"], snapshot.Entries.Select(static entry => entry.Path).Order(StringComparer.Ordinal));
         AssertEntry(Assert.Single(snapshot.Entries, static entry => entry.Path == "selected.txt"), "selected.txt", "selected\n");
-        Assert.Empty(Assert.Single(snapshot.Entries, static entry => entry.Path == "unrelated.bin").Bytes);
-        Assert.False(Assert.Single(snapshot.Entries, static entry => entry.Path == "unrelated.bin").ContentWasRead);
+        var unrelated = Assert.Single(snapshot.Entries, static entry => entry.Path == "unrelated.bin");
+        Assert.Empty(unrelated.Bytes);
+        Assert.False(unrelated.ContentWasRead);
         Assert.True(Assert.Single(snapshot.Entries, static entry => entry.Path == "selected.txt").ContentWasRead);
         if (historical)
         {
+            Assert.Equal(["ls-tree", "-r", "-z", revision], Assert.Single(runner.TreeCommands));
             Assert.Equal([TestGit.Run(repository.Path, "rev-parse", revision + ":selected.txt").Trim()], runner.BlobsRead);
             Assert.True(runner.BlobOutputBytes < 128);
+            Assert.Equal((unrelatedOid.Length == 40 ? "git-sha1:" : "git-sha256:") + unrelatedOid, unrelated.GitBlobOid);
+            Assert.Equal(new RepositoryPathInventoryEntry("unrelated.bin", "100755", "regular", "100755", null),
+                Assert.Single(snapshot.PathInventory, static entry => entry.Path == "unrelated.bin"));
         }
     }
 
@@ -247,30 +260,105 @@ public sealed class GitRepositoryGatewayRevisionTests
     [Theory]
     [InlineData("wrong-oid")]
     [InlineData("wrong-type")]
-    [InlineData("wrong-size")]
+    [InlineData("missing-blob")]
+    [InlineData("malformed-size")]
+    [InlineData("negative-size")]
+    [InlineData("overflowing-size")]
     [InlineData("short-body")]
     [InlineData("missing-newline")]
     [InlineData("trailing-data")]
     [InlineData("oversized-header")]
-    public void StreamingRevisionRejectsMalformedBatchFrames(string failure)
+    public void UnsizedRevisionProjectionRejectsMalformedBatchFrames(string failure)
     {
         using var repository = new TemporaryDirectory();
         var gateway = new GitRepositoryGateway(repository.Path, new MalformedBatchRunner(failure), "git");
-        Assert.Throws<GitInfrastructureException>(() => gateway.ReadRevisionProjection("fixture", static _ => false, static (_, _) => { }));
+        Assert.Throws<GitInfrastructureException>(() => gateway.ReadRevisionProjection("fixture", static _ => true));
     }
 
-    private sealed class MalformedBatchRunner(string failure) : IGitProcessRunner
+    [Fact]
+    public void UnsizedRevisionProjectionRejectsLengthsAboveTheBodyAllocationBound()
+    {
+        using var repository = new TemporaryDirectory();
+        var gateway = new GitRepositoryGateway(repository.Path, new MalformedBatchRunner("oversized-body"), "git");
+        var error = Assert.Throws<GitInfrastructureException>(() => gateway.ReadRevisionProjection("fixture", static _ => true));
+        Assert.Contains("revision file exceeds the supported body size: payload.txt", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnsizedRevisionProjectionRejectsTruncatedLargeBodiesWithoutAllocatingTheClaimedSize()
+    {
+        using var repository = new TemporaryDirectory();
+        var gateway = new GitRepositoryGateway(repository.Path, new MalformedBatchRunner("short-large-body"), "git");
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var error = Assert.Throws<GitInfrastructureException>(() => gateway.ReadRevisionProjection("fixture", static _ => true));
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Contains($"git cat-file --batch emitted invalid data for object {FirstOid}", error.Message, StringComparison.Ordinal);
+        Assert.True(allocated < 4 * 1024 * 1024, $"Reading a truncated body allocated {allocated} bytes.");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SizedRevisionReadsRejectBatchLengthMismatches(bool observeDigest)
+    {
+        using var repository = new TemporaryDirectory();
+        var gateway = new GitRepositoryGateway(repository.Path, new MalformedBatchRunner("wrong-size"), "git");
+        Assert.Throws<GitInfrastructureException>(() => observeDigest
+            ? gateway.ReadRevisionProjection("fixture", static _ => false, static (_, _) => { })
+            : gateway.ReadRevision("fixture"));
+    }
+
+    [Theory]
+    [InlineData("160000", "blob")]
+    [InlineData("100644", "commit")]
+    public void UnsizedRevisionProjectionValidatesUnselectedTreeEntries(string mode, string type)
+    {
+        using var repository = new TemporaryDirectory();
+        var gateway = new GitRepositoryGateway(repository.Path,
+            new MalformedBatchRunner("invalid-tree", mode, type), "git");
+        var error = Assert.Throws<InvalidOperationException>(() => gateway.ReadRevisionProjection("fixture", static _ => false));
+        Assert.Contains($"protected base has non-regular entry payload.txt ({mode} {type})", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnsizedRevisionProjectionRejectsSizeFieldForUnselectedBlob()
+    {
+        using var repository = new TemporaryDirectory();
+        var gateway = new GitRepositoryGateway(repository.Path, new MalformedBatchRunner("unexpected-tree-size"), "git");
+        var error = Assert.Throws<GitInfrastructureException>(() => gateway.ReadRevisionProjection("fixture", static _ => false));
+        Assert.Contains("git tree emitted invalid entry: payload.txt", error.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class MalformedBatchRunner(string failure, string mode = "100644", string type = "blob") : IGitProcessRunner
     {
         public ProcessOutput Run(string fileName, IReadOnlyList<string> arguments, string workingDirectory,
             TimeSpan timeout, int maximumOutputBytes = GitRepositoryGateway.DefaultGitOutputBytes,
             ReadOnlyMemory<byte> standardInput = default)
         {
             if (arguments[0] == "ls-tree")
-                return new(0, Encoding.UTF8.GetBytes($"100644 blob {FirstOid} 3\tpayload.txt\0"), []);
+            {
+                var sized = failure == "wrong-size";
+                string[] expected = sized ? ["ls-tree", "-r", "-l", "-z", "fixture"] : ["ls-tree", "-r", "-z", "fixture"];
+                Assert.Equal(expected, arguments);
+                var size = failure switch
+                {
+                    "wrong-size" => " 3",
+                    "unexpected-tree-size" => " -",
+                    _ => "",
+                };
+                return new(0, Encoding.UTF8.GetBytes($"{mode} {type} {FirstOid}{size}\tpayload.txt\0"), []);
+            }
             var header = failure switch
             {
                 "wrong-oid" => SecondOid + " blob 3\n",
                 "wrong-type" => FirstOid + " tree 3\n",
+                "missing-blob" => FirstOid + " missing\n",
+                "malformed-size" => FirstOid + " blob 3x\n",
+                "negative-size" => FirstOid + " blob -1\n",
+                "overflowing-size" => FirstOid + " blob 9223372036854775808\n",
+                "oversized-body" => FirstOid + " blob 2147483647\n",
+                "short-large-body" => FirstOid + " blob 134217728\n",
                 "wrong-size" => FirstOid + " blob 4\n",
                 "oversized-header" => new string('x', 257) + "\n",
                 _ => FirstOid + " blob 3\n",
@@ -278,7 +366,9 @@ public sealed class GitRepositoryGatewayRevisionTests
             var body = failure switch
             {
                 "short-body" => "x",
+                "short-large-body" => new string('x', 64 * 1024 + 1),
                 "missing-newline" => "xyz!",
+                "wrong-size" => "abcd\n",
                 "trailing-data" => "xyz\nextra",
                 _ => "xyz\n",
             };
@@ -909,12 +999,14 @@ public sealed class GitRepositoryGatewayRevisionTests
     {
         private readonly ProductionGitProcessRunner production = new();
         internal List<string> BlobsRead { get; } = [];
+        internal List<string[]> TreeCommands { get; } = [];
         internal int BlobOutputBytes { get; private set; }
 
         public ProcessOutput Run(string fileName, IReadOnlyList<string> arguments, string workingDirectory,
             TimeSpan timeout, int maximumOutputBytes = GitRepositoryGateway.DefaultGitOutputBytes,
             ReadOnlyMemory<byte> standardInput = default)
         {
+            if (arguments[0] == "ls-tree") TreeCommands.Add(arguments.ToArray());
             var result = production.Run(fileName, arguments, workingDirectory, timeout, maximumOutputBytes, standardInput);
             if (arguments.SequenceEqual(new[] { "cat-file", "--batch" }))
             {
