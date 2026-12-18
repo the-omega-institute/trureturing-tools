@@ -12,9 +12,44 @@ private def getConstInfo (name : Name) : ReaderT Context IO ConstantInfo := do
     | fail s!"incomplete_closure:E7.compiled_constant:{name}"
   return info
 
+private def unsafeOrExternal (context : Context) (info : ConstantInfo) : Bool :=
+  info.isUnsafe || context.implementedBy info.name || context.extern info.name
+
+/-- The pinned elaborator stores defaults as opaque syntax quotations. Require
+the core identity wrapper and a linked quotation built from its literal heads. -/
+private def annotatedType? (context : Context) (e : Expr) : Option Expr := do
+  let .app (.app (.const ``autoParam [_]) type) (.const tactic []) := e | none
+  let view := context.provenance.view
+  guard (view.ownerOf ``autoParam == some `Init.Tactics)
+  let .defnInfo wrapper ← view.find? ``autoParam | none
+  let [u] := wrapper.levelParams | none
+  let sort := mkSort (.param u)
+  let syntaxType := mkConst ``Lean.Syntax
+  guard (wrapper.safety == .safe && !unsafeOrExternal context (.defnInfo wrapper) &&
+    wrapper.type == .forallE `α sort (.forallE `tactic syntaxType sort .default) .default &&
+    wrapper.value == .lam `α sort (.lam `tactic syntaxType (.bvar 1) .default) .default)
+  let .defnInfo quotation ← view.find? tactic | none
+  guard ((view.ownerOf tactic).isSome && quotation.safety == .safe &&
+    !unsafeOrExternal context (.defnInfo quotation) &&
+    quotation.levelParams.isEmpty && quotation.type == syntaxType)
+  let .opaque := quotation.hints | none
+  -- These heads come from Lean.Elab.Term.quoteAutoTactic and its ToExpr calls.
+  -- Check the quotation without evaluating syntax or following its runtime types.
+  let literalHeads := #[``Lean.Syntax, ``Lean.Syntax.node, ``Lean.Syntax.ident, ``Lean.mkAtom,
+    ``Lean.SourceInfo.none, ``String.toRawSubstring, ``Array.empty, ``Array.push,
+    ``Lean.Name, ``Lean.Name.anonymous, ``Lean.Name.str, ``Lean.Name.num,
+    ``Lean.Name.mkStr1, ``Lean.Name.mkStr2, ``Lean.Name.mkStr3, ``Lean.Name.mkStr4,
+    ``Lean.Name.mkStr5, ``Lean.Name.mkStr6, ``Lean.Name.mkStr7, ``Lean.Name.mkStr8,
+    ``Lean.Syntax.Preresolved, ``Lean.Syntax.Preresolved.namespace, ``Lean.Syntax.Preresolved.decl,
+    ``List, ``List.nil, ``List.cons, ``OfNat.ofNat, ``Nat, ``instOfNatNat]
+  guard (quotation.value.getUsedConstants.all fun name =>
+    literalHeads.contains name && (view.ownerOf name).any (`Init).isPrefixOf &&
+      (view.find? name).any (! ·.isUnsafe))
+  return type
+
 private structure State where
   identity : WalkState
-  visited : Std.HashSet Expr := {}
+  visited : Std.HashSet (Expr × Bool) := {}
   declarations : Std.HashSet (Name × List Level) := {}
   source : NameSet := {}
   remaining : Nat
@@ -49,12 +84,48 @@ private def withLocal (name : Name) (bi : BinderInfo) (type : Expr)
   withReader (fun context : Context => { context with provenance :=
     { context.provenance with locals } }) (body (mkFVar id))
 
+private def sourceConstants (context : Context) (e : Expr) (isType : Bool) :
+    Contract.CompiledExpressions.M (List Name) := do
+  let rawNames := e.getUsedConstants
+  unless rawNames.contains ``autoParam do return rawNames.toList
+  let mut pending := [(e, isType, 0)]
+  let mut visited : Std.HashSet (Expr × Bool) := {}
+  let mut found : NameSet := {}
+  let mut names := #[]
+  while let (e, isType, depth) :: rest := pending do
+    pending := rest
+    Contract.CompiledExpressions.step depth
+    if visited.contains (e, isType) then continue
+    visited := visited.insert (e, isType)
+    let child := fun e isType => (e, isType, depth + 1)
+    if let some type := if isType then annotatedType? context e else none then
+      pending := child type true :: pending
+      continue
+    match e with
+    | .app (.const ``lcProof []) type =>
+      pending := child (mkConst ``lcProof) false :: child type true :: pending
+    | .app f a => pending := child f false :: child a false :: pending
+    | .forallE _ domain body _ => pending := child domain true :: child body true :: pending
+    | .lam _ domain body _ => pending := child domain true :: child body false :: pending
+    | .letE _ type value body _ =>
+      pending := child type true :: child value false :: child body isType :: pending
+    | .mdata _ body => pending := child body isType :: pending
+    | .const name _ | .proj name _ _ =>
+      unless found.contains name do
+        found := found.insert name
+        names := names.push name
+      if let .proj _ _ body := e then pending := child body false :: pending
+    | _ => pure ()
+  return names.toList
+
 /-- Source operands are compiler declarations reached from the raw statement and
 their types. Only repository data bodies are unfolded for this inventory. -/
-private def sourceNames (statement : Expr) (fuel : Nat) : ReaderT Context IO (NameSet × Nat) := do
-  let view := (← read).provenance.view
+private def sourceNames (expression : Expr) (isType : Bool) (fuel : Nat) :
+    ReaderT Context IO (NameSet × Nat) := do
+  let context ← read
+  let view := context.provenance.view
   let action : Contract.CompiledExpressions.M NameSet := do
-    let mut pending := statement.getUsedConstants.toList
+    let mut pending ← sourceConstants context expression isType
     let mut found : NameSet := {}
     while let n :: rest := pending do
       pending := rest
@@ -67,29 +138,37 @@ private def sourceNames (statement : Expr) (fuel : Nat) : ReaderT Context IO (Na
         | fail s!"incomplete_closure:E7.compiled_owner:{n}"
       let type ← try Contract.CompiledExpressions.erase info.type
         catch error => fail s!"{error}; source_declaration_type={n}"
-      pending := type.getUsedConstants.toList ++ pending
+      pending := (← sourceConstants context type true) ++ pending
       if (`D5).isPrefixOf owner then
         if !(← Contract.CompiledExpressions.propositionShape info.type) then
           if let some value := info.value? then
             let value ← try Contract.CompiledExpressions.erase value
               catch error => fail s!"{error}; source_declaration_value={n}"
-            pending := value.getUsedConstants.toList ++ pending
+            pending := (← sourceConstants context value false) ++ pending
     return found
   let (found, work) ← (RegistrationGates.compiledQueryWork action fuel).run (← read).provenance
   return (found, fuel - work)
 
 private partial def visit (e : Expr) (depth : Nat := 0)
-    (varyingLaw : Option Expr := none) (lawBody : Option Expr := none) : M Unit := do
-  try visitCore e depth varyingLaw lawBody
+    (varyingLaw : Option Expr := none) (lawBody : Option Expr := none)
+    (isType : Bool := false) : M Unit := do
+  try visitCore e depth varyingLaw lawBody isType
   catch error =>
     if error.toString.contains "source_operand=" then throw error
     fail s!"{error}; source_operand={e.getAppFn.constName?.getD .anonymous}"
 
-where visitCore (e : Expr) (depth : Nat) (varyingLaw lawBody : Option Expr) : M Unit := do
+where visitCore (e : Expr) (depth : Nat) (varyingLaw lawBody : Option Expr) (isType : Bool) : M Unit := do
   debit
   if depth > 256 then fail "incomplete_closure:E8.source_operand_depth"
-  if (← get).visited.contains e then return
-  modify fun s => { s with visited := s.visited.insert e }
+  -- Strip only in type positions, before the ordinary visited set can record
+  -- a visit to an expression that might also occur as data.
+  if isType then
+    if let some type := annotatedType? (← read) e then
+      visit type (depth + 1) varyingLaw lawBody true
+      return
+  let key := (e, isType && (e.isMData || e.isLet))
+  if (← get).visited.contains key then return
+  modify fun s => { s with visited := s.visited.insert key }
   let state ← get
   let env := (← read).provenance.view
   -- This branch already settles rigid proposition identity by compiled shape comparison
@@ -130,31 +209,31 @@ where visitCore (e : Expr) (depth : Nat) (varyingLaw lawBody : Option Expr) : M 
   modify fun s => { s with identity }
   -- Proof propositions remain raw dependencies, proof bodies are opaque.
   if ← typeQuery (do Contract.CompiledExpressions.propositionShape (← Contract.CompiledExpressions.typeShape e)) "proof_classification" then
-    visit (← typeQuery (Contract.CompiledExpressions.typeShape e)) (depth + 1) varyingLaw lawBody
+    visit (← typeQuery (Contract.CompiledExpressions.typeShape e)) (depth + 1) varyingLaw lawBody true
     return
-  let child := fun e => visit e (depth + 1) varyingLaw lawBody
+  let child := fun e (isType : Bool) => visit e (depth + 1) varyingLaw lawBody isType
   match e with
-  | .app f a => child f; child a
+  | .app f a => child f false; child a false
   | .lam n t b bi =>
-    child t
+    child t true
     withLocal n bi t none fun x => do
       let body := b.instantiate1 x
       let lawBody := if varyingLaw.any (e.consumeMData.equal ·) then some body else lawBody
       visit body (depth + 1) varyingLaw lawBody
   | .forallE n t b bi =>
-    child t
-    withLocal n bi t none fun x => child (b.instantiate1 x)
+    child t true
+    withLocal n bi t none fun x => child (b.instantiate1 x) true
   | .letE n t v b _ =>
-    child t
-    child v
-    withLocal n .default t (some v) fun x => child (b.instantiate1 x)
-  | .mdata _ b | .proj _ _ b => child b
+    child t true
+    child v false
+    withLocal n .default t (some v) fun x => child (b.instantiate1 x) isType
+  | .mdata _ b => child b isType
+  | .proj _ _ b => child b false
   | .const name levels =>
     if (← get).declarations.contains (name, levels) then return
     modify fun s => { s with declarations := s.declarations.insert (name, levels) }
     let info ← getConstInfo name
-    if info.isUnsafe || (← read).implementedBy name ||
-        (← read).extern name then
+    if unsafeOrExternal (← read) info then
       fail s!"forbidden_dependency:source.unsafe_or_external:{name}"
     if (← get).source.contains name then return
     if ((← read).provenance.view.getProjectionFnInfo? name).isSome then return
@@ -163,17 +242,17 @@ where visitCore (e : Expr) (depth : Nat) (varyingLaw lawBody : Option Expr) : M 
     -- Only the previously resolved source operands are opaque mathematical leaves.
     match info with
     | .inductInfo inductiveInfo =>
-      child (info.type.instantiateLevelParams info.levelParams levels)
+      child (info.type.instantiateLevelParams info.levelParams levels) true
       -- A discarded carrier can still carry a whole-statement decision in a field.
       -- Constructor types are data dependencies, even if no constructor is applied.
       for constructor in inductiveInfo.ctors do
         let ctor ← getConstInfo constructor
-        child (ctor.type.instantiateLevelParams ctor.levelParams levels)
+        child (ctor.type.instantiateLevelParams ctor.levelParams levels) true
     | .ctorInfo _ | .recInfo _ | .quotInfo _ =>
-      child (info.type.instantiateLevelParams info.levelParams levels)
+      child (info.type.instantiateLevelParams info.levelParams levels) true
     | .defnInfo definition =>
-      child (info.type.instantiateLevelParams info.levelParams levels)
-      child (definition.value.instantiateLevelParams info.levelParams levels)
+      child (info.type.instantiateLevelParams info.levelParams levels) true
+      child (definition.value.instantiateLevelParams info.levelParams levels) false
     | _ => fail s!"unclassified_form:source.unlinked_operand:{name}"
   | .mvar _ | .bvar _ => fail "unclassified_form:source.open_operand"
   | _ => pure ()
@@ -205,11 +284,11 @@ def check (theoremName : Name) (expressions : Array Expr) (fuel : Nat)
       action.run limit
   let identity ← (RegistrationGates.Compiled.argumentIdentityState theoremName available).run (← read).provenance
   let theoremType := (← getConstInfo theoremName).type
-  let (source, remaining) ← sourceNames theoremType identity.exprFuel
+  let (source, remaining) ← sourceNames theoremType true identity.exprFuel
   let (source, remaining) ← match sourceDefinition with
     | none => pure (source, remaining)
     | some definition => do
-      let (definitionSource, remaining) ← sourceNames definition remaining
+      let (definitionSource, remaining) ← sourceNames definition false remaining
       pure (definitionSource.toArray.foldl (init := source) (fun acc name => acc.insert name), remaining)
   -- Only SourceContract supplies this after SourceFinite checks the complete
   -- signature, source observations, all-realization Law and original catalog unit.
@@ -218,7 +297,7 @@ def check (theoremName : Name) (expressions : Array Expr) (fuel : Nat)
   let (source, remaining) ← match checkedFiniteArena with
     | none => pure (source, remaining)
     | some arena => do
-      let (arenaSource, remaining) ← sourceNames arena remaining
+      let (arenaSource, remaining) ← sourceNames arena false remaining
       pure (arenaSource.toArray.foldl (init := source) (fun acc name => acc.insert name), remaining)
   (← read).provenance.trace s!"source operand inventory names={source.size}; \
     remaining={remaining}; initial={limit}; identity_remaining={identity.exprFuel}"

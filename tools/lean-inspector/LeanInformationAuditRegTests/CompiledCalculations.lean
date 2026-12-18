@@ -1,8 +1,75 @@
 import LeanInformationAudit.ArtifactAssessment
+import LeanInformationAudit.CompiledSourceOperands
 import Lean.Elab.Command
 
 namespace LeanInformationAuditRegTests.CompiledCalculations
 open Lean LeanInformationAudit Contract.CompiledExpressions
+
+private structure PlainOperand where
+  value : Bool
+  proof : True
+
+private structure DefaultOperand where
+  value : Bool
+  proof : True := by trivial
+
+private def plainOperand : PlainOperand := ⟨true, trivial⟩
+private def defaultOperand : DefaultOperand := ⟨true, trivial⟩
+
+private def powerOperand (n : Nat) : Nat := Nat.pow n 2
+
+private structure IndexedOperand where
+  proof : ∀ n : Nat, Nat.pow n 2 = Nat.pow n 2 := by intro n; rfl
+
+private opaque opaqueValue : Bool := true
+private def opaqueOperand : DefaultOperand := ⟨opaqueValue, trivial⟩
+private opaque opaqueSyntax : Lean.Syntax := .missing
+private def unlinkedAnnotation (_ : autoParam True opaqueSyntax) : Bool := true
+
+private theorem operandStatement (b : Bool) : b = b := rfl
+private theorem operandStatementWithDefault (b : Bool) (_ : True := by trivial) : b = b := rfl
+private theorem protectedStatement : 3 = 3 := rfl
+
+private structure IdentityOperand where
+  proof : 3 = 3 := by rfl
+
+private def expectOperandRejection (action : IO (Array Name × Nat)) (expected : String) : IO Unit := do
+  let message ← try
+    discard <| action
+    pure "accepted"
+  catch error => pure error.toString
+  unless message.startsWith expected do
+    throw <| IO.userError s!"compiled.source_auto_param: expected {expected}, got {message}"
+
+unsafe def checkSourceOperands (reader : IO.Ref RawArtifacts.Store) : IO Unit := do
+  let owner := `LeanInformationAuditRegTests.CompiledCalculations
+  RawArtifacts.loadModule owner reader
+  let context ← TemplateAudit.CompiledEnrollment.Context.fromArtifacts (← reader.get) owner {} {}
+  let check := fun e => CompiledSourceOperands.check ``operandStatement #[e] 524288
+  for operand in #[``plainOperand, ``defaultOperand] do
+    let (names, _) ← (check (mkConst operand)).run context
+    unless names.contains operand && !names.contains ``Lean.Syntax do
+      throw <| IO.userError s!"compiled.source_auto_param: unexpected dependencies for {operand}"
+  let forbidden := "forbidden_dependency:source.unsafe_or_external:Nat.pow"
+  for operand in #[``powerOperand, ``IndexedOperand, ``unlinkedAnnotation] do
+    expectOperandRejection ((check (mkConst operand)).run context) forbidden
+  let some ctor := context.provenance.view.find? ``DefaultOperand.mk
+    | throw <| IO.userError "compiled.source_auto_param: missing default constructor"
+  let .forallE _ _ (.forallE _ annotation _ _) _ := ctor.type
+    | throw <| IO.userError "compiled.source_auto_param: missing annotated field"
+  unless annotation.isAutoParam do
+    throw <| IO.userError "compiled.source_auto_param: missing autoParam"
+  expectOperandRejection ((check annotation).run context) forbidden
+  expectOperandRejection ((CompiledSourceOperands.check ``operandStatementWithDefault
+    #[mkConst ``Lean.Syntax] 524288).run context) forbidden
+  expectOperandRejection ((CompiledSourceOperands.check ``protectedStatement
+    #[mkConst ``IdentityOperand] 524288).run context) "forbidden_dependency:source.operand_identity"
+  expectOperandRejection ((check (mkConst ``opaqueOperand)).run context)
+    s!"unclassified_form:source.unlinked_operand:{``opaqueValue}"
+  let external := { context with extern := fun name => name == ``autoParam || context.extern name }
+  expectOperandRejection ((check (mkConst ``defaultOperand)).run external)
+    "forbidden_dependency:source.unsafe_or_external:autoParam"
+  IO.println "[PASS] compiled source operands: explicit proofs, default tactics and dependency rejection"
 
 private def memoTableAgreement [BEq α] [Hashable α] [Inhabited α] (label : String)
     (keys : Array α) (missing : α) : IO Unit := do
@@ -389,6 +456,7 @@ private def sourceFixedDictionaryContext
 
 unsafe def check (reader : IO.Ref RawArtifacts.Store) : IO Unit := do
   RawArtifacts.loadModule `LeanInformationAudit.TemplateEnrollment reader
+  checkSourceOperands reader
   let store ← reader.get
   let context := CompiledRegistration.expressionContext (store.constants.find?)
     (← IO.getNumHeartbeats) {}
