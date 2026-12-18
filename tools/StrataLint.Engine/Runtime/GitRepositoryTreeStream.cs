@@ -9,19 +9,21 @@ internal static class GitRepositoryTreeStream
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal static GitRepositoryTreeEntry[] Read(string revision,
-        GitStreamReader<GitRepositoryTreeEntry[]> runGit)
+        GitStreamReader<GitRepositoryTreeEntry[]> runGit, bool includeSizes = true)
     {
         ArgumentNullException.ThrowIfNull(runGit);
+        string[] arguments = includeSizes ? ["ls-tree", "-r", "-l", "-z", revision] : ["ls-tree", "-r", "-z", revision];
         // Bound diagnostics independently of the complete repository inventory.
-        var result = runGit(["ls-tree", "-r", "-l", "-z", revision], 64 * 1024 * 1024,
-            default, Parse);
+        var result = runGit(arguments, 64 * 1024 * 1024, default,
+            (output, cancellation) => Parse(output, cancellation, includeSizes));
         if (result.ExitCode != 0)
             throw new InvalidOperationException(StrictUtf8.GetString(result.StandardError).Trim() is { Length: > 0 } error
                 ? error : "git command failed");
         return result.StandardOutput;
     }
 
-    internal static async Task<GitRepositoryTreeEntry[]> Parse(Stream output, CancellationToken cancellation)
+    internal static async Task<GitRepositoryTreeEntry[]> Parse(Stream output, CancellationToken cancellation,
+        bool includeSizes = true)
     {
         var entries = new List<GitRepositoryTreeEntry>();
         var record = new ArrayBufferWriter<byte>();
@@ -34,7 +36,7 @@ internal static class GitRepositoryTreeStream
             {
                 if (buffer[index] != 0) continue;
                 record.Write(buffer.AsSpan(start, index - start));
-                entries.Add(ParseEntry(record.WrittenSpan));
+                entries.Add(ParseEntry(record.WrittenSpan, includeSizes));
                 record.Clear();
                 start = index + 1;
             }
@@ -45,13 +47,14 @@ internal static class GitRepositoryTreeStream
         return entries.ToArray();
     }
 
-    private static GitRepositoryTreeEntry ParseEntry(ReadOnlySpan<byte> entry)
+    private static GitRepositoryTreeEntry ParseEntry(ReadOnlySpan<byte> entry, bool includeSizes)
     {
         var tab = entry.IndexOf((byte)'\t');
         if (tab <= 0) throw new InvalidOperationException("git tree emitted invalid metadata");
         var metadata = StrictUtf8.GetString(entry[..tab]).Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var path = StrictUtf8.GetString(entry[(tab + 1)..]);
-        if (metadata.Length is not (3 or 4) || !RepoPath.TryCreate(path, out _))
+        var validFieldCount = includeSizes ? metadata.Length is 3 or 4 : metadata.Length == 3;
+        if (!validFieldCount || !RepoPath.TryCreate(path, out _))
             throw new InvalidOperationException($"git tree emitted invalid entry: {path}");
         long? size = null;
         if (metadata.Length == 4 && metadata[3] != "-")

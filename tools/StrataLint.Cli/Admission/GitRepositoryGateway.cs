@@ -257,12 +257,16 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
 
     public RawRepositorySnapshot ReadRevisionProjection(string revision, Func<string, bool> readContents,
         Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null) =>
+        ReadRevisionProjection(revision, readContents, observeContentDigest, requireTreeSizes: false);
+
+    private RawRepositorySnapshot ReadRevisionProjection(string revision, Func<string, bool> readContents,
+        Action<string, ReadOnlyMemory<byte>>? observeContentDigest, bool requireTreeSizes) =>
         GitRepositorySnapshotReader.ReadRevisionProjection(revision,
             (arguments, maximumErrorBytes, standardInput, readStandardOutput) =>
                 GitStreaming(arguments, maximumErrorBytes, readStandardOutput, standardInput),
             (arguments, maximumErrorBytes, standardInput, readStandardOutput) =>
                 GitStreaming(arguments, maximumErrorBytes, readStandardOutput, standardInput),
-            readContents, observeContentDigest, root);
+            readContents, observeContentDigest, root, requireTreeSizes);
 
     public RawRepositorySnapshot ReadCurrent(IReadOnlyList<string> paths) =>
         GitRepositorySnapshotReader.ReadCurrent(
@@ -275,7 +279,7 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
             ]);
 
     public RawRepositorySnapshot ReadRevision(string revision) =>
-        ReadRevisionProjection(revision, static _ => true);
+        ReadRevisionProjection(revision, static _ => true, observeContentDigest: null, requireTreeSizes: true);
 
     private StreamedProcessOutput<T> GitStreaming<T>(IReadOnlyList<string> arguments, int maximumErrorBytes,
         Func<Stream, CancellationToken, Task<T>> readStandardOutput, ReadOnlyMemory<byte> standardInput)

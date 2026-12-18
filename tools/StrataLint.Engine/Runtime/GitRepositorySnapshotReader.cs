@@ -316,14 +316,17 @@ internal static class GitRepositorySnapshotReader
         GitStreamReader<GitRepositoryTreeEntry[]> readTree,
         GitStreamReader<IReadOnlyDictionary<string, GitRepositoryBlob>> runGitStreaming,
         Func<string, bool> readContents,
-        Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null, string? repositoryRoot = null)
+        Action<string, ReadOnlyMemory<byte>>? observeContentDigest = null, string? repositoryRoot = null,
+        bool requireTreeSizes = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(revision);
         ArgumentNullException.ThrowIfNull(readContents);
-        var tree = GitRepositoryTreeStream.Read(revision, readTree)
+        var computeHashes = observeContentDigest is not null;
+        var includeSizes = requireTreeSizes || computeHashes;
+        var tree = GitRepositoryTreeStream.Read(revision, readTree, includeSizes)
             .OrderBy(static entry => entry.Path, StringComparer.Ordinal).ToArray();
         foreach (var entry in tree)
-            if (!IsSupportedMode(entry.Mode) || entry.ObjectType != "blob" || entry.Size is null)
+            if (!IsSupportedMode(entry.Mode) || entry.ObjectType != "blob" || (includeSizes && entry.Size is null))
                 throw new InvalidOperationException($"protected base has non-regular entry {entry.Path} ({entry.Mode} {entry.ObjectType})");
 
         var retainedPaths = tree.Where(entry => entry.Path == ToolsRelease.PinPath || readContents(entry.Path)
@@ -331,15 +334,14 @@ internal static class GitRepositorySnapshotReader
             .Select(static entry => entry.Path).ToHashSet(StringComparer.Ordinal);
         var retainedObjects = tree.Where(entry => retainedPaths.Contains(entry.Path))
             .Select(static entry => entry.ObjectId).ToHashSet(StringComparer.Ordinal);
-        var objects = tree.Where(entry => observeContentDigest is not null || retainedObjects.Contains(entry.ObjectId))
+        var objects = tree.Where(entry => computeHashes || retainedObjects.Contains(entry.ObjectId))
             .DistinctBy(static entry => entry.ObjectId, StringComparer.Ordinal).ToArray();
         IReadOnlyDictionary<string, GitRepositoryBlob> blobs = new Dictionary<string, GitRepositoryBlob>(StringComparer.Ordinal);
         if (objects.Length > 0)
         {
             var input = StrictUtf8.GetBytes(string.Concat(objects.Select(static entry => entry.ObjectId + "\n")));
             var result = runGitStreaming(["cat-file", "--batch"], MaximumGitOutputBytes, input,
-                (stream, cancellation) => ParseBatchStream(objects, retainedObjects,
-                    observeContentDigest is not null, stream, cancellation));
+                (stream, cancellation) => ParseBatchStream(objects, retainedObjects, computeHashes, stream, cancellation));
             EnsureSuccess(new ProcessOutput(result.ExitCode, [], result.StandardError));
             blobs = result.StandardOutput;
         }
@@ -383,20 +385,24 @@ internal static class GitRepositorySnapshotReader
             var fields = StrictUtf8.GetString(CollectionsMarshal.AsSpan(header)).Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (fields.Length != 3 || fields[0] != entry.ObjectId || fields[1] != "blob"
                 || !long.TryParse(fields[2], System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture, out var size) || size != entry.Size)
+                    System.Globalization.CultureInfo.InvariantCulture, out var size)
+                || (entry.Size is long expectedSize && size != expectedSize))
                 throw InvalidBatchOutput(entry.ObjectId);
 
-            var bytes = ImmutableArray<byte>.Empty;
+            var retainBody = retain.Contains(entry.ObjectId);
+            if (retainBody && size > Array.MaxLength)
+                throw new InvalidOperationException($"revision file exceeds the supported body size: {entry.Path}");
+
+            // For large bodies without a tree size to cross-check, grow storage only as chunks arrive.
+            using var retainedBody = retainBody && entry.Size is null && size > buffer.Length ? new MemoryStream() : null;
+            byte[]? body = null;
             byte[] contentHash = [];
             try
             {
-                if (retain.Contains(entry.ObjectId))
+                if (retainBody && retainedBody is null)
                 {
-                    if (size > int.MaxValue)
-                        throw new InvalidOperationException($"revision file exceeds the supported body size: {entry.Path}");
-                    var body = new byte[(int)size];
+                    body = new byte[(int)size];
                     await buffered.ReadExactlyAsync(body, cancellation).ConfigureAwait(false);
-                    bytes = ImmutableCollectionsMarshal.AsImmutableArray(body);
                     if (computeHashes) contentHash = SHA256.HashData(body);
                 }
                 else
@@ -407,6 +413,7 @@ internal static class GitRepositorySnapshotReader
                     {
                         var count = (int)Math.Min(remaining, buffer.Length);
                         await buffered.ReadExactlyAsync(buffer.AsMemory(0, count), cancellation).ConfigureAwait(false);
+                        retainedBody?.Write(buffer, 0, count);
                         hash?.AppendData(buffer, 0, count);
                         remaining -= count;
                     }
@@ -416,6 +423,8 @@ internal static class GitRepositorySnapshotReader
             catch (EndOfStreamException) { throw InvalidBatchOutput(entry.ObjectId); }
             if (await buffered.ReadAsync(single, cancellation).ConfigureAwait(false) != 1 || single[0] != (byte)'\n')
                 throw InvalidBatchOutput(entry.ObjectId);
+            body ??= retainedBody?.ToArray();
+            var bytes = body is null ? ImmutableArray<byte>.Empty : ImmutableCollectionsMarshal.AsImmutableArray(body);
             blobs.Add(entry.ObjectId, new GitRepositoryBlob(bytes, contentHash));
         }
         if (await buffered.ReadAsync(single, cancellation).ConfigureAwait(false) != 0)

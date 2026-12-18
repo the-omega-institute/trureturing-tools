@@ -16,7 +16,7 @@ public sealed class GitRepositoryTreeStreamTests
     public void RevisionReadersStreamInventoriesLargerThanTheBufferedOutputLimit(int mode)
     {
         using var repository = new TemporaryDirectory();
-        var runner = new LargeTreeRunner();
+        var runner = new LargeTreeRunner(includeSizes: mode != 0);
         var gateway = new GitRepositoryGateway(repository.Path, runner, "git");
         var snapshot = mode switch
         {
@@ -79,7 +79,7 @@ public sealed class GitRepositoryTreeStreamTests
         Assert.Contains("tree unavailable", exception.Message, StringComparison.Ordinal);
     }
 
-    private sealed class LargeTreeRunner(bool fail = false) : IGitProcessRunner
+    private sealed class LargeTreeRunner(bool fail = false, bool includeSizes = true) : IGitProcessRunner
     {
         internal const int PathCount = 17000;
         internal long TreeBytes { get; private set; }
@@ -103,19 +103,21 @@ public sealed class GitRepositoryTreeStreamTests
                 using var body = new MemoryStream(result.StandardOutput);
                 return new(0, readStandardOutput(body, CancellationToken.None).GetAwaiter().GetResult(), []);
             }
-            Assert.Equal(new[] { "ls-tree", "-r", "-l", "-z", "fixture" }, arguments);
+            string[] expected = includeSizes ? ["ls-tree", "-r", "-l", "-z", "fixture"] : ["ls-tree", "-r", "-z", "fixture"];
+            Assert.Equal(expected, arguments);
             using var stream = new RecordStream(fail ? [] : Records());
             var parsed = readStandardOutput(stream, CancellationToken.None).GetAwaiter().GetResult();
             TreeBytes = stream.BytesRead;
             return new(fail ? 128 : 0, parsed, fail ? Encoding.UTF8.GetBytes("tree unavailable") : []);
         }
 
-        private static IEnumerable<byte[]> Records()
+        private IEnumerable<byte[]> Records()
         {
             var prefix = string.Join("/", Enumerable.Repeat(new string('p', 200), 21));
+            var metadata = $"100644 blob {ObjectId}" + (includeSizes ? " 0" : "");
             for (var index = 0; index < PathCount; index++)
-                yield return Encoding.UTF8.GetBytes($"100644 blob {ObjectId} 0\t{prefix}/{index:D5}.txt\0");
-            yield return Encoding.UTF8.GetBytes($"100644 blob {ObjectId} 0\tselected.txt\0");
+                yield return Encoding.UTF8.GetBytes($"{metadata}\t{prefix}/{index:D5}.txt\0");
+            yield return Encoding.UTF8.GetBytes($"{metadata}\tselected.txt\0");
         }
     }
 
