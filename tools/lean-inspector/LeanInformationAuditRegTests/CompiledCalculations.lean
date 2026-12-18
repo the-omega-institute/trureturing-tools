@@ -16,6 +16,17 @@ private structure DefaultOperand where
 private def plainOperand : PlainOperand := ⟨true, trivial⟩
 private def defaultOperand : DefaultOperand := ⟨true, trivial⟩
 
+run_cmd do
+  let .ident info spelling name resolved := (← `(ident| Nat.zero.succ)).raw
+    | throwError "expected a quoted identifier"
+  -- Keep the quotation's pre-resolution of `succ` as a field access.
+  let value : Ident := ⟨.ident info spelling name.eraseMacroScopes resolved⟩
+  Lean.Elab.Command.elabCommand (← `(private structure $(mkIdent `PreresolvedOperand) where
+    value : Bool
+    proof : Nonempty Nat := by exact ⟨$value:ident⟩))
+
+private def preresolvedOperand : PreresolvedOperand := ⟨true, ⟨0⟩⟩
+
 private def powerOperand (n : Nat) : Nat := Nat.pow n 2
 
 private structure IndexedOperand where
@@ -55,7 +66,7 @@ unsafe def checkSourceOperands (reader : IO.Ref RawArtifacts.Store) : IO Unit :=
   RawArtifacts.loadModule owner reader
   let context ← TemplateAudit.CompiledEnrollment.Context.fromArtifacts (← reader.get) owner {} {}
   let check := fun e => CompiledSourceOperands.check ``operandStatement #[e] 524288
-  for operand in #[``plainOperand, ``defaultOperand] do
+  for operand in #[``plainOperand, ``defaultOperand, ``preresolvedOperand] do
     let (names, _) ← (check (mkConst operand)).run context
     unless names.contains operand && !names.contains ``Lean.Syntax do
       throw <| IO.userError s!"compiled.source_auto_param: unexpected dependencies for {operand}"

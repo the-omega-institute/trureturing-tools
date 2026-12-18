@@ -22,7 +22,7 @@ private def literalHead (context : Context) (name : Name) : Bool := Id.run do
   unless info.name == name && view.ownerOf name == some `Init.Prelude && !info.isUnsafe &&
       !context.implementedBy name && context.extern name == (name == ``Array.push) do return false
   return match name with
-    | ``Lean.Syntax | ``Lean.Syntax.Preresolved | ``Lean.Name | ``Nat => info.isInductive
+    | ``Lean.Syntax | ``Lean.Syntax.Preresolved | ``Lean.Name | ``Nat | ``String => info.isInductive
     | ``Lean.Syntax.node | ``Lean.Syntax.ident | ``Lean.SourceInfo.none |
       ``Lean.Name.anonymous | ``Lean.Name.str | ``Lean.Name.num |
       ``Lean.Syntax.Preresolved.namespace | ``Lean.Syntax.Preresolved.decl |
@@ -105,10 +105,10 @@ private def quotationChildren (context : Context) (part : QuotationPart) (e : Ex
       pure (args.map fun arg => (.string, arg))
     | .preresolved, ``Lean.Syntax.Preresolved.namespace, [name] => pure [(.name, name)]
     | .preresolved, ``Lean.Syntax.Preresolved.decl, [name, fields] =>
-      pure [(.name, name), (.list ``Lean.Name, fields)]
+      pure [(.name, name), (.list ``String, fields)]
     | .list element, ``List.nil, [type] => pure [(.constant element, type)]
     | .list element, ``List.cons, [type, value, tail] =>
-      let item := if element == ``Lean.Name then QuotationPart.name else .preresolved
+      let item := if element == ``String then QuotationPart.string else .preresolved
       pure [(.constant element, type), (item, value), (.list element, tail)]
     | .nat, ``OfNat.ofNat, [type, index, instanceArg] =>
       liftM (Contract.CompiledExpressions.step (depth + 1))
