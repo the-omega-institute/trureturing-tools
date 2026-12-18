@@ -28,6 +28,15 @@ private def unlinkedAnnotation (_ : autoParam True opaqueSyntax) : Bool := true
 
 private theorem operandStatement (b : Bool) : b = b := rfl
 private theorem operandStatementWithDefault (b : Bool) (_ : True := by trivial) : b = b := rfl
+private theorem operandStatementWithWideDefault (b : Bool) (_ : True := by
+    let _numbers : List Nat := [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+      16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+      32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+      48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+      64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+      80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95]
+    exact True.intro) : b = b := rfl
 private theorem protectedStatement : 3 = 3 := rfl
 
 private structure IdentityOperand where
@@ -69,7 +78,19 @@ unsafe def checkSourceOperands (reader : IO.Ref RawArtifacts.Store) : IO Unit :=
   let external := { context with extern := fun name => name == ``autoParam || context.extern name }
   expectOperandRejection ((check (mkConst ``defaultOperand)).run external)
     "forbidden_dependency:source.unsafe_or_external:autoParam"
+  let unexpectedExtern := { context with
+    extern := fun name => name == ``Lean.mkAtom || context.extern name }
+  expectOperandRejection ((check (mkConst ``defaultOperand)).run unexpectedExtern) forbidden
   IO.println "[PASS] compiled source operands: explicit proofs, default tactics and dependency rejection"
+  let (_, shortWork) ← (CompiledSourceOperands.check ``operandStatementWithDefault #[] 524288).run context
+  let wide := fun fuel => (CompiledSourceOperands.check ``operandStatementWithWideDefault #[] fuel).run context
+  let (_, wideWork) ← wide 524288
+  unless wideWork > shortWork do
+    throw <| IO.userError s!"compiled.source_auto_param: short work {shortWork}, wide work {wideWork}"
+  expectOperandRejection (wide shortWork) "incomplete_closure:E8.erasure_work"
+  expectOperandRejection ((CompiledSourceOperands.check ``operandStatementWithWideDefault
+    #[mkConst ``Lean.Syntax] 524288).run context) forbidden
+  IO.println s!"[PASS] compiled source quotation budget: short work {shortWork}, wide work {wideWork}, fuel {shortWork} rejected"
 
 private def memoTableAgreement [BEq α] [Hashable α] [Inhabited α] (label : String)
     (keys : Array α) (missing : α) : IO Unit := do
