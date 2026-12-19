@@ -122,3 +122,41 @@ with tempfile.TemporaryDirectory(dir=ROOT,prefix=".artifact-cleanup-",suffix=".n
     assert not independent.exists() and outside.read_bytes()==b"external\n"
     assert any(e.get("path")==str(independent) and e.get("action")=="removed" for e in events)
     (report/"qualified.json").write_text(json.dumps(facts,indent=2)+"\n")
+
+    # Exercise bare primaries in the same isolated Linux PID namespace as the
+    # other hosted cases, using the real registered-worktree component.
+    bare=base/"bare-main"
+    git(repo,"clone","-q","--bare",repo,bare)
+    git(bare,"update-ref","refs/remotes/origin/dev","HEAD")
+    linked=base/"bare-linked"
+    retained=base/"bare-locked"
+    git(bare,"worktree","add","-q","-b","bare-linked",linked)
+    git(bare,"worktree","add","-q","-b","bare-locked",retained,commit)
+    git(bare,"worktree","lock","--reason","owned fixture",retained)
+    sibling=base/"bare-main-elsewhere"
+    sentinel=write(sibling/"Blueprint/claim.md",blueprint)
+    age(sibling)
+    bare_refs=git(bare,"for-each-ref","--format=%(refname):%(objectname)")
+    registrations=git(bare,"worktree","list","--porcelain")
+    bare_temp=base/"bare-temp"
+    for repository in (linked,bare):
+        expired=write(bare_temp/"expired",b"old")
+        age(expired)
+        bare_args=[binary,"clean","--repository",repository,"--base","display only","--worktree-program",worktree,
+                   "--codex-home",base/"bare-codex","--sshx-home",base/"bare-sshx","--tmp-root",bare_temp,"--verbose"]
+        for phase,action in (("preview","would_remove"),("execute","removed")):
+            argv=bare_args + ([] if phase=="preview" else ["--delete"])
+            p=subprocess.run(argv,cwd=repository,env=os.environ|{"TMPDIR":str(scratch)},capture_output=True)
+            label=repository.name+"-"+phase
+            (report/(label+".stdout")).write_bytes(p.stdout)
+            (report/(label+".stderr")).write_bytes(p.stderr)
+            events=[json.loads(line) for line in p.stdout.splitlines() if line.startswith(b"{")]
+            summary,=[row for row in events if row.get("event")=="host_cleanup_summary"]
+            print(label,p.returncode,summary,flush=True)
+            assert p.returncode==0 and summary["status"]=="succeeded" and summary["worktree_exit"]==0
+            assert any(e.get("event")=="host_cleanup_item" and e.get("path")==str(expired) and e.get("action")==action for e in events)
+            assert expired.exists()==(phase=="preview")
+            assert sentinel.read_bytes()==blueprint
+            assert all((tree/".git").is_file() and (tree/"Blueprint/claim.md").read_bytes()==blueprint for tree in (linked,retained))
+            assert git(bare,"worktree","list","--porcelain")==registrations
+            assert git(bare,"for-each-ref","--format=%(refname):%(objectname)")==bare_refs
