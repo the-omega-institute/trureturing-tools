@@ -498,31 +498,45 @@ pub fn run(mut options: Options) -> io::Result<bool> {
     let volume = File::open(&options.repository)?;
     let inventory = repository::registrations(&options.repository)?;
     let main = &inventory[0];
+    let worktree_host = if !repository::is_bare(main)? {
+        Some(main)
+    } else if inventory[1..].contains(&options.repository) {
+        Some(&options.repository)
+    } else {
+        inventory[1..]
+            .iter()
+            .find(|path| path.is_dir())
+            .or_else(|| inventory.get(1))
+    };
     std::env::set_current_dir("/")?;
     let op = if options.delete {
         "sweep-expired"
     } else {
         "preview-expired"
     };
-    let lanes = match Command::new(&options.worktree_program)
-        .current_dir(main)
-        .arg(op)
-        .arg("--host-root")
-        .arg(main)
-        .args([
-            "--base",
-            "refs/remotes/origin/dev",
-            "--report-base",
-            &options.base,
-            "--summary",
-        ])
-        .status()
-    {
-        Ok(status) => status.code().unwrap_or(1),
-        Err(error) => {
-            eprintln!("Cannot start the selected worktree sweep: {error}");
-            1
+    let lanes = if let Some(host) = worktree_host {
+        match Command::new(&options.worktree_program)
+            .current_dir(host)
+            .arg(op)
+            .arg("--host-root")
+            .arg(host)
+            .args([
+                "--base",
+                "refs/remotes/origin/dev",
+                "--report-base",
+                &options.base,
+                "--summary",
+            ])
+            .status()
+        {
+            Ok(status) => status.code().unwrap_or(1),
+            Err(error) => {
+                eprintln!("Cannot start the selected worktree sweep: {error}");
+                1
+            }
         }
+    } else {
+        0
     };
     let _lock = sweep_lock()?;
     let before = match activity::observe(&options.codex, None) {
