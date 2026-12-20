@@ -96,6 +96,49 @@ pub fn is_bare(root: &Path) -> io::Result<bool> {
     }
 }
 
+pub fn automatic_cleanup_owner(root: &Path) -> io::Result<Option<String>> {
+    #[derive(serde::Deserialize)]
+    struct WorktreePolicy {
+        automatic_cleanup: Option<String>,
+    }
+
+    const CONFIG: &str = ".chrono-harness/worktree.json";
+    // An empty tree listing proves absence. Reading the listed object by ID
+    // keeps a missing blob or a concurrent HEAD change from looking like absence.
+    let entry = git(root, ["ls-tree", "--full-tree", "-z", "HEAD", "--", CONFIG])?;
+    if entry.is_empty() {
+        return Ok(None);
+    }
+    let object = entry
+        .strip_suffix(format!("\t{CONFIG}\0").as_bytes())
+        .and_then(|metadata| {
+            metadata
+                .strip_prefix(b"100644 blob ")
+                .or_else(|| metadata.strip_prefix(b"100755 blob "))
+        })
+        .ok_or_else(|| io::Error::other("committed worktree policy is not a regular file"))?;
+    let object = std::str::from_utf8(oid(object)?).unwrap();
+    let bytes = git(root, ["cat-file", "blob", object])?;
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return Err(io::Error::other(
+            "committed worktree policy must be a JSON object",
+        ));
+    }
+    let policy: WorktreePolicy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    if let Some(owner) = &policy.automatic_cleanup {
+        if !owner.starts_with(".chrono-harness/")
+            || owner.starts_with(".chrono-harness/state/")
+            || owner.contains(['\0', '\n', '\r', '\\'])
+            || Path::new(owner)
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(io::Error::other("invalid automatic_cleanup policy path"));
+        }
+    }
+    Ok(policy.automatic_cleanup)
+}
+
 pub fn remnants(main: &Path, source: &Path) -> io::Result<Vec<PathBuf>> {
     if is_bare(main)? {
         return Ok(Vec::new());

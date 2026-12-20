@@ -445,6 +445,51 @@ impl Sweep<'_> {
     }
 }
 
+fn worktree_sweep(options: &Options, host: &Path) -> io::Result<Option<i32>> {
+    if let Some(owner) = repository::automatic_cleanup_owner(host).map_err(|error| {
+        io::Error::other(format!(
+            "Cannot read committed worktree cleanup policy for {}: {error}",
+            host.display()
+        ))
+    })? {
+        log(&json!({
+            "event": "host_cleanup_worktree",
+            "status": "delegated",
+            "reason": "automatic_cleanup",
+            "host_root": host,
+            "owner": owner,
+        }));
+        return Ok(None);
+    }
+
+    let op = if options.delete {
+        "sweep-expired"
+    } else {
+        "preview-expired"
+    };
+    let exit = match Command::new(&options.worktree_program)
+        .current_dir(host)
+        .arg(op)
+        .arg("--host-root")
+        .arg(host)
+        .args([
+            "--base",
+            "refs/remotes/origin/dev",
+            "--report-base",
+            &options.base,
+            "--summary",
+        ])
+        .status()
+    {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(error) => {
+            eprintln!("Cannot start the selected worktree sweep: {error}");
+            1
+        }
+    };
+    Ok(Some(exit))
+}
+
 pub fn run(mut options: Options) -> io::Result<bool> {
     let caller = std::env::current_dir()?.canonicalize()?;
     options.repository = options.repository.canonicalize()?;
@@ -509,41 +554,18 @@ pub fn run(mut options: Options) -> io::Result<bool> {
             .or_else(|| inventory.get(1))
     };
     std::env::set_current_dir("/")?;
-    let op = if options.delete {
-        "sweep-expired"
-    } else {
-        "preview-expired"
-    };
-    let lanes = if let Some(host) = worktree_host {
-        match Command::new(&options.worktree_program)
-            .current_dir(host)
-            .arg(op)
-            .arg("--host-root")
-            .arg(host)
-            .args([
-                "--base",
-                "refs/remotes/origin/dev",
-                "--report-base",
-                &options.base,
-                "--summary",
-            ])
-            .status()
-        {
-            Ok(status) => status.code().unwrap_or(1),
-            Err(error) => {
-                eprintln!("Cannot start the selected worktree sweep: {error}");
-                1
-            }
-        }
-    } else {
-        0
-    };
+    let worktree = worktree_host.map_or(Ok(Some(0)), |host| worktree_sweep(&options, host));
+    let worktree_exit = worktree.as_ref().ok().copied().flatten();
+    let worktree_policy_error = worktree.as_ref().err().map(ToString::to_string);
+    if let Some(error) = &worktree_policy_error {
+        eprintln!("{error}");
+    }
     let _lock = sweep_lock()?;
     let before = match activity::observe(&options.codex, None) {
         Ok(activity) => activity,
         Err(error) => {
             log(
-                &json!({"event":"host_cleanup_summary","status":"failed","worktree_exit":lanes,"inventory_error":error.to_string(),"artifact_sweep":"not_started"}),
+                &json!({"event":"host_cleanup_summary","status":"failed","worktree_exit":worktree_exit,"worktree_policy_error":worktree_policy_error,"inventory_error":error.to_string(),"artifact_sweep":"not_started"}),
             );
             return Ok(false);
         }
@@ -568,10 +590,15 @@ pub fn run(mut options: Options) -> io::Result<bool> {
         lakes: BTreeSet::new(),
     };
     sweep.run();
-    let success = policy::sweep_succeeded(lanes, !sweep.inventory_errors.is_empty(), sweep.failed);
+    let success = worktree.is_ok()
+        && policy::sweep_succeeded(
+            worktree_exit.unwrap_or_default(),
+            !sweep.inventory_errors.is_empty(),
+            sweep.failed,
+        );
     log(
         &json!({"event":"host_cleanup_summary","mode":if options.delete{"delete"}else{"dry_run"},"min_age_hours":options.age,
-        "counts":sweep.counts,"skipped":sweep.skipped,"candidate_apparent_bytes":sweep.bytes,"worktree_exit":lanes,
+        "counts":sweep.counts,"skipped":sweep.skipped,"candidate_apparent_bytes":sweep.bytes,"worktree_exit":worktree_exit,"worktree_policy_error":worktree_policy_error,
         "inventory_error": if sweep.inventory_errors.is_empty() {None} else {Some(sweep.inventory_errors.join("; "))},"disk_available_before":available_before,"disk_available_after":available(&volume)?,"status":if success{"succeeded"}else{"failed"}}),
     );
     Ok(success)
