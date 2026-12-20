@@ -87,7 +87,19 @@ pub fn registrations(root: &Path) -> io::Result<Vec<PathBuf>> {
     }
     Ok(paths)
 }
+
+pub fn is_bare(root: &Path) -> io::Result<bool> {
+    match git(root, ["rev-parse", "--is-bare-repository"])?.as_slice() {
+        b"true\n" => Ok(true),
+        b"false\n" => Ok(false),
+        _ => Err(io::Error::other("invalid Git repository kind")),
+    }
+}
+
 pub fn remnants(main: &Path, source: &Path) -> io::Result<Vec<PathBuf>> {
+    if is_bare(main)? {
+        return Ok(Vec::new());
+    }
     let prefix = [
         main.file_name()
             .ok_or_else(|| io::Error::other("missing main name"))?
