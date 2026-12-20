@@ -15,6 +15,18 @@ public sealed class TruthExportJsonTests
 
     private static string Id(char value) => "sha256:" + new string(value, 64);
 
+    [Fact]
+    public void OwnedExportRequiresExactCanonicalBytesIncludingTheFinalNewline()
+    {
+        var bytes = TruthExportJsonWriter.Write(TruthExportModel.Create([], Commit, Tree));
+        var data = bytes.AsMemory();
+        Assert.Empty(TruthExportJsonReader.ReadOwned(data).Nodes);
+        Assert.Throws<FormatException>(() => TruthExportJsonReader.ReadOwned(data[..^1]));
+        Assert.Throws<FormatException>(() => TruthExportJsonReader.ReadOwned(data[..^2]));
+        Assert.Throws<FormatException>(() => TruthExportJsonReader.ReadOwned(bytes.Add(0xff).AsMemory()));
+        Assert.Throws<FormatException>(() => TruthExportJsonReader.ReadOwned(bytes.Add(0x20).AsMemory()));
+    }
+
     // Build a plain wire node directly. Trureturing.Truth owns the plain model + canonical reader/writer;
     // the Engine-dependent FrozenNodeMaterial -> plain projection stays in Scribe/base, so these tests
     // never touch StrataLint.Engine.

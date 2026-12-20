@@ -52,7 +52,7 @@ internal static class TruthReleaseCommand
                 rawLeanReport.Position = 0;
                 truthExportBytes = NativeTruthExport.Generate(exporter, snapshot, projection,
                     rawLeanReport, identity.Revision, sourceTree);
-                truthExport = TruthExportJsonReader.Read(truthExportBytes.AsSpan());
+                truthExport = TruthExportJsonReader.ReadOwned(truthExportBytes.AsMemory());
             }
             else
             {
@@ -66,7 +66,7 @@ internal static class TruthReleaseCommand
             if (options.NativeGraph is { } graphWriter)
             {
                 truthGraphBytes = NativeTruthExport.Graph(graphWriter, truthGraph, truthExport, prior?.ReusedGraphNodes);
-                var marked = TruthGraphJsonReader.Read(truthGraphBytes.AsSpan());
+                var marked = TruthGraphJsonReader.ReadOwned(truthGraphBytes.AsMemory());
                 if (marked.Provenance != truthGraph.Provenance || marked.Truth.Nodes.Length != truthGraph.Truth.Nodes.Length)
                     throw new FormatException("Truth graph writer returned a different projection.");
                 truthGraph = marked;

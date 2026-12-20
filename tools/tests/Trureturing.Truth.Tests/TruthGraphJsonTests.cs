@@ -43,6 +43,19 @@ public sealed class TruthGraphJsonTests
         ["digestion"]);
 
     [Fact]
+    public void OwnedGraphChecksLateMismatchesAndTrailingBytes()
+    {
+        var bytes = TruthGraphJsonWriter.Write(PublishedGraph);
+        var data = bytes.AsMemory();
+        var model = TruthGraphJsonReader.ReadOwned(data);
+        Assert.Equal(bytes.ToArray(), TruthGraphJsonWriter.Write(model).ToArray());
+        Assert.Throws<FormatException>(() => TruthGraphJsonReader.ReadOwned(data[..^1]));
+        Assert.Throws<FormatException>(() => TruthGraphJsonReader.ReadOwned(bytes.SetItem(bytes.Length - 1, 0x20).AsMemory()));
+        Assert.Throws<FormatException>(() => TruthGraphJsonReader.ReadOwned(bytes.Add(0x0a).AsMemory()));
+        Assert.Throws<FormatException>(() => TruthGraphJsonReader.ReadOwned(bytes.Add(0xff).AsMemory()));
+    }
+
+    [Fact]
     public void StrictReaderRoundTripsEveryPublishedGraphField()
     {
         var bytes = TruthGraphJsonWriter.Write(PublishedGraph);

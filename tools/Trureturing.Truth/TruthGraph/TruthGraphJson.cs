@@ -100,11 +100,14 @@ public static class TruthGraphJsonReader
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     public static TruthGraphExportModel Read(ReadOnlySpan<byte> bytes)
+        => ReadOwned(bytes.ToArray());
+
+    public static TruthGraphExportModel ReadOwned(ReadOnlyMemory<byte> bytes)
     {
         try
         {
-            var text = StrictUtf8.GetString(bytes);
-            using var document = JsonDocument.Parse(text);
+            _ = StrictUtf8.GetCharCount(bytes.Span);
+            using var document = JsonDocument.Parse(bytes);
             var root = document.RootElement;
             RequireProperties(
                 root,
@@ -184,10 +187,8 @@ public static class TruthGraphJsonReader
                 new TruthGraphJoinsSection(anchors),
                 deferredLayers);
             Validate(model);
-            if (!TruthGraphJsonWriter.Write(model).AsSpan().SequenceEqual(bytes))
-            {
-                throw new FormatException("Truth graph JSON bytes are not canonical.");
-            }
+            StructuredCanonicalWriter.VerifyJson(TruthGraphJsonWriter.Projection(model), bytes,
+                "Truth graph JSON bytes are not canonical.");
 
             return model;
         }
