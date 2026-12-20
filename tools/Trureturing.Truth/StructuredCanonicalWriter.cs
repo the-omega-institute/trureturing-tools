@@ -31,6 +31,20 @@ public static class StructuredCanonicalWriter
     public static void WriteJson(JsonElement element, Action<ReadOnlySpan<byte>> write)
         => WriteJson(element, write, appendLineFeed: true);
 
+    internal static void VerifyJson(JsonElement projection, ReadOnlyMemory<byte> expected, string error)
+    {
+        // Compare the model's canonical serialization without collecting a second artifact.
+        var remaining = expected;
+        WriteJson(projection, chunk =>
+        {
+            if (!remaining.Span.StartsWith(chunk))
+                throw new FormatException(error);
+            remaining = remaining[chunk.Length..];
+        });
+        if (!remaining.IsEmpty)
+            throw new FormatException(error);
+    }
+
     public static void WriteJson(JsonElement element, Action<ReadOnlySpan<byte>> write, bool appendLineFeed)
     {
         WriteJsonValue(write, element);

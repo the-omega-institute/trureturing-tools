@@ -177,7 +177,7 @@ internal static class NativeTruthExport
             process.WaitForExit();
             if (process.ExitCode != 0)
                 throw new InvalidOperationException($"Truth exporter exited with {process.ExitCode}.");
-            return ImmutableArray.Create(File.ReadAllBytes(result));
+            return System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(File.ReadAllBytes(result));
         }
         catch (System.ComponentModel.Win32Exception error)
         {

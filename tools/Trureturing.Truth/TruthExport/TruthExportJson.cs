@@ -9,7 +9,11 @@ public static class TruthExportJsonWriter
     public static ImmutableArray<byte> Write(TruthExportModel model)
     {
         TruthExportValidation.RequireValidModel(model);
-        var element = JsonSerializer.SerializeToElement(new
+        return StructuredCanonicalWriter.WriteJson(Projection(model));
+    }
+
+    internal static JsonElement Projection(TruthExportModel model) =>
+        JsonSerializer.SerializeToElement(new
         {
             schema = model.Schema,
             schema_version = model.SchemaVersion,
@@ -27,8 +31,6 @@ public static class TruthExportJsonWriter
                 prerequisite_frozen_node_ids = node.PrerequisiteFrozenNodeIds,
             }),
         });
-        return StructuredCanonicalWriter.WriteJson(element);
-    }
 }
 
 /// <summary>
@@ -42,11 +44,14 @@ public static class TruthExportJsonReader
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     public static TruthExportModel Read(ReadOnlySpan<byte> bytes)
+        => ReadOwned(bytes.ToArray());
+
+    public static TruthExportModel ReadOwned(ReadOnlyMemory<byte> bytes)
     {
         try
         {
-            var text = StrictUtf8.GetString(bytes);
-            using var document = JsonDocument.Parse(text);
+            _ = StrictUtf8.GetCharCount(bytes.Span);
+            using var document = JsonDocument.Parse(bytes);
             var root = document.RootElement;
             RequireProperties(
                 root,
@@ -79,10 +84,8 @@ public static class TruthExportJsonReader
                 producer,
                 nodes);
             TruthExportValidation.RequireValidModel(model);
-            if (!TruthExportJsonWriter.Write(model).AsSpan().SequenceEqual(bytes))
-            {
-                throw new FormatException("Truth export JSON bytes are not canonical.");
-            }
+            StructuredCanonicalWriter.VerifyJson(TruthExportJsonWriter.Projection(model), bytes,
+                "Truth export JSON bytes are not canonical.");
 
             return model;
         }
