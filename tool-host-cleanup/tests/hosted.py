@@ -9,6 +9,8 @@ import sys
 import tempfile
 import time
 
+from automatic_cleanup import exercise_automatic_cleanup
+
 ROOT = Path(os.environ["RUNNER_TEMP"]).resolve()
 if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
     raise RuntimeError("this integration fixture needs an ephemeral GitHub-hosted runner")
@@ -160,3 +162,5 @@ with tempfile.TemporaryDirectory(dir=ROOT,prefix=".artifact-cleanup-",suffix=".n
             assert all((tree/".git").is_file() and (tree/"Blueprint/claim.md").read_bytes()==blueprint for tree in (linked,retained))
             assert git(bare,"worktree","list","--porcelain")==registrations
             assert git(bare,"for-each-ref","--format=%(refname):%(objectname)")==bare_refs
+
+exercise_automatic_cleanup(binary, config, directory=ROOT)
