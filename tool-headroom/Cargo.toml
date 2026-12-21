@@ -1,0 +1,17 @@
+[package]
+name = "trureturing-tool-headroom"
+version = "0.1.0-alpha.2"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+flate2 = "1"
+num-bigint = "0.4"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
+tempfile = "3"
+verus_builtin_macros = "=0.0.0-2026-11-22-0344"
