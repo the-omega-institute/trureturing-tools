@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+const MACOS_TEMPORARY_ITEMS: &str = "macos_temporary_items";
+
 pub struct Options {
     pub repository: PathBuf,
     pub codex: PathBuf,
@@ -47,6 +49,33 @@ fn physical_or_missing(path: &Path) -> io::Result<PathBuf> {
         }
         Err(e) => Err(e),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_temporary_items() -> Option<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    // A null buffer and zero length query the required size, including the NUL.
+    let size = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, std::ptr::null_mut(), 0) };
+    if size == 0 {
+        return None;
+    }
+    let mut buffer = vec![0_u8; size];
+    // The buffer is writable for the supplied length.
+    let written = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    let bytes = CStr::from_bytes_with_nul(buffer.get(..written)?).ok()?;
+    let root = Path::new(OsStr::from_bytes(bytes.to_bytes()));
+    if !root.is_absolute() {
+        return None;
+    }
+    Some(root.canonicalize().ok()?.join("TemporaryItems"))
 }
 
 fn available(path: &File) -> io::Result<u64> {
@@ -336,6 +365,7 @@ impl Sweep<'_> {
             || kind == Kind::Remnant
             || row["action"] == "failed"
             || row["reason"] == "unreadable"
+            || row["reason"] == MACOS_TEMPORARY_ITEMS
         {
             log(&row);
         }
@@ -365,7 +395,7 @@ impl Sweep<'_> {
         }
     }
 
-    fn run(&mut self) {
+    fn run(&mut self, protected_temporary_item: Option<&Path>) {
         for tree in self.registrations.clone() {
             self.stage(&tree.join(".lake"));
         }
@@ -397,6 +427,10 @@ impl Sweep<'_> {
                 }
             }
         }
+        self.artifacts(protected_temporary_item);
+    }
+
+    fn artifacts(&mut self, protected_temporary_item: Option<&Path>) {
         let mut attempted_groups = BTreeSet::new();
         for item in inventory::artifacts(
             &self.options.codex,
@@ -415,6 +449,11 @@ impl Sweep<'_> {
                 }
             }
             if !self.seen.insert(item.path.clone()) {
+                continue;
+            }
+            if item.kind == Kind::Tmp && protected_temporary_item == Some(item.path.as_path()) {
+                // macOS can deny descent into this entry even when its metadata is readable.
+                self.record(item.kind,json!({"path":item.path,"action":"kept","reason":MACOS_TEMPORARY_ITEMS,"apparent_bytes":0}));
                 continue;
             }
             if item.kind != Kind::Codex {
@@ -589,7 +628,11 @@ pub fn run(mut options: Options) -> io::Result<bool> {
         seen: BTreeSet::new(),
         lakes: BTreeSet::new(),
     };
-    sweep.run();
+    #[cfg(target_os = "macos")]
+    let protected_temporary_item = macos_temporary_items();
+    #[cfg(not(target_os = "macos"))]
+    let protected_temporary_item: Option<PathBuf> = None;
+    sweep.run(protected_temporary_item.as_deref());
     let success = worktree.is_ok()
         && policy::sweep_succeeded(
             worktree_exit.unwrap_or_default(),
@@ -602,4 +645,97 @@ pub fn run(mut options: Options) -> io::Result<bool> {
         "inventory_error": if sweep.inventory_errors.is_empty() {None} else {Some(sweep.inventory_errors.join("; "))},"disk_available_before":available_before,"disk_available_after":available(&volume)?,"status":if success{"succeeded"}else{"failed"}}),
     );
     Ok(success)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn only_the_system_temporary_items_skip_inspection() {
+        // An ambient TMPDIR inside .lake would exercise the cache guard instead.
+        let scratch = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let system = root.join("system");
+        let ordinary = root.join("ordinary");
+        let protected = system.join("TemporaryItems");
+        let same_name = ordinary.join("TemporaryItems");
+        let unreadable = ordinary.join("unreadable");
+        for path in [&protected, &same_name, &unreadable] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let cutoff = SystemTime::now() - Duration::from_secs(60);
+        File::open(&same_name)
+            .unwrap()
+            .set_modified(cutoff - Duration::from_secs(60))
+            .unwrap();
+
+        let options = Options {
+            repository: root.join("repository"),
+            codex: root.join("codex"),
+            sshx: root.join("sshx"),
+            temporary: BTreeSet::from([system, ordinary]),
+            age: 0.,
+            base: String::new(),
+            worktree_program: PathBuf::new(),
+            delete: false,
+            verbose: true,
+            user_home: root.clone(),
+        };
+        let mut sweep = Sweep {
+            options: &options,
+            caller: root,
+            before: BTreeSet::new(),
+            registrations: vec![options.repository.clone()],
+            cutoff,
+            counts: BTreeMap::new(),
+            skipped: BTreeMap::new(),
+            bytes: 0,
+            failed: false,
+            inventory_errors: Vec::new(),
+            seen: BTreeSet::new(),
+            lakes: BTreeSet::new(),
+        };
+
+        for path in [&protected, &unreadable] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        // A privileged test process may still be able to read a mode-000 directory.
+        let denied = inventory::children(&unreadable)
+            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
+        sweep.artifacts(Some(&protected));
+        for path in [&protected, &unreadable] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+
+        assert_eq!(sweep.skipped.get(MACOS_TEMPORARY_ITEMS), Some(&1));
+        assert_eq!(sweep.counts.get("tmp:would_remove"), Some(&1));
+        assert_eq!(sweep.inventory_errors.len(), usize::from(denied));
+        assert_eq!(sweep.failed, denied);
+        if denied {
+            assert!(sweep.inventory_errors[0].starts_with(&format!("{}: ", unreadable.display())));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_temporary_items_match_getconf() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let output = Command::new("/usr/bin/getconf")
+            .arg("DARWIN_USER_TEMP_DIR")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let root = Path::new(OsStr::from_bytes(
+            output.stdout.strip_suffix(b"\n").unwrap(),
+        ));
+        assert_eq!(
+            macos_temporary_items(),
+            Some(root.canonicalize().unwrap().join("TemporaryItems"))
+        );
+    }
 }
