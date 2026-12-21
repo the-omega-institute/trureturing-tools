@@ -57,24 +57,31 @@ internal static class PullRequestLeanChecks
     internal static int Plan(string root, ImmutableArray<string> paths, TextWriter output, string? baseRevision = null)
     {
         var changes = SemanticChanges(RawChangeSet.Create(ExpandReleasePaths(root, paths, baseRevision)));
-        var needImports = changes.Paths.Any(path => Module(path.Value) is not null || FrozenStatePath.IsUnderRoot(path.Value));
+        var frozenPaths = changes.Paths.Select(static path => path.Value)
+            .Where(FrozenStatePath.IsUnderRoot).ToHashSet(StringComparer.Ordinal);
+        var needImports = frozenPaths.Count > 0 || changes.Paths.Any(path => Module(path.Value) is not null);
         var raw = GitRepositorySnapshotReader.ReadCurrent(root, readContents: path =>
             needImports && Module(path) is not null
+            || frozenPaths.Contains(path)
             || path == ReportProducerScope.InputManifest || path.StartsWith("Meta/", StringComparison.Ordinal)
             || path.StartsWith("Golden/Projection/", StringComparison.Ordinal));
-        var snapshot = SnapshotDecoder.Decode(raw) switch
-        {
-            SnapshotDecodeOutcome.Decoded accepted => accepted.Snapshot,
-            SnapshotDecodeOutcome.InfrastructureFailure failure => throw new InvalidDataException(failure.Message),
-        };
-        var plan = CreatePlan(root, snapshot, changes);
+        var snapshot = Decode(raw);
+        var baseline = baseRevision is null || frozenPaths.Count == 0 ? null
+            : Decode(GitRepositorySnapshotReader.ReadRevision(root, baseRevision, [.. frozenPaths]));
+        var plan = CreatePlan(root, snapshot, changes, baseline: baseline);
         output.WriteLine(JsonSerializer.Serialize(plan, JsonSerializerOptions.Web));
         return 0;
     }
 
+    private static RepositorySnapshot Decode(RawRepositorySnapshot raw) => SnapshotDecoder.Decode(raw) switch
+        {
+            SnapshotDecodeOutcome.Decoded accepted => accepted.Snapshot,
+            SnapshotDecodeOutcome.InfrastructureFailure failure => throw new InvalidDataException(failure.Message),
+        };
+
     internal static PullRequestLeanPlan CreatePlan(string root, RepositorySnapshot snapshot, RawChangeSet changes,
         Func<bool>? installedProjection = null, IReadOnlySet<string>? unchangedModules = null,
-        RepositorySnapshot? moduleSources = null)
+        RepositorySnapshot? moduleSources = null, RepositorySnapshot? baseline = null)
     {
         ImmutableArray<string> paths = [.. changes.Paths.Select(path => path.Value)];
         var scribePaths = paths.ToHashSet(StringComparer.Ordinal);
@@ -98,7 +105,15 @@ internal static class PullRequestLeanChecks
             {
                 if (FrozenStatePath.TryToModulePath(path, out var owner)
                     && snapshot.Files.ContainsKey(owner) && Module(owner.Value) is { } module)
-                    changed.Add(module);
+                {
+                    // SL-008 still needs the owner's current report. Its consumers depend on Lean
+                    // sources and frozen identities, neither of which an annotation edit changes.
+                    if (LeanClosureValidator.IsReportLean(owner.Value)
+                        && AnnotationOnlyChange(path, snapshot, baseline))
+                        targets.Add(module);
+                    else
+                        changed.Add(module);
+                }
                 else if (snapshot.TryGetFile(path, out _))
                     throw new InvalidDataException("invalid frozen state owner: " + path);
             }
@@ -123,6 +138,18 @@ internal static class PullRequestLeanChecks
             targets.Add(LeanImportClosure.ModuleName(debt.Path));
         return new([.. targets.Order(StringComparer.Ordinal)], [.. programs.Order(StringComparer.Ordinal)],
             selected.Paths, definitions) { ProjectionAffected = projectionAffected };
+    }
+
+    private static bool AnnotationOnlyChange(string path, RepositorySnapshot snapshot, RepositorySnapshot? baseline)
+    {
+        if (baseline is null || !baseline.TryGetFile(path, out var previous)
+            || !previous.ContentWasRead || !snapshot.TryGetFile(path, out var current) || !current.ContentWasRead
+            || current.RawBytes.AsSpan().SequenceEqual(previous.RawBytes.AsSpan()))
+            return false;
+
+        var before = FrozenStateRecordLoader.Load(previous);
+        var after = FrozenStateRecordLoader.Load(current);
+        return before.StatementId == after.StatementId && before.HasInventory(after.Declarations);
     }
 
     internal static void AddAffectedModules(RepositorySnapshot snapshot, HashSet<string> changed,

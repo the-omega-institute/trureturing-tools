@@ -41,10 +41,20 @@ internal sealed partial class ProductionCliEnvironment
                 ? "TRURETURING_DELTA_SCRIBE_PROJECTION"
                 : "TRURETURING_SCRIBE_PROJECTION");
             var retained = InstalledReportDependencySources.UnchangedModules(repositoryRoot, current, changes, scopeBase);
+            var baseline = baselineRaw is null ? null : timing.Measure("snapshot-load-base", () => Decode(baselineRaw));
+            var scopeBaseline = baseline;
+            if (scopeBaseline is null && scopeBase is not null)
+            {
+                var frozenPaths = changes.Paths.Select(static path => path.Value)
+                    .Where(FrozenStatePath.IsUnderRoot).ToHashSet(StringComparer.Ordinal);
+                if (frozenPaths.Count > 0)
+                    scopeBaseline = timing.Measure("frozen-scope-base", () =>
+                        Decode(repository.ReadRevisionProjection(scopeBase.Revision, frozenPaths.Contains)));
+            }
             var plan = timing.Measure("lean-scope", () => PullRequestLeanChecks.CreatePlan(
                 repositoryRoot, current, changes, string.IsNullOrEmpty(projection) ? null
                     : () => InstalledScribeProjection.Read(projection, repositoryRoot, current, changes),
-                retained?.Paths, retained?.Sources));
+                retained?.Paths, retained?.Sources, scopeBaseline));
             var report = timing.Measure("lean-report-load", () =>
                 ScopedAdmissionReports.Read(repositoryRoot, current, plan.Targets, options.ScopedReports,
                     Environment.GetEnvironmentVariable("TRURETURING_ADMISSION_REPORT_WORKSPACE"),
@@ -61,9 +71,8 @@ internal sealed partial class ProductionCliEnvironment
             });
 
             RuleExecutionOutcome result;
-            if (prepared is not null)
+            if (prepared is not null && baseline is not null)
             {
-                var baseline = timing.Measure("snapshot-load-base", () => Decode(baselineRaw!));
                 var topology = timing.Measure("test-topology", () => RepositoryRules.EvaluateSnapshots(
                     baseline, current, prepared.DeltaBaseline?.Projects), static outcome => !outcome.IsAccepted);
                 if (!topology.IsAccepted)
