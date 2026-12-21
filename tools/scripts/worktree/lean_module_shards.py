@@ -321,14 +321,19 @@ def _pack_report(program, root, selected, output, fingerprint, facts):
                           report=module.report, report_utility=module.report_utility)
                for name, module in selected.items()}
     request = dict(root=str(root), modules=modules, members=list(selected), output=str(output),
-                   fingerprint=fingerprint, report_facts=sorted(facts), worker_os_errors=True)
+                   fingerprint=fingerprint, report_facts=sorted(facts), worker_os_errors=True,
+                   worker_trace_errors=True)
     result = subprocess.run([program, 'pack-report-shard'], input=json.dumps(request).encode(),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode:
         if result.returncode == 1 and result.stdout:
             failure = json.loads(result.stdout)
-            number = failure['errno']
-            raise OSError(number, os.strerror(number), failure['filename'], None, failure['filename2'])
+            if 'trace_bytes' in failure:
+                # Recover the decoder's document and position from the original failed read.
+                json.loads(bytes(failure['trace_bytes']), object_pairs_hook=report_selection.unique_object)
+            else:
+                number = failure['errno']
+                raise OSError(number, os.strerror(number), failure['filename'], None, failure['filename2'])
         raise ValueError(result.stderr.decode().removesuffix('\n'))
     return json.loads(result.stdout)
 
