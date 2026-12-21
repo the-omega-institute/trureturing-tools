@@ -43,8 +43,23 @@ private partial def repositoryDir (pkg : Package) : IO FilePath := do
     throw <| IO.userError "Inspector repository root not found"
   ascend (← IO.FS.realPath pkg.dir)
 
+-- The shard reader sets both paths from its own release. A historical
+-- package or standalone invocation still uses its original adapter.
+private def inspectorPublication? : IO (Option System.FilePath) := do
+  let some dll ← IO.getEnv "TRURETURING_SHARD_READER_DLL" | return none
+  unless (← IO.getEnv "STRATALINT_LEAN_PRODUCER_DLL") == some dll do return none
+  let path := System.FilePath.mk dll
+  unless path.isAbsolute do return none
+  let some pkg := path.parent.bind (·.parent) | return none
+  let binary := pkg / "trureturing-compiler-publication"
+  return if ← binary.pathExists then some binary else none
+
 private def nativeCommand (pkg : Package) (args : Array String) : IO IO.Process.SpawnArgs := do
   let root ← repositoryDir pkg
+  if let some binary ← inspectorPublication? then
+    return {
+      cmd := binary.toString, args := args.set! 0 ("inspector-" ++ args[0]!)
+      cwd := some root }
   return {
     cmd := "python3", args := #[(root / "tools/lean-inspector/native.py").toString] ++ args
     cwd := some root }
