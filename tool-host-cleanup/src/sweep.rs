@@ -12,9 +12,10 @@ use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const MACOS_TEMPORARY_ITEMS: &str = "macos_temporary_items";
+const TEMPORARY_OBSERVATION_TTL: Duration = Duration::from_millis(200);
 
 pub struct Options {
     pub repository: PathBuf,
@@ -105,6 +106,13 @@ fn log(row: &Value) {
     println!("{row}");
 }
 
+struct TemporaryObservation {
+    root: PathBuf,
+    observed: Instant,
+    activity: BTreeSet<PathBuf>,
+    registrations: Vec<PathBuf>,
+}
+
 struct Sweep<'a> {
     options: &'a Options,
     caller: PathBuf,
@@ -118,21 +126,28 @@ struct Sweep<'a> {
     inventory_errors: Vec<String>,
     seen: BTreeSet<PathBuf>,
     lakes: BTreeSet<PathBuf>,
+    temporary_observation: Option<TemporaryObservation>,
 }
 
 impl Sweep<'_> {
     fn protections(&self, kind: Kind, path: &Path, fresh: bool) -> Checked<BTreeSet<PathBuf>> {
-        let mut protection = if fresh {
-            activity::observe(&self.options.codex, Some(path))?
+        if fresh {
+            let activity = activity::observe(&self.options.codex, Some(path))?;
+            let inventory = repository::registrations(&self.registrations[0])?;
+            Ok(self.protect(kind, path, activity, &inventory))
         } else {
-            self.before.clone()
-        };
+            Ok(self.protect(kind, path, self.before.clone(), &self.registrations))
+        }
+    }
+
+    fn protect(
+        &self,
+        kind: Kind,
+        path: &Path,
+        mut protection: BTreeSet<PathBuf>,
+        inventory: &[PathBuf],
+    ) -> BTreeSet<PathBuf> {
         protection.insert(self.caller.clone());
-        let inventory = if fresh {
-            repository::registrations(&self.registrations[0])?
-        } else {
-            self.registrations.clone()
-        };
         // Staging inside a registered checkout is explicitly owned by the cache guard.
         if kind != Kind::Staging {
             if inventory
@@ -141,14 +156,39 @@ impl Sweep<'_> {
             {
                 protection.insert(path.to_owned());
             }
-            protection.extend(inventory);
+            protection.extend(inventory.iter().cloned());
         }
         if kind == Kind::Tmp {
             protection.insert(self.options.codex.clone());
             protection.insert(self.options.sshx.clone());
         }
-        Ok(protection)
+        protection
     }
+
+    fn inspect_temporary_entry(&mut self, path: &Path, root: &Path) -> Checked<Snapshot> {
+        if !self.temporary_observation.as_ref().is_some_and(|sample| {
+            sample.root == root && sample.observed.elapsed() < TEMPORARY_OBSERVATION_TTL
+        }) {
+            let activity = activity::observe(&self.options.codex, Some(root))?;
+            let registrations = repository::registrations(&self.registrations[0])?;
+            self.temporary_observation = Some(TemporaryObservation {
+                root: root.into(),
+                observed: Instant::now(),
+                activity,
+                registrations,
+            });
+        }
+        let sample = self.temporary_observation.as_ref().unwrap();
+        let activity = sample
+            .activity
+            .range(path.to_path_buf()..)
+            .take_while(|active| active.starts_with(path))
+            .cloned()
+            .collect();
+        let protected = self.protect(Kind::Tmp, path, activity, &sample.registrations);
+        snapshot::inspect(path, Kind::Tmp, self.cutoff, &protected)
+    }
+
     fn inspect(
         &self,
         path: &Path,
@@ -165,7 +205,7 @@ impl Sweep<'_> {
     }
 
     fn candidate(
-        &self,
+        &mut self,
         path: &Path,
         kind: Kind,
         guard_paths: &[PathBuf],
@@ -207,7 +247,22 @@ impl Sweep<'_> {
             for relative in &before.lakes {
                 lock(&path.join(relative))?;
             }
-            let after = self.inspect(path, kind, true, guard_root)?;
+            // A single file or empty directory has a short revalidation. Trees
+            // and special files keep a dedicated activity observation.
+            let file_type = before.entries[Path::new("")].mode & libc::S_IFMT as u32;
+            let after = match path.parent() {
+                Some(root)
+                    if kind == Kind::Tmp
+                        && self.options.temporary.contains(root)
+                        && before.entries.len() == 1
+                        && before.lakes.is_empty()
+                        && (file_type == libc::S_IFREG as u32
+                            || file_type == libc::S_IFDIR as u32) =>
+                {
+                    self.inspect_temporary_entry(path, root)?
+                }
+                _ => self.inspect(path, kind, true, guard_root)?,
+            };
             if after != before {
                 return Err(Refusal::Kept("changed"));
             }
@@ -627,6 +682,7 @@ pub fn run(mut options: Options) -> io::Result<bool> {
         inventory_errors: Vec::new(),
         seen: BTreeSet::new(),
         lakes: BTreeSet::new(),
+        temporary_observation: None,
     };
     #[cfg(target_os = "macos")]
     let protected_temporary_item = macos_temporary_items();
@@ -697,6 +753,7 @@ mod tests {
             inventory_errors: Vec::new(),
             seen: BTreeSet::new(),
             lakes: BTreeSet::new(),
+            temporary_observation: None,
         };
 
         for path in [&protected, &unreadable] {
