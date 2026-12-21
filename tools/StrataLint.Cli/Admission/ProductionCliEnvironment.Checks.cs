@@ -37,8 +37,18 @@ internal sealed partial class ProductionCliEnvironment
             var scopeBase = options.ScopeBase is null ? prepared
                 : timing.Measure("scope-base", () => repository.Prepare(options.ScopeBase));
             var changes = ScopedAdmissionReports.ChangedPaths(repositoryRoot, options.ChangedPaths, scopeBase);
+            var baseline = baselineRaw is null ? null : timing.Measure("snapshot-load-base", () => Decode(baselineRaw));
+            var scopeBaseline = baseline;
+            if (scopeBaseline is null && scopeBase is not null)
+            {
+                var frozenPaths = changes.Paths.Select(static path => path.Value)
+                    .Where(FrozenStatePath.IsUnderRoot).ToHashSet(StringComparer.Ordinal);
+                if (frozenPaths.Count > 0)
+                    scopeBaseline = timing.Measure("frozen-scope-base", () =>
+                        Decode(repository.ReadRevisionProjection(scopeBase.Revision, frozenPaths.Contains)));
+            }
             var plan = timing.Measure("lean-scope", () => PullRequestLeanChecks.CreatePlan(
-                repositoryRoot, current, changes));
+                repositoryRoot, current, changes, scopeBaseline));
             var report = timing.Measure("lean-report-load", () =>
                 ScopedAdmissionReports.Read(repositoryRoot, current, plan.Targets, options.ScopedReports));
             var policy = timing.Measure("policy-load", () => RepositoryPolicyLoader.Load(current) switch
@@ -53,9 +63,8 @@ internal sealed partial class ProductionCliEnvironment
             });
 
             RuleExecutionOutcome result;
-            if (prepared is not null)
+            if (prepared is not null && baseline is not null)
             {
-                var baseline = timing.Measure("snapshot-load-base", () => Decode(baselineRaw!));
                 var topology = timing.Measure("test-topology", () => RepositoryRules.EvaluateSnapshots(baseline, current), static outcome => !outcome.IsAccepted);
                 if (!topology.IsAccepted)
                     return new(1, RenderPlaneObservations(planeObservations) + "TEST_PROJECT_TOPOLOGY " + topology.Message + "\n", "");
