@@ -93,6 +93,46 @@ public sealed class PullRequestLeanScopeTests
     }
 
     [Fact]
+    public void FrozenAnnotationUpdateKeepsOwnerAndLeavesSourceChangesInScope()
+    {
+        using var temporary = new TemporaryRoot();
+        const string owner = "D5/Owner.lean";
+        const string state = "Golden/Frozen/state/D5/Owner.lean.json";
+        const string pin = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const string replacementPin = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        const string identity = "ns(n0,5:probe)";
+        string Record(string hash = pin, string kind = "theorem", string annotations = "") =>
+            $"{{\"statement_id\":\"{hash}\",\"declarations\":[{{\"declaration_name_key\":\"{identity}\",\"kind\":\"{kind}\"{annotations}}}]}}\n";
+        RepositorySnapshot Snapshot(params RawRepositoryEntry[] entries) =>
+            Assert.IsType<SnapshotDecodeOutcome.Decoded>(SnapshotDecoder.Decode(RawRepositorySnapshot.Create(entries))).Snapshot;
+        RepositorySnapshot Candidate(string record) => Snapshot(
+            RawRepositoryEntry.FromText(owner, "theorem probe : True := trivial\n"),
+            RawRepositoryEntry.FromText("D5/Consumer.lean", "import D5.Owner\n"),
+            RawRepositoryEntry.FromText(state, record),
+            RawRepositoryEntry.FromText("Meta/ReportProducers/scribe-content.json", """
+                {"schema":"report-producer-scope-v2","registration":"lean-report-inputs.json","scope":"scribe-content","projects":[]}
+                """),
+            RawRepositoryEntry.FromText("lean-report-inputs.json", """
+                {"inspector_sources":{"include":[],"exclude":[]},"producer_scopes":{
+                 "lean-report":{"include":[],"exclude":[]},"scribe-content":{"include":[],"exclude":[]}}}
+                """),
+            RawRepositoryEntry.FromText(EngineeringRegistrationFixture.Path, EngineeringRegistrationFixture.Manifest()));
+
+        var baseline = Snapshot(RawRepositoryEntry.FromText(state, Record()));
+        var annotation = Candidate(Record(annotations: ",\"axioms\":[]"));
+        var changedState = RawChangeSet.Create([state]);
+        var changedSourceAndState = RawChangeSet.Create([owner, state]);
+        Assert.Equal<string>(["D5.Owner"], PullRequestLeanChecks.CreatePlan(temporary.Path, annotation, changedState, baseline).Targets);
+        string[] expanded = ["D5.Consumer", "D5.Owner"];
+        Assert.Equal<string>(expanded, PullRequestLeanChecks.CreatePlan(temporary.Path, annotation, changedSourceAndState, baseline).Targets);
+        Assert.Equal<string>(expanded, PullRequestLeanChecks.CreatePlan(temporary.Path, annotation, changedState).Targets);
+        Assert.Equal<string>(expanded, PullRequestLeanChecks.CreatePlan(temporary.Path, annotation, changedState, Snapshot()).Targets);
+        Assert.Equal<string>(expanded, PullRequestLeanChecks.CreatePlan(temporary.Path, Candidate(Record(replacementPin)), changedState, baseline).Targets);
+        Assert.Equal<string>(expanded, PullRequestLeanChecks.CreatePlan(temporary.Path, Candidate(Record(kind: "def")), changedState, baseline).Targets);
+        Assert.Throws<FormatException>(() => PullRequestLeanChecks.CreatePlan(temporary.Path, Candidate("{}\n"), changedState, baseline));
+    }
+
+    [Fact]
     public void InternalLibraryChangeSelectsItsDependentsAcrossSourceRoots()
     {
         var sources = RawRepositorySnapshot.Create([
