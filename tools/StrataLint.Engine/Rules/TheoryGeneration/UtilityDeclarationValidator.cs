@@ -251,6 +251,9 @@ internal static partial class UtilityDeclarationValidator
         RepositoryFile baseline,
         RepositoryFile current)
     {
+        if (IssuedCoordinates.Enabled)
+            return UtilityAdmissionRule.IssuedClassification.Downgrade(baseline, current);
+
         return RepositoryRules.TryHeader(baseline.Text, out var before)
             && RepositoryRules.TryHeader(current.Text, out var after)
             && UtilitySyntax.TryParse(before.Utility, out var oldDeclaration, out _)
