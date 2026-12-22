@@ -187,24 +187,38 @@ public static class SnapshotDecoder
                 }
 
                 var isOpaque = HistoricalTheoryPaths.IsOpaque(path);
-                if (!isOpaque)
+                if (IssuedCoordinates.Enabled)
                 {
-                    try
+                    switch (IssuedCoordinates.CheckBody(entry, isOpaque))
                     {
-                        _ = StrictUtf8.GetCharCount(entry.Bytes.AsSpan());
-                    }
-                    catch (DecoderFallbackException exception)
-                    {
-                        throw new FormatException(
-                            $"Repository file must be strict UTF-8: {path.Value}.",
-                            exception);
+                        case 0: break;
+                        case 1: throw new FormatException($"Repository file must be strict UTF-8: {path.Value}.");
+                        case 2: throw new FormatException(
+                            $"Repository file has an invalid trusted Git blob identity: {path.Value}.");
+                        default: throw new InvalidDataException("invalid native snapshot body result");
                     }
                 }
-
-                if (entry.GitBlobOid is not null && !FrozenHashSyntax.IsGitOid(entry.GitBlobOid))
+                else
                 {
-                    throw new FormatException(
-                        $"Repository file has an invalid trusted Git blob identity: {path.Value}.");
+                    if (!isOpaque)
+                    {
+                        try
+                        {
+                            _ = StrictUtf8.GetCharCount(entry.Bytes.AsSpan());
+                        }
+                        catch (DecoderFallbackException exception)
+                        {
+                            throw new FormatException(
+                                $"Repository file must be strict UTF-8: {path.Value}.",
+                                exception);
+                        }
+                    }
+
+                    if (entry.GitBlobOid is not null && !FrozenHashSyntax.IsGitOid(entry.GitBlobOid))
+                    {
+                        throw new FormatException(
+                            $"Repository file has an invalid trusted Git blob identity: {path.Value}.");
+                    }
                 }
 
                 builder.Add(path, new RepositoryFile(

@@ -40,6 +40,22 @@ internal static class IssuedCoordinates
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    private delegate uint SnapshotBody([In] byte[] bytes, int length, uint opaque, string? oid, int oidLength);
+
+    private static readonly Lazy<SnapshotBody> Body = new(() =>
+    {
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        return Marshal.GetDelegateForFunctionPointer<SnapshotBody>(
+            NativeLibrary.GetExport(library, "trureturing_snapshot_body_v1"));
+    });
+
+    internal static uint CheckBody(RawRepositoryEntry entry, bool opaque)
+    {
+        var bytes = ImmutableCollectionsMarshal.AsArray(entry.Bytes) ?? [];
+        return Body.Value(bytes, bytes.Length, opaque ? 1u : 0u, entry.GitBlobOid, entry.GitBlobOid?.Length ?? -1);
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
     private delegate uint SemanticPath(uint operation, string value, int length);
 
     private static readonly Lazy<SemanticPath> Semantic = new(() =>
