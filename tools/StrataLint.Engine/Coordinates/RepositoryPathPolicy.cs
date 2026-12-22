@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
@@ -56,126 +57,127 @@ internal static class IssuedCoordinates
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
-    private delegate uint SemanticPath(uint operation, string value, int length);
-
-    private static readonly Lazy<SemanticPath> Semantic = new(() =>
-    {
-        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
-        return Marshal.GetDelegateForFunctionPointer<SemanticPath>(
-            NativeLibrary.GetExport(library, "trureturing_semantic_path_v1"));
-    });
-
-    internal static bool Exempt(string path) => Semantic.Value(0, path, path.Length) switch
-    {
-        0 => false,
-        1 => true,
-        _ => throw new InvalidDataException("invalid native semantic path result"),
-    };
-
-    internal static string InferredReason(string path) => Semantic.Value(1, path, path.Length) switch
-    {
-        1 => "formal module must be CamelCase",
-        2 => "formal address must be Sn/Domain[/SubDomain...]/Module or X_Zone/Module",
-        3 => "path is not a canonical semantic artifact",
-        _ => throw new InvalidDataException("invalid native parse failure"),
-    };
-
-    internal static string UnknownReason(string path) => Semantic.Value(2, path, path.Length) switch
-    {
-        4 => "unknown GitHub control artifact",
-        5 => "unknown Meta artifact",
-        6 => "unknown tools artifact",
-        7 => "unknown top-level artifact",
-        _ => throw new InvalidDataException("invalid native path failure"),
-    };
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
     private delegate uint BlueprintFile(string value, int length);
 
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate uint CompositionStep(int count, int inspected, uint hit);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int FindingOrder(uint mode, [In] nint[] paths, [In] int[] lengths,
-        int count, [Out] int[] output, int capacity);
-
-    private static readonly Lazy<FindingOrder> Order = new(() =>
-        Marshal.GetDelegateForFunctionPointer<FindingOrder>(NativeLibrary.GetExport(
+    private static readonly Lazy<BlueprintFile> Blueprint = new(() =>
+        Marshal.GetDelegateForFunctionPointer<BlueprintFile>(NativeLibrary.GetExport(
             NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
-            "trureturing_finding_order_v1")));
-
-    internal static RepoPath[] OrderedPaths(IEnumerable<RepoPath> keys, bool projectsOnly)
-    {
-        var paths = keys.ToArray();
-        if (paths.Length == 0) return [];
-        var names = paths.Select(path => path.Value).ToArray();
-        var lengths = names.Select(name => name.Length).ToArray();
-        var indices = new int[paths.Length];
-        var used = IssuedPaths.WithPointers(names, pointers =>
-            Order.Value(projectsOnly ? 1u : 0u, pointers, lengths, paths.Length, indices, indices.Length));
-        if (used < 0 || used > paths.Length || (!projectsOnly && used != paths.Length))
-            throw Invalid();
-
-        var seen = new bool[paths.Length];
-        var result = new RepoPath[used];
-        for (var i = 0; i < used; i++)
-        {
-            var index = indices[i];
-            if (index < 0 || index >= paths.Length || seen[index]) throw Invalid();
-            seen[index] = true;
-            result[i] = paths[index];
-        }
-        return result;
-
-        static InvalidDataException Invalid() => new("invalid native finding order");
-    }
-
-    private static readonly Lazy<(BlueprintFile Classify, CompositionStep Next)> Blueprint = new(() =>
-    {
-        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
-        return (Marshal.GetDelegateForFunctionPointer<BlueprintFile>(
-            NativeLibrary.GetExport(library, "trureturing_blueprint_file_v1")),
-            Marshal.GetDelegateForFunctionPointer<CompositionStep>(
-                NativeLibrary.GetExport(library, "trureturing_blueprint_composition_v1")));
-    });
+            "trureturing_blueprint_file_v1")));
 
     internal static uint BlueprintKind(string path)
     {
-        var kind = Blueprint.Value.Classify(path, path.Length);
+        var kind = Blueprint.Value(path, path.Length);
         return kind <= 3 ? kind : throw new InvalidDataException("invalid native Blueprint file classification");
     }
 
-    internal static bool ReportComposition(RepoPath[] projects, Func<string, bool>? scope)
+    internal enum Pass : uint { Scalar, Local, Composition, Both }
+    private enum Event { Shape = 0, Scope, Match, Letters, Domain, Artifact, PathSelector, Policy = 15 }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Exchange(Event operation, int index, nint x, int xLength, nint y, int yLength,
+        ref int first, ref int second);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int PathRule(Pass mode, [In] nint[] names, [In] int[] lengths, int count,
+        int severity, int effect, Exchange exchange);
+
+    private static readonly Lazy<PathRule> Rule = new(() =>
+        Marshal.GetDelegateForFunctionPointer<PathRule>(NativeLibrary.GetExport(
+            NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+            "trureturing_path_rule_v1")));
+
+    internal static RepositoryPathIssue? Validate(RepoPath path, ValidatedPolicy policy) =>
+        Run(Pass.Scalar, [path.Value], policy, null, null, null);
+
+    internal static ImmutableArray<Diagnostic> Findings(Pass pass, RepositorySnapshot snapshot,
+        ValidatedPolicy? policy, RuleDescriptor descriptor, Func<string, bool>? scope)
     {
-        var next = Blueprint.Value.Next;
-        var inspected = 0;
-        var hit = false;
-        while (true)
-        {
-            switch (next(projects.Length, inspected, hit ? 1u : 0u))
-            {
-                case 0: return false;
-                case 1 when inspected < projects.Length:
-                    hit = scope is null || scope(projects[inspected].Value);
-                    inspected++;
-                    break;
-                case 2: return true;
-                default: throw new InvalidDataException("invalid native Blueprint composition step");
-            }
-        }
+        var result = ImmutableArray.CreateBuilder<Diagnostic>();
+        Run(pass, snapshot.Files.Keys.Select(path => path.Value).ToArray(), policy, scope, descriptor, result);
+        return result.ToImmutable();
     }
 
-    internal static uint Entry(string path, ImmutableArray<FileMapEntry> matches)
+    // Rust drives both passes. Keep the original strings, policy and callback alive
+    // for this call only. No exception may unwind across a reverse P/Invoke.
+    private static RepositoryPathIssue? Run(Pass pass, string[] names, ValidatedPolicy? policy,
+        Func<string, bool>? scope, RuleDescriptor? descriptor, ImmutableArray<Diagnostic>.Builder? findings)
     {
-        var flags = matches is [var entry]
-            ? (entry.Pattern == path ? 1u : 0)
-                | (entry.Kind == FileMapKind.Truth ? 2u : 0)
-                | (entry.AdmissionPlane == FileMapAdmissionPlane.Content ? 4u : 0)
-                | (entry.ConsumedBy.Contains("Lean") ? 8u : 0)
-                | (entry.VerifiedBy.Contains("lean-build") ? 16u : 0)
-                | (entry.RuntimeDisposition == "committed-source" ? 32u : 0)
-            : 0u;
-        return Invoke!(0, path, path.Length, matches.Length, flags);
+        RepositoryPathIssue? issue = null;
+        ExceptionDispatchInfo? failure = null;
+        var lengths = names.Select(name => name.Length).ToArray();
+        var status = IssuedPaths.WithPointers(names, pointers =>
+            Rule.Value(pass, pointers, lengths, names.Length, (int)(descriptor?.DisplaySeverity ?? 0),
+                (int)(descriptor?.AdmissionEffect ?? 0), Respond));
+        failure?.Throw();
+        if (status != 0) throw new InvalidDataException("invalid native repository entry decision");
+        return issue;
+
+        int Respond(Event operation, int index, nint x, int xLength, nint y, int yLength,
+            ref int first, ref int second)
+        {
+            if (failure is not null) return -1;
+            try
+            {
+                var name = names[index];
+                string X() => Marshal.PtrToStringUTF8(x, xLength)!;
+                string Y() => Marshal.PtrToStringUTF8(y, yLength)!;
+                switch (operation)
+                {
+                    case Event.Scope:
+                        return scope is null || scope(name) ? 1 : 0;
+                    case Event.Match:
+                        var path = xLength == 0 ? name : RepoPath.CreateKnown(X()).Value;
+                        var rows = policy!.Manifest.Match(path);
+                        first = rows.Length;
+                        return rows is [var entry]
+                            ? (entry.Pattern == path ? 1 : 0)
+                                | (entry.Kind == FileMapKind.Truth ? 2 : 0)
+                                | (entry.AdmissionPlane == FileMapAdmissionPlane.Content ? 4 : 0)
+                                | (entry.ConsumedBy.Contains("Lean") ? 8 : 0)
+                                | (entry.VerifiedBy.Contains("lean-build") ? 16 : 0)
+                                | (entry.RuntimeDisposition == "committed-source" ? 32 : 0)
+                            : 0;
+                    case Event.Letters:
+                        foreach (var unit in X())
+                            if (!char.IsAscii(unit) && !char.IsLetter(unit)) return 0;
+                        return 1;
+                    case Event.Domain:
+                        var stratum = Enum.TryParse<Stratum>(X(), false, out var parsed);
+                        var registered = default(Stratum);
+                        var found = (stratum || xLength == 0) && DomainId.TryCreate(Y(), out var domain)
+                            && policy!.Domains.TryGetValue(domain, out registered);
+                        first = (int)parsed;
+                        second = (int)registered;
+                        return (stratum ? 1 : 0) | (found ? 2 : 0);
+                    case Event.Artifact:
+                    case Event.PathSelector:
+                        if (!ArtifactKindId.TryCreate(X(), out var kind)
+                            || !policy!.ArtifactKinds.TryGetValue(kind, out var artifact)) return 0;
+                        return operation == Event.Artifact
+                            ? 1 | (artifact.Selectors.Contains(Y()) ? 2 : 0)
+                            : artifact.PathSelectors.Contains(Y()) ? 1 : 0;
+                    case Event.Shape:
+                    case Event.Policy:
+                        // The rule supplies the message and both numeric fields.
+                        // SL-015 uses the original descriptor's ID and title verbatim.
+                        if (pass == Pass.Scalar)
+                            issue = new(RuleId.CreateKnown((int)operation), name, X());
+                        else
+                            findings!.Add(new Diagnostic(
+                                operation == Event.Policy ? descriptor!.Id : RuleId.CreateKnown((int)operation),
+                                operation == Event.Policy ? descriptor!.Title : Y(),
+                                (DisplaySeverity)first, (AdmissionEffect)second, name, X()));
+                        return 0;
+                    default:
+                        return -1;
+                }
+            }
+            catch (Exception error)
+            {
+                failure = ExceptionDispatchInfo.Capture(error);
+                return -1;
+            }
+        }
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -204,60 +206,8 @@ internal static class IssuedCoordinates
             && policy.Domains.TryGetValue(domain, out registered);
         return Decision(0, depth, (stratum ? 1u : 0) | (found ? 2u : 0), (int)parsed, (int)registered);
     }
-
-    internal static bool Library(ImmutableArray<string> coordinates, ValidatedPolicy policy)
-    {
-        var found = coordinates is [var bucket, _] && DomainId.TryCreate(bucket, out var domain)
-            && policy.Domains.ContainsKey(domain);
-        return Decision(1, coordinates.Length, found ? 1u : 0);
-    }
-
-    internal static bool Formal(string[] parts, int offset, ValidatedPolicy policy)
-    {
-        var d5 = parts.Length > offset + 1 && parts[offset] == "D5";
-        var stratum = d5 && Enum.TryParse<Stratum>(parts[offset + 1], false, out _);
-        var controlled = stratum && parts.Length > offset + 2
-            && Controlled(parts.Length - offset, parts[offset + 1], parts[offset + 2], policy);
-        return Decision(2, 0, (d5 ? 1u : 0) | (stratum ? 2u : 0) | (controlled ? 4u : 0));
-    }
-
-    internal static bool Evidence(Target.Evidence evidence, ValidatedPolicy policy)
-    {
-        var kind = policy.ArtifactKinds.TryGetValue(evidence.ArtifactKind, out var artifact);
-        var flags = (kind ? 1u : 0) | (kind && artifact!.Selectors.Contains(evidence.Selector) ? 2u : 0);
-        var coordinates = evidence.Coordinates.Values;
-        switch (Decide.Value(3, coordinates.Length, flags, 0, 0))
-        {
-            case 0: return false;
-            case 1 when artifact is not null: break;
-            default: throw new InvalidDataException("invalid native Evidence lookup");
-        }
-
-        var controlled = coordinates.Length >= 3
-            && Controlled(coordinates.Length, coordinates[0], coordinates[1], policy);
-        var hit = Scope(coordinates[0], coordinates.Length, controlled) is { } selected
-            && artifact.PathSelectors.Contains(selected);
-        return Decide.Value(3, coordinates.Length, flags | 4u | (hit ? 8u : 0), 0, 0) switch
-        {
-            0 => false,
-            2 => true,
-            _ => throw new InvalidDataException("invalid native Evidence permission"),
-        };
-    }
-
-    private static string? Scope(string zone, int depth, bool controlled) =>
-        Invoke!(3, zone, zone.Length, depth, controlled ? 1u : 0u) switch
-        {
-            0 => null,
-            1 => "experiments",
-            2 => "kernels",
-            3 => "special",
-            4 => "formal",
-            _ => throw new InvalidDataException("invalid native Evidence scope"),
-        };
 }
 
-[FindingEdgeProvider(15)]
 internal static partial class RepositoryPathPolicy
 {
     internal const string AgentFilesRootPath = "agents/";
@@ -315,8 +265,10 @@ internal static partial class RepositoryPathPolicy
         ValidatedPolicy policy,
         RuleDescriptor sl015,
         Func<string, bool>? shouldEvaluatePath = null)
-        => EvaluatePathFindings(snapshot, policy, sl015, shouldEvaluatePath)
-            .AddRange(EvaluateCompositionFindings(snapshot, sl015, shouldEvaluatePath));
+        => IssuedCoordinates.Enabled
+            ? IssuedCoordinates.Findings(IssuedCoordinates.Pass.Both, snapshot, policy, sl015, shouldEvaluatePath)
+            : EvaluatePathFindings(snapshot, policy, sl015, shouldEvaluatePath)
+                .AddRange(EvaluateCompositionFindings(snapshot, sl015, shouldEvaluatePath));
 
     [FindingEdge(FindingEdgeKind.Local)]
     internal static ImmutableArray<Diagnostic> EvaluatePathFindings(
@@ -325,9 +277,9 @@ internal static partial class RepositoryPathPolicy
         RuleDescriptor sl015,
         Func<string, bool>? shouldEvaluatePath = null)
     {
-        IEnumerable<RepoPath> paths = IssuedCoordinates.Enabled
-            ? IssuedCoordinates.OrderedPaths(snapshot.Files.Keys, projectsOnly: false)
-            : snapshot.Files.Keys.OrderBy(static path => path.Value, StringComparer.Ordinal);
+        if (IssuedCoordinates.Enabled)
+            return IssuedCoordinates.Findings(IssuedCoordinates.Pass.Local, snapshot, policy, sl015, shouldEvaluatePath);
+        var paths = snapshot.Files.Keys.OrderBy(static path => path.Value, StringComparer.Ordinal);
         var diagnostics = paths
             .Select(path => shouldEvaluatePath is null || shouldEvaluatePath(path.Value)
                 ? Validate(path, policy)
@@ -359,17 +311,15 @@ internal static partial class RepositoryPathPolicy
         RuleDescriptor sl015,
         Func<string, bool>? shouldEvaluatePath = null)
     {
-        var compositionProjects = IssuedCoordinates.Enabled
-            ? IssuedCoordinates.OrderedPaths(snapshot.Files.Keys, projectsOnly: true)
-            : snapshot.Files.Keys
-                .Where(static path => IsBlueprintContentCompositionBuildFile(path.Value)
-                    && path.Value.EndsWith(".csproj", StringComparison.Ordinal))
-                .OrderBy(static path => path.Value, StringComparer.Ordinal)
-                .ToArray();
-        if (IssuedCoordinates.Enabled
-            ? IssuedCoordinates.ReportComposition(compositionProjects, shouldEvaluatePath)
-            : compositionProjects.Length > 1 && compositionProjects.Any(path =>
-                shouldEvaluatePath is null || shouldEvaluatePath(path.Value)))
+        if (IssuedCoordinates.Enabled)
+            return IssuedCoordinates.Findings(IssuedCoordinates.Pass.Composition, snapshot, null, sl015, shouldEvaluatePath);
+        var compositionProjects = snapshot.Files.Keys
+            .Where(static path => IsBlueprintContentCompositionBuildFile(path.Value)
+                && path.Value.EndsWith(".csproj", StringComparison.Ordinal))
+            .OrderBy(static path => path.Value, StringComparer.Ordinal)
+            .ToArray();
+        if (compositionProjects.Length > 1 && compositionProjects.Any(path =>
+            shouldEvaluatePath is null || shouldEvaluatePath(path.Value)))
         {
             return compositionProjects.Skip(1).Select(path => new Diagnostic(
                     sl015.Id,
@@ -386,22 +336,8 @@ internal static partial class RepositoryPathPolicy
 
     internal static RepositoryPathIssue? Validate(RepoPath path, ValidatedPolicy policy)
     {
+        if (IssuedCoordinates.Enabled) return IssuedCoordinates.Validate(path, policy);
         var value = path.Value;
-        if (IssuedCoordinates.Enabled)
-        {
-            var rows = policy.Manifest.Match(value);
-            return IssuedCoordinates.Entry(value, rows) switch
-            {
-                0 => null,
-                1 => ValidateSemanticPath(path, policy),
-                2 => Sl000(value, ExperimentalMaterialsMessage),
-                3 => Sl000(value, $"path must match exactly one FILEMAP entry; matches={rows.Length}"),
-                4 => Sl000(value, "root files and agent charters require an exact FILEMAP entry"),
-                5 => Sl000(value, "strict sources must be Lean-verified mathematical source files"),
-                _ => throw new InvalidDataException("invalid native repository entry decision"),
-            };
-        }
-
         if (IsExperimentalMaterialPath(value))
             return Sl000(value, ExperimentalMaterialsMessage);
         var matches = policy.Manifest.Match(value);
@@ -447,7 +383,7 @@ internal static partial class RepositoryPathPolicy
                 ? null : Sl000(value, "noncanonical Reg declaration artifact");
         }
 
-        if (IssuedCoordinates.Enabled ? IssuedCoordinates.Exempt(value) : IsSemanticExemption(path))
+        if (IsSemanticExemption(path))
         {
             return null;
         }
@@ -518,9 +454,6 @@ internal static partial class RepositoryPathPolicy
                     value,
                     "path is outside the FILEMAP Evidence policy or controlled domain vocabulary");
         }
-
-        if (IssuedCoordinates.Enabled)
-            return Sl000(value, IssuedCoordinates.UnknownReason(value));
 
         var top = value.Split('/', 2)[0];
         return top switch
@@ -598,7 +531,6 @@ internal static partial class RepositoryPathPolicy
         if (target is Target.Library library)
         {
             var libraryCoordinates = library.Coordinates.Values;
-            if (IssuedCoordinates.Enabled) return IssuedCoordinates.Library(libraryCoordinates, policy);
             return libraryCoordinates.Length == 1
                 || libraryCoordinates is [var bucket, _]
                 && DomainId.TryCreate(bucket, out var domain)
@@ -617,13 +549,11 @@ internal static partial class RepositoryPathPolicy
             var path = targetPath.Value;
             var parts = path.Split('/');
             var offset = parts[0] == "Blueprint" ? 1 : 0;
-            if (IssuedCoordinates.Enabled) return IssuedCoordinates.Formal(parts, offset, policy);
             return parts.Length <= offset + 1 || parts[offset] != "D5"
                 || !Enum.TryParse<Stratum>(parts[offset + 1], false, out _)
                 || HasControlledDomain(targetPath, policy);
         }
 
-        if (IssuedCoordinates.Enabled) return IssuedCoordinates.Evidence(evidence, policy);
         if (!policy.ArtifactKinds.TryGetValue(evidence.ArtifactKind, out var artifact)
             || !artifact.Selectors.Contains(evidence.Selector))
         {
