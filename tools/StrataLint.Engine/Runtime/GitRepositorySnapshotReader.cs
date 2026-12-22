@@ -363,58 +363,75 @@ internal static class GitRepositorySnapshotReader
             if (!IsProtectedEntry(entry))
                 throw new InvalidOperationException($"protected base has non-regular entry {entry.Path} ({entry.Mode} {entry.ObjectType})");
 
-        HashSet<string> retainedPaths;
-        GitRepositoryTreeEntry[] objects;
-        if (IssuedGitInventory.Projects)
-            (retainedPaths, objects) = IssuedGitInventory.Project(tree, readContents, observeContentDigest is not null);
-        else
+        var snapshot = IssuedGitInventory.Projects ? Project() : Standalone();
+        return repositoryRoot is null ? snapshot : ToolsRelease.AtRevision(repositoryRoot, snapshot,
+            static _ => true, readContents, observeContentDigest);
+
+        IReadOnlyDictionary<string, GitRepositoryBlob> ReadBlobs(GitRepositoryTreeEntry[] objects,
+            HashSet<string> retainedObjects, string request)
         {
-            retainedPaths = tree.Where(entry => entry.Path == ToolsRelease.PinPath || readContents(entry.Path)
-                || entry.Mode == "120000" || FileMapDocuments.IsPolicyPath(entry.Path))
-                .Select(static entry => entry.Path).ToHashSet(StringComparer.Ordinal);
-            objects = [];
-        }
-        var retainedObjects = tree.Where(entry => retainedPaths.Contains(entry.Path))
-            .Select(static entry => entry.ObjectId).ToHashSet(StringComparer.Ordinal);
-        if (!IssuedGitInventory.Projects)
-            objects = tree.Where(entry => observeContentDigest is not null || retainedObjects.Contains(entry.ObjectId))
-                .DistinctBy(static entry => entry.ObjectId, StringComparer.Ordinal).ToArray();
-        IReadOnlyDictionary<string, GitRepositoryBlob> blobs = new Dictionary<string, GitRepositoryBlob>(StringComparer.Ordinal);
-        if (objects.Length > 0)
-        {
-            var input = StrictUtf8.GetBytes(string.Concat(objects.Select(static entry => entry.ObjectId + "\n")));
-            var result = runGitStreaming(["cat-file", "--batch"], MaximumGitOutputBytes, input,
+            if (objects.Length == 0) return new Dictionary<string, GitRepositoryBlob>(StringComparer.Ordinal);
+            var result = runGitStreaming(["cat-file", "--batch"], MaximumGitOutputBytes, StrictUtf8.GetBytes(request),
                 (stream, cancellation) => ParseBatchStream(objects, retainedObjects,
                     observeContentDigest is not null, stream, cancellation));
             EnsureSuccess(new ProcessOutput(result.ExitCode, [], result.StandardError));
-            blobs = result.StandardOutput;
+            return result.StandardOutput;
         }
 
-        var entries = tree.Select(entry =>
+        RawRepositorySnapshot Project()
         {
-            var keep = retainedPaths.Contains(entry.Path);
-            bool sha1;
-            if (IssuedGitInventory.Projects)
+            var plan = IssuedGitInventory.Project(tree, readContents, observeContentDigest is not null);
+            var blobs = ReadBlobs(plan.Objects.Select(i => tree[i]).ToArray(),
+                plan.Retain.Select(i => tree[i].ObjectId).ToHashSet(StringComparer.Ordinal), plan.Request);
+            GitRepositoryBlob Blob(int index) => blobs[tree[index].ObjectId];
+
+            var entries = new RawRepositoryEntry[tree.Length];
+            var links = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < tree.Length; i++)
             {
-                var action = Decide(3, keep ? 1u : 0u, 3, (uint)entry.ObjectId.Length);
-                keep = (action & 1) != 0;
-                sha1 = (action & 2) != 0;
+                var row = plan.Rows[i];
+                var entry = tree[i];
+                entries[i] = new(entry.Path, row.Body is int body ? Blob(body).Bytes : [],
+                    (row.Sha1 ? "git-sha1:" : "git-sha256:") + entry.ObjectId, row.Body.HasValue);
+                if (row.Target.HasValue) links.Add(entry.Path);
             }
-            else sha1 = entry.ObjectId.Length == 40;
-            return new RawRepositoryEntry(entry.Path, keep ? blobs[entry.ObjectId].Bytes : [],
-                (sha1 ? "git-sha1:" : "git-sha256:") + entry.ObjectId, keep);
-        }).ToArray();
-        var links = tree.Where(static entry => entry.Mode == "120000")
-            .Select(static entry => entry.Path).ToHashSet(StringComparer.Ordinal);
-        FileMapSymlinkPolicy.ValidateSnapshot(entries, links, tree.Select(static entry => entry.Path).ToArray());
-        if (observeContentDigest is not null)
-            foreach (var entry in tree) observeContentDigest(entry.Path, blobs[entry.ObjectId].ContentHash);
-        var inventory = tree.Select(entry => new RepositoryPathInventoryEntry(entry.Path, entry.Mode,
-            links.Contains(entry.Path) ? "symlink" : "regular", entry.Mode,
-            links.Contains(entry.Path) ? StrictUtf8.GetString(blobs[entry.ObjectId].Bytes.AsSpan()) : null)).ToImmutableArray();
-        var snapshot = RawRepositorySnapshot.Create(entries, inventory);
-        return repositoryRoot is null ? snapshot : ToolsRelease.AtRevision(repositoryRoot, snapshot,
-            static _ => true, readContents, observeContentDigest);
+            FileMapSymlinkPolicy.ValidateSnapshot(entries, links, tree.Select(static entry => entry.Path).ToArray());
+            for (var i = 0; i < tree.Length; i++)
+                if (plan.Rows[i].Digest is int digest)
+                    observeContentDigest!(tree[i].Path, Blob(digest).ContentHash);
+
+            var inventory = tree.Select((entry, i) => new RepositoryPathInventoryEntry(entry.Path, entry.Mode,
+                plan.Rows[i].Target.HasValue ? "symlink" : "regular", entry.Mode,
+                plan.Rows[i].Target is int target ? StrictUtf8.GetString(Blob(target).Bytes.AsSpan()) : null));
+            return RawRepositorySnapshot.Create(entries, inventory.ToImmutableArray());
+        }
+
+        RawRepositorySnapshot Standalone()
+        {
+            var retainedPaths = tree.Where(entry => entry.Path == ToolsRelease.PinPath || readContents(entry.Path)
+                || entry.Mode == "120000" || FileMapDocuments.IsPolicyPath(entry.Path))
+                .Select(static entry => entry.Path).ToHashSet(StringComparer.Ordinal);
+            var retainedObjects = tree.Where(entry => retainedPaths.Contains(entry.Path))
+                .Select(static entry => entry.ObjectId).ToHashSet(StringComparer.Ordinal);
+            var objects = tree.Where(entry => observeContentDigest is not null || retainedObjects.Contains(entry.ObjectId))
+                .DistinctBy(static entry => entry.ObjectId, StringComparer.Ordinal).ToArray();
+            var blobs = ReadBlobs(objects, retainedObjects, string.Concat(objects.Select(static entry => entry.ObjectId + "\n")));
+            var entries = tree.Select(entry =>
+            {
+                var keep = retainedPaths.Contains(entry.Path);
+                return new RawRepositoryEntry(entry.Path, keep ? blobs[entry.ObjectId].Bytes : [],
+                    (entry.ObjectId.Length == 40 ? "git-sha1:" : "git-sha256:") + entry.ObjectId, keep);
+            }).ToArray();
+            var links = tree.Where(static entry => entry.Mode == "120000")
+                .Select(static entry => entry.Path).ToHashSet(StringComparer.Ordinal);
+            FileMapSymlinkPolicy.ValidateSnapshot(entries, links, tree.Select(static entry => entry.Path).ToArray());
+            if (observeContentDigest is not null)
+                foreach (var entry in tree) observeContentDigest(entry.Path, blobs[entry.ObjectId].ContentHash);
+            var inventory = tree.Select(entry => new RepositoryPathInventoryEntry(entry.Path, entry.Mode,
+                links.Contains(entry.Path) ? "symlink" : "regular", entry.Mode,
+                links.Contains(entry.Path) ? StrictUtf8.GetString(blobs[entry.ObjectId].Bytes.AsSpan()) : null)).ToImmutableArray();
+            return RawRepositorySnapshot.Create(entries, inventory);
+        }
     }
 
     private static async Task<IReadOnlyDictionary<string, GitRepositoryBlob>> ParseBatchStream(

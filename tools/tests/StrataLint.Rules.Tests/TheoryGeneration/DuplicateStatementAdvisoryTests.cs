@@ -94,6 +94,83 @@ public sealed class DuplicateStatementAdvisoryTests
     }
 
     [Fact]
+    public void ScopedGroupsKeepFirstNameKeyAndUseOrdinalOwnerNameAndAddressOrder()
+    {
+        const string first = "D5/\U00010000.lean";
+        const string last = "D5/\uE000.lean";
+        const string omitted = "Reg/D5/Omitted.lean";
+        static LeanDeclaration Row(string name, string kind, char address) =>
+            new(name, kind, "sha256:" + new string(address, 64), "sha256:" + new string('f', 64),
+                [], () => throw new InvalidOperationException("unexpected material read"));
+        var fixture = new RuleFixture();
+        foreach (var path in new[] { last, first, omitted }) fixture.Files[path] = "prelude\n";
+        fixture.Reports[omitted] = new([], []);
+        fixture.Reports[first] = new([], [
+            Row("later", "theorem", 'b'), Row("earlier", "theorem", 'a'),
+            Row("\uE000", "def", 'a'), Row("\U00010000", "def", 'a') with { NameKey = "key" },
+            Row("ignored", "def", 'a') with { NameKey = "key" },
+            Row("\uE000", "def", 'a') with { NameKey = "other" }]);
+        fixture.Reports[last] = new([], [
+            Row("B", "theorem", 'b'), Row("A", "theorem", 'a'), Row("Z", "def", 'a')]);
+        var complete = fixture.Build();
+        fixture.Reports.Remove(omitted);
+        var context = DeltaRuleContext.Create(complete.Current, complete.Baseline, complete.Policy,
+            AcceptedLeanClosure.Create(LeanAxiomReport.CreateScoped(fixture.Reports)),
+            RawChangeSet.Create([last, first]), complete.MetaEvaluation);
+
+        var findings = DuplicateStatementAdvisory.Evaluate(context);
+        Assert.All(findings, finding =>
+        {
+            Assert.Equal(first, finding.Path);
+            Assert.Equal(AdmissionEffect.Observe, finding.Effect);
+        });
+        Assert.Equal([
+            $"duplicate comparison covers {fixture.Reports.Count} reported modules; 1 candidate modules are outside the scoped evidence",
+            $"duplicate-definition: \U00010000 repeats the elaborated def type-and-value material of {first}:\uE000, {first}:\uE000, {last}:Z",
+            $"duplicate-statement: earlier repeats the elaborated statement of {last}:A",
+            $"duplicate-statement: later repeats the elaborated statement of {last}:B",
+        ], findings.Select(finding => finding.Message));
+    }
+
+    [Fact]
+    public void OnlyImplementationRecheckSelectsUntouchedRegOwners()
+    {
+        var fixture = new RuleFixture();
+        const string reg = "Reg/D5/Owner.lean";
+        fixture.Files[reg] = "prelude\n";
+        fixture.Reports[reg] = new([], [new("A", "theorem", "same", []), new("B", "theorem", "same", [])]);
+        var ordinary = fixture.Build(RawChangeSet.CreateWithKinds([
+            (RuleFixture.RingPath, RawChangeKind.Copied), ("D5/Absent.lean", RawChangeKind.Deleted),
+            (reg, RawChangeKind.Modified)]));
+        Assert.False(DuplicateStatementAdvisory.IsAffectedBy(ordinary));
+        Assert.Empty(DuplicateStatementAdvisory.Evaluate(ordinary));
+        var recheck = DeltaRuleContext.Create(ordinary.Current, ordinary.Baseline, ordinary.Policy,
+            ordinary.Lean, ordinary.Changes, ordinary.MetaEvaluation,
+            ruleInputChanges: RawChangeSet.Create(["tools/StrataLint.Engine/Rules/RepositoryRules.cs"]));
+        Assert.True(DuplicateStatementAdvisory.IsAffectedBy(recheck));
+        Assert.Equal(reg, Assert.Single(DuplicateStatementAdvisory.Evaluate(recheck)).Path);
+    }
+
+    [Fact]
+    public void FilterPrecedesAddressAccessAndMalformedEligibleRowStillFails()
+    {
+        var seed = new RuleFixture().Build();
+        DeltaRuleContext Context(params LeanDeclaration[] rows) =>
+            DeltaRuleContext.Create(seed.Current, seed.Baseline, seed.Policy,
+                AcceptedLeanClosure.Create(LeanAxiomReport.Create(new Dictionary<string, LeanFileReport>
+                    { [RuleFixture.RingPath] = new([], [.. rows]) })),
+                RawChangeSet.Create([RuleFixture.RingPath]), seed.MetaEvaluation);
+        var malformed = new LeanDeclaration("authored", "theorem", null!, []);
+        var excluded = Context(malformed with { IncludeInStatement = false, Name = null! },
+            malformed with { Kind = "axiom", Name = null! }, malformed with { Name = "x.match_1_2.y" });
+        Assert.Empty(DuplicateStatementAdvisory.Evaluate(excluded));
+        var broken = Context(malformed);
+        Assert.True(DuplicateStatementAdvisory.IsAffectedBy(broken));
+        Assert.Throws<NullReferenceException>(() => DuplicateStatementAdvisory.Evaluate(broken));
+        Assert.Empty(DuplicateStatementAdvisory.Evaluate(Context()));
+    }
+
+    [Fact]
     public void CollidingCandidateIsStillAdmittedUnderTheFullActiveCatalog()
     {
         var fixture = CollidingCandidate();
