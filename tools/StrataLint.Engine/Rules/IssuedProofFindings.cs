@@ -62,8 +62,11 @@ internal static class IssuedProofFindings
             {
                 if (pin.IsAllocated) pin.Free();
                 var (path, module) = files[file];
-                if (field == Field.Declarations) return Count(module.Declarations);
-                if (field == Field.Count) return Count(module.Declarations[row].Axioms);
+                // The original declaration loop and LINQ axiom enumeration
+                // throw different exceptions for a default immutable array.
+                if (field == Field.Declarations) return module.Declarations.Length;
+                if (field == Field.Count)
+                    return ((IReadOnlyCollection<string>)module.Declarations[row].Axioms).Count;
                 var text = field switch
                 {
                     Field.Path => path.Value,
@@ -84,10 +87,6 @@ internal static class IssuedProofFindings
                 return -2;
             }
         }
-
-        // In-memory reports may contain a default array. The original LINQ
-        // enumeration throws its own exception before accessing any elements.
-        static int Count<T>(ImmutableArray<T> items) => ((IReadOnlyCollection<T>)items).Count;
 
         int AddFinding(int file, nint value, int length)
         {
