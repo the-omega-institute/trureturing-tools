@@ -344,6 +344,44 @@ public sealed class RuleEngineTests
     }
 
     [Theory]
+    [InlineData("\uFEFF{} \r\n", "structured artifact must not start with a BOM")]
+    [InlineData("{}\rX\n", "structured artifact has trailing whitespace on line 0")]
+    [InlineData("{}\nline\t\nnext \n", "structured artifact has trailing whitespace on line 2")]
+    [InlineData("{}\n\n", "structured artifact must end with exactly one LF")]
+    [InlineData("{} ", "structured artifact has trailing whitespace on line 1")]
+    [InlineData("!", "structured artifact must end with exactly one LF")]
+    [InlineData("!\n", "structured anomaly scan cannot parse JSON")]
+    public void Sl019PreservesFirstGovernedTextFailure(string text, string expected)
+    {
+        const string path = "Evidence/D5/S0/Carrier/Result.run.json";
+        var fixture = new RuleFixture();
+        fixture.Files[path] = text;
+        var context = fixture.BuildScopeProbe(RawChangeSet.Create([path]));
+        var result = RuleCatalog.Default.EvaluateSingle(RuleId.CreateKnown(19), context);
+        Assert.Equal(expected, Assert.Single(result.Diagnostics, d => d.Path == path).Message);
+    }
+
+    [Theory]
+    [InlineData("Chronicle/x.JSON", true)]
+    [InlineData("chronicle/x.JSON", false)]
+    [InlineData("tools/TOWER.yaml", true)]
+    [InlineData("Meta/BACKFILL.yaml", false)]
+    [InlineData("Meta/Digestion/atoms/one.json", false)]
+    [InlineData("docs/develop/theory/example.yaml", false)]
+    [InlineData("Unknown/x.yml", true)]
+    [InlineData("Unknown/x.YML", false)]
+    public void Sl019ScopeIsLexicalAfterHistoricalExclusion(string path, bool expected)
+    {
+        var snapshot = Assert.IsType<SnapshotDecodeOutcome.Decoded>(SnapshotDecoder.Decode(
+            RawRepositorySnapshot.Create([RawRepositoryEntry.FromText(path, "{}\n")]))).Snapshot;
+        var policy = new RuleFixture().BuildScopeProbe(RawChangeSet.Create([])).Policy;
+        var scope = RuleApplicabilityContext.Create(snapshot, policy);
+        var ids = RuleCatalog.Default.ApplicableTo(snapshot.Files.Values.Single(), scope)
+            .Select(d => d.Id).ToArray();
+        Assert.Equal(expected, ids.Contains(RuleId.CreateKnown(19)));
+    }
+
+    [Theory]
     [InlineData("outer-comment")]
     [InlineData("five-digit")]
     public void RepositoryRulesTaskTokenRecognitionRetainsDevSemantics(string scenario)
