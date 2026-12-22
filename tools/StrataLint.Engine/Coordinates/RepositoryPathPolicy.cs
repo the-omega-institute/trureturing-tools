@@ -208,6 +208,7 @@ internal static class IssuedCoordinates
     }
 }
 
+[FindingEdgeProvider(15)]
 internal static partial class RepositoryPathPolicy
 {
     internal const string AgentFilesRootPath = "agents/";
