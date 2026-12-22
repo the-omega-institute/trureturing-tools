@@ -9,6 +9,29 @@ public sealed partial class OrdinaryInstanceCliTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void DepositChecksTheProtectedOrdinaryBodyAfterSuccessfulValidation(bool editBody)
+    {
+        var fixture = InstanceFixture("none");
+        fixture.Baseline[RuleFixture.RingPath] = InstanceFixture(Ordinary).Files[RuleFixture.RingPath];
+        if (editBody) fixture.Files[RuleFixture.RingPath] += "-- changed\n";
+        var repository = new FakeRepositoryGateway(RawChangeSet.Create([RuleFixture.RingPath]),
+            Raw(fixture.Files), Raw(fixture.Baseline));
+        var console = new BufferedConsole();
+        var exit = CliApplication.Run(["deposit-header-check", "--target", RuleFixture.RingPath,
+                "--protected-base", new string('b', 40)],
+            new ProductionCliEnvironment("/repo", repository, new FakeLeanReportSource(LeanAxiomReport.Create(fixture.Reports))), console);
+
+        Assert.Equal(editBody ? 0 : 1, exit);
+        Assert.Empty(console.Error);
+        Assert.Equal(editBody
+            ? $"DEPOSIT_HEADER_CHECKED SL-012 {RuleFixture.RingPath}\n"
+            : $"DEPOSIT_HEADER_UTILITY_CLASSIFICATION_DOWNGRADE module={RuleFixture.RingPath} reason=ordinary-body-unchanged\n",
+            console.Output);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ProductionCheckReportsOrdinaryBanWithOrWithoutFirstState(bool freeze)
     {
         using var temporary = new TemporaryDirectory();
