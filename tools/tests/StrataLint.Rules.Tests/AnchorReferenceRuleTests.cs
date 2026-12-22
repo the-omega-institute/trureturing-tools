@@ -199,6 +199,101 @@ public sealed class AnchorReferenceRuleTests
         Assert.Contains("cannot be decided", diagnostic.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Sl017KeepsRepeatedFindingsAfterLiteratureAndSkipsInvalidSyntax()
+    {
+        var fixture = FixtureWithAnchor(
+            $"mathlib/module/{Target}, bad, lit/sos1957threegap, lake/module/{Target}, mathlib/module/{Target}");
+        fixture.Files["Library/queries.yaml"] = "queries: null\n";
+        fixture.Changes.Add("Library/queries.yaml");
+
+        var diagnostics = EvaluateMembership(fixture).Diagnostics;
+
+        var mathlib = $"anchor 'mathlib/module/{Target}' is not reachable through this file's repository import closure";
+        Assert.Equal(new[]
+        {
+            "queries must be a list",
+            mathlib,
+            "anchor 'lit/sos1957threegap' cannot be decided against the Lean import graph; only lake/module and mathlib/module anchors are verifiable there",
+            $"anchor 'lake/module/{Target}' is not reachable through this file's repository import closure",
+            mathlib,
+        }, diagnostics.Select(item => item.Message));
+    }
+
+    [Fact]
+    public void Sl017ScopedFilesUseOrdinalPathsAndOnlyReportedOwners()
+    {
+        const string first = "D5/\U00010000.lean";
+        const string second = "D5/\ue000.lean";
+        var fixture = FixtureWithAnchor("mathlib/module/" + Target);
+        foreach (var path in new[] { second, first })
+            fixture.Files[path] = fixture.Files[RuleFixture.RingPath];
+        var full = fixture.BuildForRuleCompatibility(RawChangeSet.Create(["lean-toolchain"]));
+        var report = LeanAxiomReport.CreateScoped(new Dictionary<string, LeanFileReport>
+        {
+            [second] = LeanReport([]),
+            [first] = LeanReport([]),
+        });
+        var context = DeltaRuleContext.Create(full.Current, full.Baseline, full.Policy,
+            AcceptedLeanClosure.Create(report), full.Changes, full.MetaEvaluation);
+
+        Assert.Equal(new[] { first, second }, AnchorReferenceRule.Evaluate(context).Select(item => item.Path));
+    }
+
+    [Fact]
+    public void Sl017RequiresAnEdgeEvenForTheOwnerAndFollowsInspectorModules()
+    {
+        const string owner = "D5.S0.Carrier.Ring";
+        var fixture = FixtureWithAnchor($"lake/module/{owner}, mathlib/module/{Target}");
+        fixture.Reports[RuleFixture.RingPath] = LeanReport(["Probe.Root"]);
+        const string helper = "tools/lean-inspector-interface/Probe/Root.lean";
+        fixture.Reports[helper] = LeanReport([Target]);
+        var changes = RawChangeSet.Create(["lean-toolchain"]);
+
+        var finding = Assert.Single(AnchorReferenceRule.Evaluate(fixture.BuildForRuleCompatibility(changes)));
+        Assert.Contains(owner, finding.Message, StringComparison.Ordinal);
+
+        fixture.Reports[helper] = LeanReport([owner, Target]);
+        Assert.Empty(AnchorReferenceRule.Evaluate(fixture.BuildForRuleCompatibility(changes)));
+    }
+
+    [Fact]
+    public void Sl017StopsOnHitAndVisitsLastPushedModuleFirst()
+    {
+        var fixture = FixtureWithAnchor("lake/module/" + Target);
+        var changes = RawChangeSet.Create(["lean-toolchain"]);
+        fixture.Reports["D5/Bad.lean"] = new LeanFileReport(default, []);
+        fixture.Reports["D5/Good.lean"] = LeanReport([Target, null!]);
+        fixture.Reports[RuleFixture.RingPath] = LeanReport(["D5.Bad", "D5.Good"]);
+
+        Assert.Empty(AnchorReferenceRule.Evaluate(fixture.BuildForRuleCompatibility(changes)));
+
+        fixture.Reports[RuleFixture.RingPath] = LeanReport(["D5.Good", "D5.Bad"]);
+        var badFirst = fixture.BuildForRuleCompatibility(changes);
+        Assert.Throws<NullReferenceException>(() => AnchorReferenceRule.Evaluate(badFirst));
+
+        fixture.Reports[RuleFixture.RingPath] = LeanReport([null!, Target]);
+        var nullFirst = fixture.BuildForRuleCompatibility(changes);
+        var error = Assert.Throws<ArgumentNullException>(() => AnchorReferenceRule.Evaluate(nullFirst));
+        Assert.Equal("key", error.ParamName);
+    }
+
+    [Fact]
+    public void Sl017ChecksImpactAfterNonemptyHeaderButBeforeAnchorSyntax()
+    {
+        var fixture = FixtureWithAnchor("bad");
+        fixture.Reports[RuleFixture.RingPath] = new LeanFileReport(default, []);
+        var changes = RawChangeSet.Create([RuleFixture.RingPath]);
+        var invalid = fixture.BuildForRuleCompatibility(changes);
+        Assert.Throws<NullReferenceException>(() => AnchorReferenceRule.Evaluate(invalid));
+        var recheck = fixture.BuildForRuleCompatibility(RawChangeSet.Create(["lean-toolchain"]));
+        Assert.Empty(AnchorReferenceRule.Evaluate(recheck));
+
+        fixture.Files[RuleFixture.RingPath] = fixture.Files[RuleFixture.RingPath]
+            .Replace("anchors: [bad]", "anchors: []", StringComparison.Ordinal);
+        Assert.Empty(AnchorReferenceRule.Evaluate(fixture.BuildForRuleCompatibility(changes)));
+    }
+
     private static bool IsReachable(params (string Path, string[] Imports)[] files) =>
         LeanImportClosure.ImportsExternalModule(Report(files), "D5.A", Target);
 
