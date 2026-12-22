@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text;
 using StrataLint.Engine;
 
 namespace StrataLint.Rules.Tests;
@@ -90,6 +91,83 @@ public sealed class ScribeLegacyConstructorBudgetTests
 
     [Fact] public void NewFileUsingOnlyNewApiIsAllowed() => Assert.Empty(Evaluate(null, "ScribeNode.Create(handle);"));
     [Fact] public void DocumentEdgeDependencyIsNotManaged() => Assert.Empty(Evaluate(null, "DocumentEdge.Dependency(x);"));
+
+    [Fact]
+    public void RawFindingsFollowSnapshotThenConstructorOrderAndKeepPerFileCounts()
+    {
+        const string calls = """
+            using static global::Scribe.DefinitionDsl;
+            DescribeProvenance.Unassessed(x);
+            Header(x); DefinitionDsl.Header(x);
+            LeanDeclarationRef.Create(x);
+            LeanTheorem(x); DefinitionDsl.LeanTheorem(x); LeanTheorem(x);
+            DocumentBlock.Describe.Lemma(x);
+            DocumentBlock.Describe.Proposition(x);
+            DocumentBlock.Describe.Definition(x);
+            DocumentBlock.Describe.Theorem(x);
+            """;
+        var context = BudgetContext(("Blueprint/.scribe.cs", calls),
+            ("Blueprint/nested/𝒳.md.scribe.cs", "DefinitionDsl.Header(x);"), (PathB, calls));
+        (string Kind, int Count)[] all =
+        [
+            ("DescribeTheorem", 1), ("DescribeDefinition", 1), ("DescribeProposition", 1),
+            ("DescribeLemma", 1), ("LeanTheorem", 3), ("LeanDeclarationRefCreate", 1),
+            ("Header", 2), ("UnassessedProvenance", 1),
+        ];
+        var expected = context.Current.Files.Keys.SelectMany(path =>
+        {
+            (string Kind, int Count)[] kinds = path.Value == "Blueprint/nested/𝒳.md.scribe.cs" ? [("Header", 1)] : all;
+            return kinds.Select(k => new Diagnostic(RuleId.CreateKnown(26), "Scribe legacy constructor budget",
+                DisplaySeverity.Error, AdmissionEffect.Block, path.Value,
+                $"legacy Scribe constructor {k.Kind} is present {k.Count} time(s); the Scribe migration retired it; use the report-derived interface"));
+        });
+        Assert.Equal(expected, RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(26), context).Diagnostics);
+    }
+
+    [Fact]
+    public void OnlySelectedLexicalSourcesReadTextAndDecodeFailuresPropagate()
+    {
+        var context = BudgetContext(("blueprint/A.scribe.cs", null), ("Blueprint/A.scribe.CS", null),
+            ("Docs/Blueprint/A.scribe.cs", null), ("Blueprint/A.md", null), (PathA, "DefinitionDsl.Header("));
+        var result = Assert.IsType<RuleExecutionOutcome.Completed>(AdmissionPipeline.CheckCurrent(context));
+        Assert.Equal(PathA, Assert.Single(result.Capability.Diagnostics).Path);
+
+        var invalid = BudgetContext((PathA, null));
+        var error = Assert.Throws<DecoderFallbackException>(() =>
+            RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(26), invalid));
+        var failure = Assert.IsType<RuleExecutionOutcome.InfrastructureFailure>(AdmissionPipeline.CheckCurrent(invalid));
+        Assert.Equal("Rule catalog execution failed closed: " + error.Message, failure.Message);
+        Assert.Single(Assert.IsType<RuleExecutionOutcome.Completed>(
+            AdmissionPipeline.CheckCurrent(context)).Capability.Diagnostics);
+    }
+
+    [Fact]
+    public void AliasesAndQualifiedReceiversDoNotChangeRoslynSyntaxClassification()
+    {
+        const string calls = """
+            using Alias = Scribe.DefinitionDsl;
+            Alias.Header(x); Scribe.DefinitionDsl.Header(x); Header(x);
+            Other.DocumentBlock.Describe.Theorem(x); Other.LeanDeclarationRef.Create(x);
+            DefinitionDsl.@Header(x);
+            """;
+        var finding = Assert.Single(Evaluate(null, calls));
+        Assert.Contains("Header is present 1 time(s)", finding.Message, StringComparison.Ordinal);
+    }
+
+    private static CurrentRuleContext BudgetContext(params (string Name, string? Source)[] rows)
+    {
+        var files = ImmutableDictionary.CreateBuilder<RepoPath, RepositoryFile>();
+        foreach (var (name, source) in rows)
+        {
+            var path = RepoPath.CreateKnown(name);
+            files.Add(path, source is null ? new RepositoryFile(path, [255], false, null)
+                : new RepositoryFile(path, [.. Encoding.UTF8.GetBytes(source)], source));
+        }
+        var seed = new RuleFixture().BuildScopeProbe(RawChangeSet.Create([]));
+        var selection = CurrentRuleSelection.Create(
+            RuleCatalog.Default.CurrentPredicateIds.Select(id => id.Value).ToArray(), ["SL-026"]);
+        return CurrentRuleContext.CreateWithoutLean(RepositorySnapshot.Create(files.ToImmutable()), seed.Policy, null, selection);
+    }
 
     private static int Count(string text) =>
         ScribeLegacyConstructorScanner.Count(text).Values.Sum();
