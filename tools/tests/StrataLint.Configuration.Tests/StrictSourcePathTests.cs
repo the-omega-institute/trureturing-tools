@@ -34,6 +34,20 @@ public sealed class StrictSourcePathTests
         Assert.NotNull(RepositoryPathPolicy.Validate(RepoPath.CreateKnown("strict/OmegaInit.lean"), policy));
     }
 
+    [Theory]
+    [InlineData("D05/**", "D05/S0/Unregistered/Ring.lean", true)]
+    [InlineData("D8/**", "D8/S0/Unregistered/Ring.lean", true)]
+    [InlineData("D8/**", "D8/S0/Unregistered/raw.lean", false)]
+    [InlineData("D8/S0/Unregistered/raw.lean", "D8/S0/Unregistered/raw.lean", true)]
+    public void FuturePathChecksApplyOnlyAfterEntrySelection(string pattern, string value, bool admitted)
+    {
+        var policy = LoadPolicy(pattern);
+        Assert.Single(policy.Manifest.Match(value));
+        var issue = RepositoryPathPolicy.Validate(RepoPath.CreateKnown(value), policy);
+        if (admitted) Assert.Null(issue);
+        else Assert.Equal("unknown top-level artifact", issue?.Message);
+    }
+
     private static ValidatedPolicy LoadPolicy(
         string pattern, string kind = "truth", string plane = "content", string verifier = "lean-build")
     {
@@ -48,7 +62,13 @@ public sealed class StrictSourcePathTests
             artifact_id = "none"
             runtime_disposition = "committed-source"
             """ + "\n";
-        const string nextEntry = "[[files]]\npattern = \"tools/**\"";
+        var nextPattern = pattern switch
+        {
+            ['D', '0', ..] => "D5/**",
+            ['D', '8', ..] => "Directory.Build.props",
+            _ => "tools/**",
+        };
+        var nextEntry = $"[[files]]\npattern = \"{nextPattern}\"";
         var manifest = TestFileMap.Canonical.Replace(nextEntry, entry + nextEntry, StringComparison.Ordinal);
         return PolicyLoadAssert.Accepted(RepositoryPolicyLoader.Load(
             Encoding.UTF8.GetBytes(manifest), Encoding.UTF8.GetBytes(TestFileMap.Domains))).Policy;

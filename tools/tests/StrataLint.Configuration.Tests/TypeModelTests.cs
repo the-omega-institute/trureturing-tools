@@ -534,6 +534,24 @@ public sealed class TypeModelTests
             BootstrapGate.Evaluate(RawChangeSet.Create([value])));
     }
 
+    [Theory]
+    [InlineData("Blueprint/D05/S0/Unknown/Ring.md", null)]
+    [InlineData("Evidence/D8/S0/Unknown/Ring.result.json", null)]
+    [InlineData("D5/S0/Unknown/Ring.lean", "path is outside the FILEMAP Evidence policy or controlled domain vocabulary")]
+    [InlineData("Evidence/D5/S0/Unknown/raw.json", "noncanonical Evidence artifact: Evidence filename needs module.selector.kind")]
+    [InlineData("Evidence/D5/S0/Unknown/raw.f.json", "noncanonical Evidence artifact: formal module must be CamelCase")]
+    [InlineData("Blueprint/D5/S0/Unknown/raw.md", "noncanonical Blueprint artifact: formal address must be Sn/Domain[/SubDomain...]/Module or X_Zone/Module")]
+    [InlineData(".github/workflows/ci-2-x.yml", null)]
+    [InlineData(".github/workflows/ci-X.yml", "unknown GitHub control artifact")]
+    public void SemanticPathsPreserveOriginalFailurePrecedence(string value, string? expected)
+    {
+        var policy = Policy();
+        Assert.Single(policy.Manifest.Match(value));
+        var issue = RepositoryPathPolicy.Validate(RepoPath.CreateKnown(value), policy);
+        Assert.Equal(expected, issue?.Message);
+        if (issue is not null) Assert.Equal(value, issue.Path);
+    }
+
     private static ValidatedPolicy Policy() =>
         PolicyLoadAssert.Accepted(
             RepositoryPolicyLoader.Load(

@@ -194,6 +194,9 @@ internal static partial class RepositoryPathPolicy
 
     private static string InferParseFailure(string path, string label)
     {
+        if (IssuedCoordinates.Enabled)
+            return IssuedCoordinates.InferredReason(path);
+
         var fileName = path[(path.LastIndexOf('/') + 1)..];
         var module = fileName.Split('.')[0];
         if (!CamelPattern.IsMatch(module) && label is "formal" or "Evidence")
