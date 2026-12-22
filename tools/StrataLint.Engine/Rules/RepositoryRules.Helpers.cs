@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -154,6 +156,97 @@ internal static partial class RepositoryRules
         {
             var kind = label == "mirror-E" ? "evidence mirror" : "mirror";
             findings.Add(new RuleFinding(source, $"missing {kind} {gid.Path.Value}"));
+        }
+    }
+
+    private static class IssuedMirrors
+    {
+        private enum Field { Next, Header, Blueprint, Evidence, Parse, Present }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Get(Field field, out nint value);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Emit(nint message, int length);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Evaluate(Get get, Emit emit);
+
+        private static readonly Lazy<Evaluate> Rule = new(() =>
+            Marshal.GetDelegateForFunctionPointer<Evaluate>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+                "trureturing_mirror_checks_v1")));
+
+        internal static ImmutableArray<RuleFinding> Read(RepositorySnapshot snapshot)
+        {
+            using var files = FormalFiles(snapshot).GetEnumerator();
+            var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+            var header = HeaderData.Empty;
+            string? address = null;
+            string? path = null;
+            ExceptionDispatchInfo? failure = null;
+            GCHandle pin = default;
+            int status;
+            try
+            {
+                status = Rule.Value(GetField, Add);
+            }
+            finally
+            {
+                if (pin.IsAllocated) pin.Free();
+            }
+            failure?.Throw();
+            if (status != 0) throw new InvalidDataException("invalid native mirror result");
+            return findings.ToImmutable();
+
+            // Parse only the requested field of the current header. The shared
+            // parsers and the snapshot retain their normal exception boundaries.
+            int GetField(Field field, out nint value)
+            {
+                value = 0;
+                if (failure is not null) return -2;
+                try
+                {
+                    if (pin.IsAllocated) pin.Free();
+                    string text;
+                    switch (field)
+                    {
+                        case Field.Next: return files.MoveNext() ? 1 : 0;
+                        case Field.Header: return TryHeader(files.Current.File.Text, out header) ? 1 : 0;
+                        case Field.Blueprint: text = address = header.MirrorB; break;
+                        case Field.Evidence: text = address = header.MirrorE; break;
+                        case Field.Parse:
+                            if (!Gid.TryParse(address, out var gid)) return -1;
+                            text = path = gid.Path.Value;
+                            break;
+                        case Field.Present: return snapshot.TryGetFile(path!, out _) ? 1 : 0;
+                        default: throw new InvalidDataException("invalid native mirror field");
+                    }
+                    pin = GCHandle.Alloc(text, GCHandleType.Pinned);
+                    value = pin.AddrOfPinnedObject();
+                    return text.Length;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -2;
+                }
+            }
+
+            int Add(nint message, int length)
+            {
+                if (failure is not null) return -1;
+                try
+                {
+                    findings.Add(new RuleFinding(files.Current.Path.Value, Marshal.PtrToStringUni(message, length)));
+                    return 0;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
         }
     }
 
