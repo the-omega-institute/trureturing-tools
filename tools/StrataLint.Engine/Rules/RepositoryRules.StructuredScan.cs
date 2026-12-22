@@ -301,6 +301,13 @@ internal static partial class RepositoryRules
         if (normalized.Length == 0) return;
         var bytes = Encoding.UTF8.GetBytes(normalized);
         var opaque = new ArrayBufferWriter<byte>(bytes.Length);
+        if (IssuedCoordinates.Enabled)
+        {
+            if (IssuedLedger.ScanEmbedded(path, bytes, opaque, location, slot, tasks, findings))
+                findings.Add(new RuleFinding(path, $"unknown anomaly-bearing schema at {location}"));
+            return;
+        }
+
         var cursor = 0;
         var index = 0;
         var malformedAnomalyRecord = false;
@@ -322,64 +329,69 @@ internal static partial class RepositoryRules
             {
                 if (slot == AddressSlot.WorkflowStepScalar && !malformedAnomalyRecord)
                 {
-                    var reader = new Utf8JsonReader(bytes.AsSpan(index));
-                    try
-                    {
-                        while (reader.Read())
-                        {
-                            if (reader.TokenType == JsonTokenType.PropertyName
-                                && AnomalySchemaKeys.Contains(reader.GetString() ?? string.Empty))
-                            {
-                                malformedAnomalyRecord = true;
-                                break;
-                            }
-                        }
-                    }
-                    catch (JsonException)
-                    {
-                        // The malformed container may expose schema keys before parsing fails.
-                    }
+                    malformedAnomalyRecord = ContainsSchemaKey(bytes.AsSpan(index));
                 }
 
                 index++;
                 continue;
             }
 
-            using (document)
-            {
-                opaque.Write(bytes.AsSpan(cursor, index - cursor));
-                opaque.Write("\n"u8);
-                ScanJson(
-                    path,
-                    document.RootElement,
-                    location,
-                    AddressSlot.None,
-                    tasks,
-                    findings,
-                    scanAnomalies: true,
-                    scanStrings: true,
-                    enforceKeyOrder: false);
-            }
-
+            VisitEmbedded(document, bytes, cursor, index, opaque, path, location, tasks, findings);
             cursor = index + consumed;
             index = cursor;
         }
 
-        opaque.Write(bytes.AsSpan(cursor));
-
-        var unescaped = Regex.Replace(
-            Encoding.UTF8.GetString(opaque.WrittenSpan),
-            "\\\\u([0-9a-fA-F]{4})",
-            static match => ((char)Convert.ToInt32(match.Groups[1].Value, 16)).ToString());
+        var unescaped = UnescapeOpaque(opaque, bytes.AsSpan(cursor));
         if (malformedAnomalyRecord
-            || (AnomalyBearingPattern.IsMatch(unescaped)
-                && slot != AddressSlot.WorkflowStepScalar
-                )
-            || Regex.IsMatch(unescaped, "\\\"(?:kind|type|category|record_type)\\\"\\s*:"))
+            || (AnomalyBearingPattern.IsMatch(unescaped) && slot != AddressSlot.WorkflowStepScalar)
+            || HasSchemaMarker(unescaped))
         {
             findings.Add(new RuleFinding(path, $"unknown anomaly-bearing schema at {location}"));
         }
     }
+
+    private static bool ContainsSchemaKey(ReadOnlySpan<byte> bytes)
+    {
+        var reader = new Utf8JsonReader(bytes);
+        try
+        {
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.PropertyName
+                    && AnomalySchemaKeys.Contains(reader.GetString() ?? string.Empty)) return true;
+            }
+        }
+        catch (JsonException)
+        {
+            // The malformed container may expose schema keys before parsing fails.
+        }
+        return false;
+    }
+
+    private static void VisitEmbedded(JsonDocument document, byte[] bytes, int cursor, int index,
+        ArrayBufferWriter<byte> opaque, string path, string location, IReadOnlySet<string> tasks,
+        ImmutableArray<RuleFinding>.Builder findings)
+    {
+        using (document)
+        {
+            opaque.Write(bytes.AsSpan(cursor, index - cursor));
+            opaque.Write("\n"u8);
+            ScanJson(path, document.RootElement, location, AddressSlot.None, tasks, findings,
+                scanAnomalies: true, scanStrings: true, enforceKeyOrder: false);
+        }
+    }
+
+    private static string UnescapeOpaque(ArrayBufferWriter<byte> opaque, ReadOnlySpan<byte> suffix)
+    {
+        opaque.Write(suffix);
+        return Regex.Replace(
+            Encoding.UTF8.GetString(opaque.WrittenSpan),
+            "\\\\u([0-9a-fA-F]{4})",
+            static match => ((char)Convert.ToInt32(match.Groups[1].Value, 16)).ToString());
+    }
+
+    private static bool HasSchemaMarker(string unescaped) =>
+        Regex.IsMatch(unescaped, "\\\"(?:kind|type|category|record_type)\\\"\\s*:");
 
     /// <summary>Advances the structural position by one property name.</summary>
     private static AddressSlot ChildSlot(AddressSlot slot, string name, JsonValueKind kind) => (slot, name) switch
