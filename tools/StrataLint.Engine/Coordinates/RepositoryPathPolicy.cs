@@ -63,6 +63,41 @@ internal static class IssuedCoordinates
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate uint CompositionStep(int count, int inspected, uint hit);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int FindingOrder(uint mode, [In] nint[] paths, [In] int[] lengths,
+        int count, [Out] int[] output, int capacity);
+
+    private static readonly Lazy<FindingOrder> Order = new(() =>
+        Marshal.GetDelegateForFunctionPointer<FindingOrder>(NativeLibrary.GetExport(
+            NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+            "trureturing_finding_order_v1")));
+
+    internal static RepoPath[] OrderedPaths(IEnumerable<RepoPath> keys, bool projectsOnly)
+    {
+        var paths = keys.ToArray();
+        if (paths.Length == 0) return [];
+        var names = paths.Select(path => path.Value).ToArray();
+        var lengths = names.Select(name => name.Length).ToArray();
+        var indices = new int[paths.Length];
+        var used = IssuedPaths.WithPointers(names, pointers =>
+            Order.Value(projectsOnly ? 1u : 0u, pointers, lengths, paths.Length, indices, indices.Length));
+        if (used < 0 || used > paths.Length || (!projectsOnly && used != paths.Length))
+            throw Invalid();
+
+        var seen = new bool[paths.Length];
+        var result = new RepoPath[used];
+        for (var i = 0; i < used; i++)
+        {
+            var index = indices[i];
+            if (index < 0 || index >= paths.Length || seen[index]) throw Invalid();
+            seen[index] = true;
+            result[i] = paths[index];
+        }
+        return result;
+
+        static InvalidDataException Invalid() => new("invalid native finding order");
+    }
+
     private static readonly Lazy<(BlueprintFile Classify, CompositionStep Next)> Blueprint = new(() =>
     {
         var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
@@ -258,8 +293,10 @@ internal static partial class RepositoryPathPolicy
         RuleDescriptor sl015,
         Func<string, bool>? shouldEvaluatePath = null)
     {
-        var diagnostics = snapshot.Files.Keys
-            .OrderBy(static path => path.Value, StringComparer.Ordinal)
+        IEnumerable<RepoPath> paths = IssuedCoordinates.Enabled
+            ? IssuedCoordinates.OrderedPaths(snapshot.Files.Keys, projectsOnly: false)
+            : snapshot.Files.Keys.OrderBy(static path => path.Value, StringComparer.Ordinal);
+        var diagnostics = paths
             .Select(path => shouldEvaluatePath is null || shouldEvaluatePath(path.Value)
                 ? Validate(path, policy)
                 : null)
@@ -290,13 +327,13 @@ internal static partial class RepositoryPathPolicy
         RuleDescriptor sl015,
         Func<string, bool>? shouldEvaluatePath = null)
     {
-        var compositionProjects = snapshot.Files.Keys
-            .Where(static path => IssuedCoordinates.Enabled
-                ? IssuedCoordinates.BlueprintKind(path.Value) == 2
-                : IsBlueprintContentCompositionBuildFile(path.Value)
+        var compositionProjects = IssuedCoordinates.Enabled
+            ? IssuedCoordinates.OrderedPaths(snapshot.Files.Keys, projectsOnly: true)
+            : snapshot.Files.Keys
+                .Where(static path => IsBlueprintContentCompositionBuildFile(path.Value)
                     && path.Value.EndsWith(".csproj", StringComparison.Ordinal))
-            .OrderBy(static path => path.Value, StringComparer.Ordinal)
-            .ToArray();
+                .OrderBy(static path => path.Value, StringComparer.Ordinal)
+                .ToArray();
         if (IssuedCoordinates.Enabled
             ? IssuedCoordinates.ReportComposition(compositionProjects, shouldEvaluatePath)
             : compositionProjects.Length > 1 && compositionProjects.Any(path =>
