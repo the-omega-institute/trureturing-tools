@@ -604,6 +604,77 @@ public sealed class JudgeSurfaceRevisionRuleTests
     }
 
     [Fact]
+    public void YamlWalkChecksReusableCommandBeforeRunAndPreservesScalarLines()
+    {
+        const string workflow = """
+            run: git show BASE:x
+            with:
+              command: |-
+                echo ready
+                git show BASE:x
+            uses: job
+            ref: github.base_ref
+            """;
+        var findings = Evaluate(WorkflowPath, workflow);
+        Assert.Collection(findings,
+            first => Assert.StartsWith("line 5: git show", first.Message, StringComparison.Ordinal),
+            second => Assert.StartsWith("line 1: git show", second.Message, StringComparison.Ordinal),
+            third => Assert.StartsWith("line 7: a `ref:`", third.Message, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void YamlWalkVisitsAliasedMappingsOnceButHandsOffEveryRunValue()
+    {
+        const string workflow = """
+            a: &a { self: *a, run: &script git show BASE:x }
+            b: *a
+            c: { run: *script }
+            d: { Run: *script }
+            """;
+        var findings = Evaluate(WorkflowPath, workflow);
+        Assert.Equal(2, findings.Length);
+        Assert.Equal(findings[0], findings[1]);
+        Assert.StartsWith("line 1: git show", findings[0].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void YamlWalkDescendsThroughComplexKeysAndNonScalarRefsButStopsAtNonScalarRun()
+    {
+        const string workflow = """
+            ? {run: git show BASE:x}
+            : {ref: github.base_ref}
+            ref: {run: git show BASE:x}
+            run: {ref: github.base_ref}
+            """;
+        Assert.Collection(Evaluate(WorkflowPath, workflow),
+            key => Assert.StartsWith("line 1: git show", key.Message, StringComparison.Ordinal),
+            value => Assert.StartsWith("line 2: a `ref:`", value.Message, StringComparison.Ordinal),
+            nested => Assert.StartsWith("line 3: git show", nested.Message, StringComparison.Ordinal),
+            run => Assert.StartsWith("line 4: a `run:` whose value is not a scalar", run.Message, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(63, 1)]
+    [InlineData(64, 2)]
+    public void YamlWalkChecksDepthBeforeAlreadyVisitedAliases(int levels, int count)
+    {
+        var workflow = "first: &x {ref: github.base_ref}\nagain: "
+            + new string('[', levels) + "*x" + new string(']', levels) + "\n";
+        var findings = Evaluate(WorkflowPath, workflow);
+        Assert.Equal(count, findings.Length);
+        Assert.StartsWith("line 1: a `ref:`", findings[0].Message, StringComparison.Ordinal);
+        if (count == 2)
+            Assert.StartsWith("line 1: YAML nesting deeper than 64 levels", findings[1].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void YamlWalkDoesNotVisitEarlierDocumentsWhenLoadingTheStreamFails()
+    {
+        var finding = Assert.Single(Evaluate(WorkflowPath, "run: git show BASE:x\n---\nrun: [\n"));
+        Assert.StartsWith("line 4: YAML on the judge surface does not parse", finding.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MergeKeyMappingIsWalked()
     {
         const string workflow = "base: &base\n  run: git show HEAD^1:tools/scripts/workflow/x.sh\nstep:\n  <<: *base\n  name: x\n";
@@ -792,6 +863,74 @@ public sealed class JudgeSurfaceRevisionRuleTests
         fixture.Changes.Add(RuleFixture.BlueprintPath);
 
         Assert.Empty(Diagnostics(fixture.BuildScopeProbe(RawChangeSet.Create(fixture.Changes))));
+    }
+
+    [Fact]
+    public void ScopeAndDeletedChangesUseTheSameOrdinalRootsRegardlessOfFileKind()
+    {
+        var seed = new RuleFixture().BuildScopeProbe(RawChangeSet.Create([]));
+        var scope = RuleApplicabilityContext.Create(seed.Current, seed.Policy);
+        var rule = RepositoryRules.CreateRegistrations().Single(item => item.Descriptor.Id == RuleId.CreateKnown(30)).Rule;
+        Assert.False(rule.IsAffectedBy(seed));
+        foreach (var (path, expected) in new[]
+        {
+            (".github/nested/ci", true), ("tools/ci/workflows/x.YML", true),
+            ("tools/ci/actions/nested/a.yaml", true), ("tools/scripts/workflow/x", true),
+            (".github", false), (".Github/ci.yml", false), ("a/.github/x", false),
+            ("tools/ci/workflow/x", false), ("tools/ci/action/x", false), ("tools/scripts/workflows/x", false),
+        })
+        {
+            var artifact = new RepositoryFile(RepoPath.CreateKnown(path), [], true, null);
+            Assert.Equal(expected, rule.AppliesTo(artifact, scope));
+            var changes = RawChangeSet.CreateWithKinds([("doc/a", RawChangeKind.Added), (path, RawChangeKind.Deleted)]);
+            Assert.Equal(expected, rule.IsAffectedBy(DeltaRuleContext.Create(seed.Current, seed.Baseline,
+                seed.Policy, seed.Lean, changes, seed.MetaEvaluation, ruleInputChanges: seed.Changes)));
+        }
+    }
+
+    [Theory]
+    [InlineData(".github/nested/a.yml", true)]
+    [InlineData("tools/ci/actions/a.yaml", true)]
+    [InlineData("tools/ci/workflows/a.yml", true)]
+    [InlineData("tools/scripts/workflow/a.yml", false)]
+    [InlineData(".github/nested/a.YAML", false)]
+    [InlineData("tools/ci/actions/a.yml.txt", false)]
+    public void OnlyLowercaseActionsYamlGoesToTheYamlParser(string path, bool yaml)
+    {
+        var findings = Evaluate(path, "run: [\n");
+        if (yaml)
+            Assert.Contains("YAML on the judge surface does not parse", Assert.Single(findings).Message, StringComparison.Ordinal);
+        else
+            Assert.Empty(findings);
+    }
+
+    [Fact]
+    public void SnapshotKeysOrderTheGuardsAndTheFirstDecodeFailureSurvivesRecovery()
+    {
+        var seed = new RuleFixture().BuildScopeProbe(RawChangeSet.Create([]));
+        var path = RepoPath.CreateKnown("docs/other");
+        var first = RepoPath.CreateKnown(".github/\ud800.yml");
+        var last = RepoPath.CreateKnown(".github/\ue000.sh");
+        var opaque = RepoPath.CreateKnown(".github/opaque");
+        var bad = new RepositoryFile(path, [255], false, null);
+        var files = seed.Current.Files
+            .SetItem(last, new RepositoryFile(path, [254], false, null))
+            .SetItem(first, bad)
+            .SetItem(opaque, new RepositoryFile(path, [], "git show BASE:x", true))
+            .SetItem(RepoPath.CreateKnown(".github/unchanged"), new RepositoryFile(path, [253], false, null))
+            .SetItem(RepoPath.CreateKnown("!outside"), null!);
+        var changes = RawChangeSet.Create([last.Value, first.Value, opaque.Value]);
+        DeltaRuleContext Delta() => DeltaRuleContext.Create(RepositorySnapshot.Create(files), seed.Baseline,
+            seed.Policy, seed.Lean, changes, seed.MetaEvaluation);
+
+        var error = Assert.Throws<System.Text.DecoderFallbackException>(() => Diagnostics(Delta()));
+        Assert.Same(error, Assert.Throws<System.Text.DecoderFallbackException>(() => bad.Text));
+        files = files.SetItem(first, new RepositoryFile(path, [], "ref: github.base_ref"))
+            .SetItem(last, new RepositoryFile(path, [], "git show BASE:x\ngit restore --source=BASE x\n"));
+        var results = Diagnostics(Delta());
+        Assert.Equal(new[] { first.Value, last.Value, last.Value }, results.Select(f => f.Path));
+        Assert.Contains("git show", results[1].Message, StringComparison.Ordinal);
+        Assert.Contains("git restore", results[2].Message, StringComparison.Ordinal);
     }
 
     [Fact]

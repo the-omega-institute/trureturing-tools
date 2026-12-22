@@ -28,6 +28,44 @@ public sealed class ModuleStateGateRuleTests
     }
 
     [Fact]
+    public void AddedClosedModulesAreReportedInOrdinalPathOrder()
+    {
+        var fixture = new RuleFixture();
+        const string later = "D5/S0/Carrier/Zed.lean";
+        const string earlier = "D5/S0/Carrier/Ada.lean";
+        AddModule(fixture, later, "def zed : Nat := 0", []);
+        AddModule(fixture, earlier, "def ada : Nat := 0", []);
+
+        var findings = Evaluate(
+            fixture,
+            (later, RawChangeKind.Added),
+            (earlier, RawChangeKind.Added));
+
+        Assert.Equal([earlier, later], findings.Select(item => item.Path));
+    }
+
+    [Fact]
+    public void DirectEvaluatorPreservesOrdinalOrderAndStateRecovery()
+    {
+        var fixture = new RuleFixture();
+        const string later = "D5/S0/Carrier/Zed.lean";
+        const string earlier = "D5/S0/Carrier/Ada.lean";
+        AddModule(fixture, later, "def zed : Nat := 0", []);
+        AddModule(fixture, earlier, "def ada : Nat := 0", []);
+        var changes = RawChangeSet.CreateWithKinds([
+            (later, RawChangeKind.Added),
+            (earlier, RawChangeKind.Added),
+        ]);
+
+        var findings = ModuleStateGateRule.Evaluate(fixture.BuildForRuleCompatibility(changes));
+        Assert.Equal([earlier, later], findings.Select(item => item.Path));
+
+        AddState(fixture, later);
+        AddState(fixture, earlier);
+        Assert.Empty(ModuleStateGateRule.Evaluate(fixture.BuildForRuleCompatibility(changes)));
+    }
+
+    [Fact]
     public void ObserveFindingDoesNotBlockAdmissionAndRemainsVisible()
     {
         var fixture = new RuleFixture();

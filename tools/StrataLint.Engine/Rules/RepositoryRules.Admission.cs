@@ -150,6 +150,7 @@ internal static partial class RepositoryRules
     }
 
     private static ImmutableArray<RuleFinding> Bootstrap(DeltaRuleContext context) =>
+        IssuedCoordinates.Enabled ? BootstrapGate.Findings(context.Changes) :
         context.Changes.Paths
             .Where(BootstrapGate.IsProtected)
             .Select(static path => new RuleFinding(path.Value, BootstrapGate.ProtectedSurfaceMessage))

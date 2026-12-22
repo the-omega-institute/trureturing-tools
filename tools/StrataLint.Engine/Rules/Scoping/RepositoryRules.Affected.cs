@@ -16,6 +16,7 @@ internal static partial class RepositoryRules
         changes.Paths.Any(static path => !IsCapacityExcluded(path.Value));
 
     private static bool HeartsAffected(DeltaRuleContext context) =>
+        IssuedCoordinates.Enabled ? IssuedHeartsDelta.Affected(context) :
         Changed(context, static path =>
             path is HeartsPath or HeartsAuthorizationLedger.Path
             || FrozenStatePath.IsUnderRoot(path)
@@ -35,7 +36,7 @@ internal static partial class RepositoryRules
         || LeanReportProducerAffected(context);
 
     private static bool BootstrapAffected(DeltaRuleContext context) =>
-        context.Changes.Paths.Any(BootstrapGate.IsProtected);
+        BootstrapGate.Affected(context.Changes);
 
     private static bool BlueprintSkeletonAffected(DeltaRuleContext context) =>
         IssuedCoordinates.Enabled ? IssuedBlueprintStems.Affected(context.Changes) :

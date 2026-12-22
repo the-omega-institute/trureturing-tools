@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Immutable;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
@@ -144,7 +145,7 @@ internal static partial class RepositoryRules
 
     private enum LedgerRoute { Other, Json, Yaml, Chronicle, Tower, GovernedJson, GovernedYaml }
 
-    private static class IssuedLedger
+    private static partial class IssuedLedger
     {
         private enum Format { Clean, Bom, Whitespace, Ending }
 
@@ -183,6 +184,70 @@ internal static partial class RepositoryRules
             Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(
                 NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")), symbol));
 
+        private enum ScalarStep { Parse, Probe, Visit, Suffix, Bearing, Schema }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int ReadScalar(ScalarStep step, int index, int cursor);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Embedded([In] byte[] bytes, int length, AddressSlot slot, ReadScalar read);
+
+        private static readonly Lazy<Embedded> ScanScalar = new(() =>
+            Load<Embedded>("trureturing_ledger_embedded_v1"));
+
+        internal static bool ScanEmbedded(string path, byte[] bytes, ArrayBufferWriter<byte> opaque,
+            string location, AddressSlot slot, IReadOnlySet<string> tasks, ImmutableArray<RuleFinding>.Builder findings)
+        {
+            JsonDocument? pending = null;
+            string? unescaped = null;
+            ExceptionDispatchInfo? failure = null;
+            try
+            {
+                var result = ScanScalar.Value(bytes, bytes.Length, slot, Respond);
+                failure?.Throw();
+                if (pending is not null || unescaped is null || result is not (0 or 1))
+                    throw new InvalidDataException("invalid native embedded ledger scan");
+                return result == 1;
+            }
+            finally
+            {
+                pending?.Dispose();
+            }
+
+            int Respond(ScalarStep step, int index, int cursor)
+            {
+                if (failure is not null) return -1;
+                try
+                {
+                    switch (step)
+                    {
+                        case ScalarStep.Parse:
+                            return TryParseEmbeddedJson(bytes, index, out pending, out var consumed)
+                                && pending is not null ? consumed : 0;
+                        case ScalarStep.Probe:
+                            return ContainsSchemaKey(bytes.AsSpan(index)) ? 1 : 0;
+                        case ScalarStep.Visit:
+                            // VisitEmbedded owns disposal, including a throwing nested scan.
+                            var document = pending!;
+                            pending = null;
+                            VisitEmbedded(document, bytes, cursor, index, opaque, path, location, tasks, findings);
+                            return 1;
+                        case ScalarStep.Suffix:
+                            unescaped = UnescapeOpaque(opaque, bytes.AsSpan(cursor));
+                            return 1;
+                        case ScalarStep.Bearing: return AnomalyBearingPattern.IsMatch(unescaped!) ? 1 : 0;
+                        case ScalarStep.Schema: return HasSchemaMarker(unescaped!) ? 1 : 0;
+                        default: throw new InvalidDataException("invalid native embedded ledger step");
+                    }
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
+
         // Field ordinals and queries match the private ledger ABI.
         private static readonly string[] Keys =
         [
@@ -202,7 +267,15 @@ internal static partial class RepositoryRules
         private static readonly Lazy<Evaluate> ClassifyRecord = new(() =>
             Load<Evaluate>("trureturing_ledger_anomaly_v1"));
 
-        internal static string? Anomaly(JsonElement record)
+        internal static string? Anomaly(JsonElement record) => AnomalyCode(record) switch
+        {
+            0 => null,
+            1 => "open",
+            2 => "closed",
+            _ => "unknown",
+        };
+
+        private static int AnomalyCode(JsonElement record)
         {
             JsonElement value = default;
             string? decoded = null;
@@ -212,14 +285,8 @@ internal static partial class RepositoryRules
             {
                 var result = ClassifyRecord.Value(Respond);
                 failure?.Throw();
-                return result switch
-                {
-                    0 => null,
-                    1 => "open",
-                    2 => "closed",
-                    3 => "unknown",
-                    _ => throw new InvalidDataException("invalid native anomaly classification"),
-                };
+                return result is >= 0 and <= 3 ? result
+                    : throw new InvalidDataException("invalid native anomaly classification");
             }
             finally
             {

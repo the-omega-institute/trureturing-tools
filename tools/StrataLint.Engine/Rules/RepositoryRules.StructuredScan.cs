@@ -1,5 +1,7 @@
 using System.Buffers;
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -52,6 +54,12 @@ internal static partial class RepositoryRules
         bool scanStrings,
         bool enforceKeyOrder)
     {
+        if (IssuedCoordinates.Enabled)
+        {
+            IssuedLedger.Scan(path, element, location, slot, tasks, findings, scanAnomalies, scanStrings, enforceKeyOrder);
+            return;
+        }
+
         if (element.ValueKind == JsonValueKind.Object)
         {
             var properties = element.EnumerateObject().ToArray();
@@ -93,9 +101,7 @@ internal static partial class RepositoryRules
                     path,
                     property.Value,
                     $"{location}.{property.Name}",
-                    IssuedCoordinates.Enabled
-                        ? IssuedLedger.Property(slot, property.Name, property.Value.ValueKind)
-                        : ChildSlot(slot, property.Name, property.Value.ValueKind),
+                    ChildSlot(slot, property.Name, property.Value.ValueKind),
                     tasks,
                     findings,
                     scanAnomalies,
@@ -112,9 +118,7 @@ internal static partial class RepositoryRules
                     path,
                     child,
                     $"{location}[{index++}]",
-                    IssuedCoordinates.Enabled
-                        ? IssuedLedger.Element(slot, child.ValueKind)
-                        : ArrayElementSlot(slot, child.ValueKind),
+                    ArrayElementSlot(slot, child.ValueKind),
                     tasks,
                     findings,
                     scanAnomalies,
@@ -125,6 +129,121 @@ internal static partial class RepositoryRules
         else if (scanStrings && element.ValueKind == JsonValueKind.String)
         {
             ScanSerializedString(path, element.GetString() ?? string.Empty, location, slot, tasks, findings);
+        }
+    }
+
+    private static partial class IssuedLedger
+    {
+        // Matches the callback portion of policy::ledger_scan::Step.
+        private enum ScanStep
+        {
+            Kind, Properties, Order, Classify, CaseId, Case, Text, Pattern, Task,
+            Unsorted, Unknown, Unledgered, Schema, Property, Array, More, Element, String, Leave,
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Visit(ScanStep step, int index);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Traverse(int anomalies, int strings, int order, Visit visit);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Ordered([In] nint[] names, [In] int[] lengths, int count);
+
+        private static readonly Lazy<Traverse> Walk = new(() => Load<Traverse>("trureturing_ledger_scan_v1"));
+        private static readonly Lazy<Ordered> KeyOrder = new(() => Load<Ordered>("trureturing_ledger_key_order_v1"));
+
+        private sealed record Node(JsonElement Value, string Location, AddressSlot Slot)
+        {
+            internal JsonProperty[] Properties = [];
+            internal IEnumerator<JsonElement>? Children;
+        }
+
+        internal static void Scan(string path, JsonElement element, string location, AddressSlot slot,
+            IReadOnlySet<string> tasks, ImmutableArray<RuleFinding>.Builder findings,
+            bool scanAnomalies, bool scanStrings, bool enforceKeyOrder)
+        {
+            var nodes = new Stack<Node>();
+            nodes.Push(new(element, location, slot));
+            JsonElement caseValue = default;
+            string? caseId = null;
+            ExceptionDispatchInfo? failure = null;
+            try
+            {
+                var status = Walk.Value(scanAnomalies ? 1 : 0, scanStrings ? 1 : 0, enforceKeyOrder ? 1 : 0, Respond);
+                failure?.Throw();
+                if (status != 0 || nodes.Count != 0) throw new InvalidDataException("invalid native ledger traversal");
+            }
+            finally
+            {
+                while (nodes.TryPop(out var node)) node.Children?.Dispose();
+            }
+
+            int Respond(ScanStep step, int index)
+            {
+                if (failure is not null) return -1;
+                try
+                {
+                    var node = nodes.Peek();
+                    switch (step)
+                    {
+                        case ScanStep.Kind: return (int)node.Value.ValueKind;
+                        case ScanStep.Properties:
+                            node.Properties = node.Value.EnumerateObject().ToArray();
+                            return node.Properties.Length;
+                        case ScanStep.Order:
+                            // Order reads all names, including malformed escapes after an inversion.
+                            var names = node.Properties.Select(static p => p.Name).ToArray();
+                            var lengths = names.Select(static name => name.Length).ToArray();
+                            return IssuedPaths.WithPointers(names, data => KeyOrder.Value(data, lengths, names.Length));
+                        case ScanStep.Classify: return AnomalyCode(node.Value);
+                        case ScanStep.CaseId: return node.Value.TryGetProperty("case_id", out caseValue) ? 1 : 0;
+                        case ScanStep.Case: return node.Value.TryGetProperty("case", out caseValue) ? 1 : 0;
+                        case ScanStep.Text:
+                            caseId = caseValue.GetString();
+                            return caseId is null ? 0 : 1;
+                        case ScanStep.Pattern: return CasePattern.IsMatch(caseId!) ? 1 : 0;
+                        case ScanStep.Task: return tasks.Contains(caseId!) ? 1 : 0;
+                        case ScanStep.Unsorted:
+                            findings.Add(new RuleFinding(path, $"object keys are not sorted at {node.Location}"));
+                            break;
+                        case ScanStep.Unknown:
+                            findings.Add(new RuleFinding(path, $"unknown anomaly-bearing schema at {node.Location}"));
+                            break;
+                        case ScanStep.Unledgered:
+                            findings.Add(new RuleFinding(path, $"unledgered anomaly at {node.Location}"));
+                            break;
+                        case ScanStep.Schema: return AnomalySchemaKeys.Contains(node.Properties[index].Name) ? 1 : 0;
+                        case ScanStep.Property:
+                            var property = node.Properties[index];
+                            nodes.Push(new(property.Value, $"{node.Location}.{property.Name}",
+                                Property(node.Slot, property.Name, property.Value.ValueKind)));
+                            break;
+                        case ScanStep.Array:
+                            node.Children = node.Value.EnumerateArray();
+                            break;
+                        case ScanStep.More: return node.Children!.MoveNext() ? 1 : 0;
+                        case ScanStep.Element:
+                            var child = node.Children!.Current;
+                            nodes.Push(new(child, $"{node.Location}[{index}]", Element(node.Slot, child.ValueKind)));
+                            break;
+                        case ScanStep.String:
+                            ScanSerializedString(path, node.Value.GetString() ?? string.Empty,
+                                node.Location, node.Slot, tasks, findings);
+                            break;
+                        case ScanStep.Leave:
+                            nodes.Pop().Children?.Dispose();
+                            break;
+                        default: throw new InvalidDataException("invalid native ledger step");
+                    }
+                    return 1;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
         }
     }
 
@@ -182,6 +301,13 @@ internal static partial class RepositoryRules
         if (normalized.Length == 0) return;
         var bytes = Encoding.UTF8.GetBytes(normalized);
         var opaque = new ArrayBufferWriter<byte>(bytes.Length);
+        if (IssuedCoordinates.Enabled)
+        {
+            if (IssuedLedger.ScanEmbedded(path, bytes, opaque, location, slot, tasks, findings))
+                findings.Add(new RuleFinding(path, $"unknown anomaly-bearing schema at {location}"));
+            return;
+        }
+
         var cursor = 0;
         var index = 0;
         var malformedAnomalyRecord = false;
@@ -203,64 +329,69 @@ internal static partial class RepositoryRules
             {
                 if (slot == AddressSlot.WorkflowStepScalar && !malformedAnomalyRecord)
                 {
-                    var reader = new Utf8JsonReader(bytes.AsSpan(index));
-                    try
-                    {
-                        while (reader.Read())
-                        {
-                            if (reader.TokenType == JsonTokenType.PropertyName
-                                && AnomalySchemaKeys.Contains(reader.GetString() ?? string.Empty))
-                            {
-                                malformedAnomalyRecord = true;
-                                break;
-                            }
-                        }
-                    }
-                    catch (JsonException)
-                    {
-                        // The malformed container may expose schema keys before parsing fails.
-                    }
+                    malformedAnomalyRecord = ContainsSchemaKey(bytes.AsSpan(index));
                 }
 
                 index++;
                 continue;
             }
 
-            using (document)
-            {
-                opaque.Write(bytes.AsSpan(cursor, index - cursor));
-                opaque.Write("\n"u8);
-                ScanJson(
-                    path,
-                    document.RootElement,
-                    location,
-                    AddressSlot.None,
-                    tasks,
-                    findings,
-                    scanAnomalies: true,
-                    scanStrings: true,
-                    enforceKeyOrder: false);
-            }
-
+            VisitEmbedded(document, bytes, cursor, index, opaque, path, location, tasks, findings);
             cursor = index + consumed;
             index = cursor;
         }
 
-        opaque.Write(bytes.AsSpan(cursor));
-
-        var unescaped = Regex.Replace(
-            Encoding.UTF8.GetString(opaque.WrittenSpan),
-            "\\\\u([0-9a-fA-F]{4})",
-            static match => ((char)Convert.ToInt32(match.Groups[1].Value, 16)).ToString());
+        var unescaped = UnescapeOpaque(opaque, bytes.AsSpan(cursor));
         if (malformedAnomalyRecord
-            || (AnomalyBearingPattern.IsMatch(unescaped)
-                && slot != AddressSlot.WorkflowStepScalar
-                )
-            || Regex.IsMatch(unescaped, "\\\"(?:kind|type|category|record_type)\\\"\\s*:"))
+            || (AnomalyBearingPattern.IsMatch(unescaped) && slot != AddressSlot.WorkflowStepScalar)
+            || HasSchemaMarker(unescaped))
         {
             findings.Add(new RuleFinding(path, $"unknown anomaly-bearing schema at {location}"));
         }
     }
+
+    private static bool ContainsSchemaKey(ReadOnlySpan<byte> bytes)
+    {
+        var reader = new Utf8JsonReader(bytes);
+        try
+        {
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.PropertyName
+                    && AnomalySchemaKeys.Contains(reader.GetString() ?? string.Empty)) return true;
+            }
+        }
+        catch (JsonException)
+        {
+            // The malformed container may expose schema keys before parsing fails.
+        }
+        return false;
+    }
+
+    private static void VisitEmbedded(JsonDocument document, byte[] bytes, int cursor, int index,
+        ArrayBufferWriter<byte> opaque, string path, string location, IReadOnlySet<string> tasks,
+        ImmutableArray<RuleFinding>.Builder findings)
+    {
+        using (document)
+        {
+            opaque.Write(bytes.AsSpan(cursor, index - cursor));
+            opaque.Write("\n"u8);
+            ScanJson(path, document.RootElement, location, AddressSlot.None, tasks, findings,
+                scanAnomalies: true, scanStrings: true, enforceKeyOrder: false);
+        }
+    }
+
+    private static string UnescapeOpaque(ArrayBufferWriter<byte> opaque, ReadOnlySpan<byte> suffix)
+    {
+        opaque.Write(suffix);
+        return Regex.Replace(
+            Encoding.UTF8.GetString(opaque.WrittenSpan),
+            "\\\\u([0-9a-fA-F]{4})",
+            static match => ((char)Convert.ToInt32(match.Groups[1].Value, 16)).ToString());
+    }
+
+    private static bool HasSchemaMarker(string unescaped) =>
+        Regex.IsMatch(unescaped, "\\\"(?:kind|type|category|record_type)\\\"\\s*:");
 
     /// <summary>Advances the structural position by one property name.</summary>
     private static AddressSlot ChildSlot(AddressSlot slot, string name, JsonValueKind kind) => (slot, name) switch

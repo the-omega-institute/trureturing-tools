@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
@@ -52,7 +54,12 @@ internal static partial class JudgeSurfaceRevisionScanner
         || path.StartsWith("tools/ci/workflows/", StringComparison.Ordinal)
         || path.StartsWith("tools/ci/actions/", StringComparison.Ordinal);
 
-    internal static ImmutableArray<string> Scan(string path, string text)
+    internal static ImmutableArray<string> Scan(string path, string text) =>
+        ScanContent(IsActionsPath(path)
+            && (path.EndsWith(".yml", StringComparison.Ordinal) || path.EndsWith(".yaml", StringComparison.Ordinal)),
+            text);
+
+    internal static ImmutableArray<string> ScanContent(bool yaml, string text)
     {
         var messages = ImmutableArray.CreateBuilder<string>();
         // Any YAML under `.github/**` (workflows and composite actions alike) is read by the same
@@ -60,8 +67,7 @@ internal static partial class JudgeSurfaceRevisionScanner
         // scalar is a checkout input, wherever the YAML structure puts them (review rounds 5–11:
         // a line-oriented reading of YAML missed folding, tags, flow mappings and multi-line
         // scalars one form per round). Everything else on the judge surface is shell, line by line.
-        if (IsActionsPath(path)
-            && (path.EndsWith(".yml", StringComparison.Ordinal) || path.EndsWith(".yaml", StringComparison.Ordinal)))
+        if (yaml)
         {
             ScanYaml(text, messages);
             return messages.ToImmutable();
@@ -87,6 +93,12 @@ internal static partial class JudgeSurfaceRevisionScanner
         }
 
         var visited = new HashSet<YamlNode>(ReferenceEqualityComparer.Instance);
+        if (IssuedCoordinates.Enabled)
+        {
+            IssuedYaml.Walk(stream, messages, visited);
+            return;
+        }
+
         foreach (var document in stream.Documents)
         {
             if (document.RootNode is not null)
@@ -96,11 +108,153 @@ internal static partial class JudgeSurfaceRevisionScanner
         }
     }
 
+    private static string DepthFinding(YamlNode node) =>
+        $"line {node.Start.Line}: YAML nesting deeper than {MaximumYamlDepth} levels is fail-closed" + Suffix;
+
+    private static string NonScalarFinding(YamlNode value, string key) =>
+        $"line {value.Start.Line}: a `{key}:` whose value is not a scalar is fail-closed" + Suffix;
+
+    private static string RefFinding(YamlScalarNode reference) =>
+        $"line {reference.Start.Line}: a `ref:` naming the protected base "
+        + $"'{reference.Value}' is not allowed on the judge surface" + Suffix;
+
+    private static class IssuedYaml
+    {
+        // Callback ordinals match judge_inputs::YamlStep. The parser owns the
+        // nodes, including alias identity. Rust holds only walk continuations.
+        private enum Step
+        {
+            Root, Deep, First, Kind, OpenJob, JobKey, SaveWith, CloseJob, OpenWith, CommandKey,
+            CloseWith, OpenMap, Pair, Key, Value, OpenSequence, Item, Close,
+            RunScalar, CommandScalar, RefScalar, Pattern, BadRef, BadRun, BadCommand, Style, Shell,
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Exchange(Step step, int offset, out nint key);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Evaluate(int maximumDepth, Exchange exchange);
+
+        private static readonly Lazy<Evaluate> Traverse = new(() =>
+            Marshal.GetDelegateForFunctionPointer<Evaluate>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+                "trureturing_judge_yaml_v1")));
+
+        internal static void Walk(YamlStream stream, ImmutableArray<string>.Builder messages, HashSet<YamlNode> visited)
+        {
+            using var documents = stream.Documents.GetEnumerator();
+            var iterators = new Stack<IDisposable>();
+            YamlNode node = null!;
+            YamlNode? with = null;
+            var firstLine = 0;
+            GCHandle pin = default;
+            ExceptionDispatchInfo? failure = null;
+            try
+            {
+                var status = Traverse.Value(MaximumYamlDepth, Respond);
+                failure?.Throw();
+                if (status != 0 || iterators.Count != 0)
+                    throw new InvalidDataException("invalid native judge YAML traversal");
+            }
+            finally
+            {
+                if (pin.IsAllocated) pin.Free();
+                while (iterators.TryPop(out var iterator)) iterator.Dispose();
+            }
+
+            IEnumerator<KeyValuePair<YamlNode, YamlNode>> Pairs() =>
+                (IEnumerator<KeyValuePair<YamlNode, YamlNode>>)iterators.Peek();
+
+            YamlNode Value() => Pairs().Current.Value;
+
+            int Respond(Step step, int offset, out nint key)
+            {
+                key = 0;
+                if (failure is not null) return -1;
+                try
+                {
+                    if (pin.IsAllocated) pin.Free();
+                    switch (step)
+                    {
+                        case Step.Root:
+                            if (!documents.MoveNext()) return 0;
+                            node = documents.Current.RootNode;
+                            return node is null ? 1 : 2;
+                        case Step.Deep:
+                            messages.Add(DepthFinding(node));
+                            break;
+                        case Step.First: return visited.Add(node) ? 1 : 0;
+                        case Step.Kind: return node switch { YamlMappingNode => 1, YamlSequenceNode => 2, _ => 0 };
+                        case Step.OpenJob:
+                            with = null;
+                            goto case Step.OpenMap;
+                        case Step.OpenMap:
+                            iterators.Push(((YamlMappingNode)node).Children.GetEnumerator());
+                            break;
+                        case Step.JobKey:
+                        case Step.CommandKey:
+                        case Step.Pair:
+                            var pairs = Pairs();
+                            if (!pairs.MoveNext()) return 0;
+                            var name = (pairs.Current.Key as YamlScalarNode)?.Value ?? string.Empty;
+                            pin = GCHandle.Alloc(name, GCHandleType.Pinned);
+                            key = pin.AddrOfPinnedObject();
+                            return name.Length;
+                        case Step.SaveWith:
+                            with = Value();
+                            break;
+                        case Step.OpenWith:
+                            if (with is not YamlMappingNode inputs) return 0;
+                            iterators.Push(inputs.Children.GetEnumerator());
+                            return 1;
+                        case Step.CloseJob:
+                        case Step.CloseWith:
+                        case Step.Close:
+                            iterators.Pop().Dispose();
+                            break;
+                        case Step.Key: node = Pairs().Current.Key; break;
+                        case Step.Value: node = Value(); break;
+                        case Step.OpenSequence:
+                            iterators.Push(((YamlSequenceNode)node).Children.GetEnumerator());
+                            break;
+                        case Step.Item:
+                            var items = (IEnumerator<YamlNode>)iterators.Peek();
+                            if (!items.MoveNext()) return 0;
+                            node = items.Current;
+                            return 1;
+                        case Step.RunScalar:
+                        case Step.CommandScalar:
+                        case Step.RefScalar: return Value() is YamlScalarNode ? 1 : 0;
+                        case Step.Pattern:
+                            return BaseRefIndicator.IsMatch(((YamlScalarNode)Value()).Value ?? string.Empty) ? 1 : 0;
+                        case Step.BadRef: messages.Add(RefFinding((YamlScalarNode)Value())); break;
+                        case Step.BadRun: messages.Add(NonScalarFinding(Value(), "run")); break;
+                        case Step.BadCommand: messages.Add(NonScalarFinding(Value(), "with.command")); break;
+                        case Step.Style:
+                            var scalar = (YamlScalarNode)Value();
+                            firstLine = (int)scalar.Start.Line;
+                            return (int)scalar.Style;
+                        case Step.Shell:
+                            messages.AddRange(JudgeShell(firstLine + offset, ((YamlScalarNode)Value()).Value ?? string.Empty));
+                            break;
+                        default: throw new InvalidDataException("invalid native judge YAML query");
+                    }
+                    return 0;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
+    }
+
     private static void WalkYaml(YamlNode node, ImmutableArray<string>.Builder messages, HashSet<YamlNode> visited, int depth)
     {
         if (depth > MaximumYamlDepth)
         {
-            messages.Add($"line {node.Start.Line}: YAML nesting deeper than {MaximumYamlDepth} levels is fail-closed" + Suffix);
+            messages.Add(DepthFinding(node));
             return;
         }
 
@@ -128,7 +282,7 @@ internal static partial class JudgeSurfaceRevisionScanner
                         }
                         else
                         {
-                            messages.Add($"line {value.Start.Line}: a `run:` whose value is not a scalar is fail-closed" + Suffix);
+                            messages.Add(NonScalarFinding(value, "run"));
                         }
 
                         continue;
@@ -140,9 +294,7 @@ internal static partial class JudgeSurfaceRevisionScanner
                         // not it sits under `actions/checkout`; a visible Block beats a silent miss.
                         if (BaseRefIndicator.IsMatch(reference.Value ?? string.Empty))
                         {
-                            messages.Add(
-                                $"line {reference.Start.Line}: a `ref:` naming the protected base "
-                                + $"'{reference.Value}' is not allowed on the judge surface" + Suffix);
+                            messages.Add(RefFinding(reference));
                         }
 
                         continue;
@@ -209,9 +361,7 @@ internal static partial class JudgeSurfaceRevisionScanner
             }
             else
             {
-                messages.Add(
-                    $"line {value.Start.Line}: a `with.command:` whose value is not a scalar is fail-closed"
-                    + Suffix);
+                messages.Add(NonScalarFinding(value, "with.command"));
             }
         }
     }
