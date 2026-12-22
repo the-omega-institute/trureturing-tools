@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using StrataLint.Engine;
 using static StrataLint.TestSupport.UtilityAdmissionTestSupport;
 
@@ -5,6 +6,79 @@ namespace StrataLint.Rules.Tests;
 
 public sealed class UtilityAdmissionRuleTests
 {
+    [Fact]
+    public void SelectionUsesRawBytesAndBaselinePinsInChangeOrder()
+    {
+        const string root = "Golden/Frozen/state/";
+        var current = ImmutableDictionary.CreateBuilder<RepoPath, RepositoryFile>();
+        var baseline = ImmutableDictionary.CreateBuilder<RepoPath, RepositoryFile>();
+        var names = new[] { root + "invalid", "D5/Z.lean", "D5/Deleted.lean", "D5/X.Lean",
+            "D5/Same.lean", "D5/Pinned.lean", root + "D5/Repeat.lean.json", "D5/.lean",
+            "D5/A.lean", "D5/Empty.lean", root + "D5/A.lean.json", "Golden/Frozen/stateful/other" };
+        foreach (var name in names)
+        {
+            var path = RepoPath.CreateKnown(name);
+            if (name != "D5/Deleted.lean")
+                current.Add(path, new RepositoryFile(path, name == "D5/Empty.lean" ? default : [255, 0], "text"));
+            if (name is "D5/Deleted.lean" or "D5/Z.lean" or "D5/Pinned.lean" or root + "D5/Repeat.lean.json")
+                baseline.Add(path, new RepositoryFile(path, [255, 1], "text"));
+            if (name is "D5/Same.lean" or "D5/Empty.lean")
+                baseline.Add(path, new RepositoryFile(path, name == "D5/Empty.lean" ? [] : [255, 0], "other"));
+        }
+        foreach (var name in new[] { "D5/Pinned.lean", "D5/.lean" })
+        {
+            var pin = RepoPath.CreateKnown(root + name + ".json");
+            baseline.Add(pin, new RepositoryFile(pin, [], ""));
+        }
+
+        var selected = UtilityAdmissionRule.SelectInputPaths(RepositorySnapshot.Create(current.ToImmutable()),
+            RepositorySnapshot.Create(baseline.ToImmutable()), RawChangeSet.Create(names));
+        var expected = new[] { root + "invalid", "D5/Z.lean", "D5/.lean", "D5/A.lean", root + "D5/A.lean.json" };
+        Assert.Equal(expected, selected.Select(p => p.Value));
+        Assert.Equal(expected, selected.Select(p => p.Value));
+    }
+
+    [Fact]
+    public void SelectionDoesNotReadPastAHitAndCanResumeAfterAFailedBodyRead()
+    {
+        var changes = RawChangeSet.Create(["D5/Z.lean", "D5/Bad.lean", "D5/A.lean"]);
+        var paths = changes.Paths;
+        var files = paths.ToImmutableDictionary(p => p, p => new RepositoryFile(p, [42], ""));
+        var baseline = RepositorySnapshot.Create(ImmutableDictionary<RepoPath, RepositoryFile>.Empty
+            .Add(paths[1], null!));
+        var selected = UtilityAdmissionRule.SelectInputPaths(RepositorySnapshot.Create(files), baseline, changes);
+        Assert.True(selected.Any());
+        using var cursor = selected.GetEnumerator();
+        Assert.True(cursor.MoveNext());
+        Assert.Same(paths[0], cursor.Current);
+        Assert.Throws<NullReferenceException>(() => cursor.MoveNext());
+        Assert.True(cursor.MoveNext());
+        Assert.Same(paths[2], cursor.Current);
+        Assert.False(cursor.MoveNext());
+        Assert.Same(paths[0], selected.First());
+    }
+
+    [Fact]
+    public void ProtectedHeaderCanWakeTheRuleAfterBothInputPredicatesMiss()
+    {
+        var fixture = new RuleFixture();
+        AddExistingFrozenState(fixture);
+        var changes = RawChangeSet.Create([RuleFixture.RingPath]);
+        var seed = fixture.BuildScopeProbe(changes);
+        var path = changes.Paths.Single();
+        var original = seed.Current.Files[path];
+        var candidate = new RepositoryFile(path, original.RawBytes,
+            WithUtility(original.Text, "kind=certified-instance; basis=terminal=task:D5-T0001"));
+        var current = RepositorySnapshot.Create(seed.Current.Files.SetItem(path, candidate));
+        var context = DeltaRuleContext.Create(current, seed.Current, seed.Policy, seed.Lean, changes,
+            seed.MetaEvaluation);
+
+        Assert.False(context.RuleImplementationChanged);
+        Assert.False(DeclaredTemplateBindingRule.IsAffectedBy(context));
+        Assert.Empty(UtilityAdmissionRule.SelectInputPaths(current, seed.Current, changes));
+        Assert.True(UtilityAdmissionRule.IsAffectedBy(context));
+    }
+
     [Fact]
     public void FirstFreezeWithoutUtilityIsBlocked()
     {
