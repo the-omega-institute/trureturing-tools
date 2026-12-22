@@ -92,6 +92,28 @@ public sealed class CurrentDeltaCliContractTests
     }
 
     [Fact]
+    public void ProtectedPathComparisonKeepsExactNamesAndManifestOrder()
+    {
+        using var fixture = new TemporaryDirectory();
+        var path = Path.Combine(fixture.Path, "changes");
+        var prepared = new PreparedRepository(new string('a', 40), RawChangeSet.CreateWithKinds([
+            ("D5/\U0001f680.lean", RawChangeKind.Added),
+            ("D5/A.lean", RawChangeKind.Modified),
+            ("D5/B.lean", RawChangeKind.Copied)]));
+        const string valid = "D5/A.lean\0D5/\U0001f680.lean\0";
+        File.WriteAllText(path, valid);
+        var paths = ScopedAdmissionReports.ChangedPaths(fixture.Path, path, prepared).Paths;
+        Assert.Equal(["D5/A.lean", "D5/\U0001f680.lean"], paths.Select(p => p.Value));
+        foreach (var invalid in new[] { "", valid + "D5/B.lean\0", valid.Replace('A', 'a') })
+        {
+            File.WriteAllText(path, invalid);
+            Assert.Equal("changed-path manifest differs from the protected-base delta",
+                Assert.Throws<InvalidDataException>(() =>
+                    ScopedAdmissionReports.ChangedPaths(fixture.Path, path, prepared)).Message);
+        }
+    }
+
+    [Fact]
     public void ScopedDeltaChecksExactChangedPathsIncludingBothRenameEndpoints()
     {
         using var fixture = new TemporaryDirectory();
