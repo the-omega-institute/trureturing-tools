@@ -144,7 +144,7 @@ internal static partial class RepositoryRules
 
     private enum LedgerRoute { Other, Json, Yaml, Chronicle, Tower, GovernedJson, GovernedYaml }
 
-    private static class IssuedLedger
+    private static partial class IssuedLedger
     {
         private enum Format { Clean, Bom, Whitespace, Ending }
 
@@ -202,7 +202,15 @@ internal static partial class RepositoryRules
         private static readonly Lazy<Evaluate> ClassifyRecord = new(() =>
             Load<Evaluate>("trureturing_ledger_anomaly_v1"));
 
-        internal static string? Anomaly(JsonElement record)
+        internal static string? Anomaly(JsonElement record) => AnomalyCode(record) switch
+        {
+            0 => null,
+            1 => "open",
+            2 => "closed",
+            _ => "unknown",
+        };
+
+        private static int AnomalyCode(JsonElement record)
         {
             JsonElement value = default;
             string? decoded = null;
@@ -212,14 +220,8 @@ internal static partial class RepositoryRules
             {
                 var result = ClassifyRecord.Value(Respond);
                 failure?.Throw();
-                return result switch
-                {
-                    0 => null,
-                    1 => "open",
-                    2 => "closed",
-                    3 => "unknown",
-                    _ => throw new InvalidDataException("invalid native anomaly classification"),
-                };
+                return result is >= 0 and <= 3 ? result
+                    : throw new InvalidDataException("invalid native anomaly classification");
             }
             finally
             {

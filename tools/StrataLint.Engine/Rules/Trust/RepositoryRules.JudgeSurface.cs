@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
-using System.Text.RegularExpressions;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 
 namespace StrataLint.Engine;
 
@@ -22,14 +23,17 @@ internal static partial class RepositoryRules
     // 这是四次案例全部发生的面。`tools/scripts/ingest.sh` 一类本地 producer 与 `tools/scripts/agent/**`
     // 不在面内:它们在 lane 里把 base 当数据读,不判决候选。
     private static bool JudgeSurfaceScoped(RepositoryFile artifact, RuleApplicabilityContext context) =>
-        JudgeSurfaceRevisionScanner.IsJudgeSurfacePath(artifact.Path.Value);
+        IssuedCoordinates.Enabled ? IssuedJudgeInputs.Any([artifact.Path.Value]) :
+            JudgeSurfaceRevisionScanner.IsJudgeSurfacePath(artifact.Path.Value);
 
     private static bool JudgeSurfaceAffected(DeltaRuleContext context) =>
-        Changed(context, JudgeSurfaceRevisionScanner.IsJudgeSurfacePath);
+        IssuedCoordinates.Enabled ? IssuedJudgeInputs.Any(context.Changes.Paths.Select(path => path.Value).ToArray()) :
+            Changed(context, JudgeSurfaceRevisionScanner.IsJudgeSurfacePath);
 
     private static ImmutableArray<RuleFinding> JudgeSurfaceRevisionMaterialization(
         DeltaRuleContext context)
     {
+        if (IssuedCoordinates.Enabled) return IssuedJudgeInputs.Findings(context);
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
         foreach (var (path, file) in context.Current.Files
             .OrderBy(static item => item.Key.Value, StringComparer.Ordinal))
@@ -48,5 +52,74 @@ internal static partial class RepositoryRules
         }
 
         return findings.ToImmutable();
+    }
+
+    private static class IssuedJudgeInputs
+    {
+        private enum Pass { Any, Materialize }
+        private enum Step { Opaque, Affected, Shell, Yaml }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Exchange(Step step, int index);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Evaluate(Pass pass, [In] nint[] names, [In] int[] sizes, int count, Exchange? exchange);
+
+        private static readonly Lazy<Evaluate> Rule = new(() =>
+            Marshal.GetDelegateForFunctionPointer<Evaluate>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+                "trureturing_judge_inputs_v1")));
+
+        private static int Run(Pass pass, string[] names, Exchange? exchange)
+        {
+            var sizes = names.Select(name => name.Length).ToArray();
+            return IssuedPaths.WithPointers(names, pointers =>
+                Rule.Value(pass, pointers, sizes, names.Length, exchange));
+        }
+
+        internal static bool Any(string[] names) => Run(Pass.Any, names, null) switch
+        {
+            0 => false,
+            1 => true,
+            _ => throw new InvalidDataException("invalid native judge scope result"),
+        };
+
+        internal static ImmutableArray<RuleFinding> Findings(DeltaRuleContext context)
+        {
+            var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+            var files = context.Current.Files.ToArray();
+            var names = files.Select(item => item.Key.Value).ToArray();
+            ExceptionDispatchInfo? failure = null;
+            var status = Run(Pass.Materialize, names, Respond);
+            failure?.Throw();
+            if (status != 0) throw new InvalidDataException("invalid native judge inputs result");
+            return findings.ToImmutable();
+
+            int Respond(Step step, int index)
+            {
+                if (failure is not null) return -1;
+                try
+                {
+                    var name = names[index];
+                    switch (step)
+                    {
+                        case Step.Opaque: return files[index].Value.IsOpaque ? 1 : 0;
+                        case Step.Affected: return context.IsBaseFactAffected(name) ? 1 : 0;
+                        case Step.Shell:
+                        case Step.Yaml:
+                            foreach (var message in JudgeSurfaceRevisionScanner.ScanContent(
+                                step == Step.Yaml, files[index].Value.Text))
+                                findings.Add(new RuleFinding(name, message));
+                            return 0;
+                        default: throw new InvalidDataException("invalid native judge inputs query");
+                    }
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
     }
 }
