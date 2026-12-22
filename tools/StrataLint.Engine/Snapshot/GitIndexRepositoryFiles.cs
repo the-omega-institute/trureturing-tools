@@ -154,6 +154,8 @@ internal static class IssuedGitInventory
 
     internal static T History<T>(object facts) => Read<T>(9, JsonSerializer.SerializeToUtf8Bytes(facts));
 
+    internal static T Topology<T>(object facts) => Read<T>(10, JsonSerializer.SerializeToUtf8Bytes(facts));
+
     internal static string[][] Scopes(string? root, IReadOnlyList<string>? paths) =>
         Read<string[][]>(0, JsonSerializer.SerializeToUtf8Bytes(new { root, paths }));
 
