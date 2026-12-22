@@ -2,6 +2,30 @@ using System.Runtime.InteropServices;
 
 namespace StrataLint.Engine;
 
+internal static class IssuedPaths
+{
+    // Pin each path separately. A streamed inventory can exceed the length of a single string.
+    internal static int WithPointers(IReadOnlyList<string> names, Func<nint[], int> invoke)
+    {
+        var pins = new GCHandle[names.Count];
+        var pointers = new nint[names.Count];
+        try
+        {
+            for (var i = 0; i < names.Count; i++)
+            {
+                pins[i] = GCHandle.Alloc(names[i], GCHandleType.Pinned);
+                pointers[i] = pins[i].AddrOfPinnedObject();
+            }
+            return invoke(pointers);
+        }
+        finally
+        {
+            foreach (var pin in pins)
+                if (pin.IsAllocated) pin.Free();
+        }
+    }
+}
+
 internal static class IssuedCapacity
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
@@ -44,25 +68,9 @@ internal static class IssuedCapacity
         var sizes = names.Select(path => path.Length).ToArray();
         // One three-integer header per group plus at most one flag per current path.
         var output = new int[checked(4 * current)];
-        // The total UTF-16 length of a streamed Git inventory can exceed a single string.
-        var pins = new GCHandle[names.Count];
-        var pointers = new nint[names.Count];
-        int used;
-        try
-        {
-            for (var i = 0; i < names.Count; i++)
-            {
-                pins[i] = GCHandle.Alloc(names[i], GCHandleType.Pinned);
-                pointers[i] = pins[i].AddrOfPinnedObject();
-            }
-            used = Library.Value.Directories(audit ? 2u : baseline is null ? 0u : 1u,
-                pointers, sizes, sizes.Length, current, output, output.Length);
-        }
-        finally
-        {
-            foreach (var pin in pins)
-                if (pin.IsAllocated) pin.Free();
-        }
+        var used = IssuedPaths.WithPointers(names, pointers =>
+            Library.Value.Directories(audit ? 2u : baseline is null ? 0u : 1u,
+                pointers, sizes, sizes.Length, current, output, output.Length));
         if (used < 0 || used > output.Length) throw Invalid();
         var remaining = current;
         for (var i = 0; i < used;)

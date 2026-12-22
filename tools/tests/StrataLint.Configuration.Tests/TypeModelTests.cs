@@ -119,6 +119,64 @@ public sealed class TypeModelTests
         Assert.Equal(new[] { first, second, third }, visited);
     }
 
+    private static RepositorySnapshot PathSnapshot(params string[] paths) =>
+        Assert.IsType<SnapshotDecodeOutcome.Decoded>(SnapshotDecoder.Decode(
+            RawRepositorySnapshot.Create(paths.Select(path => RawRepositoryEntry.FromText(path, "\n")).ToArray()))).Snapshot;
+
+    [Fact]
+    public void PathFindingsPrecedeCompositionAndPreserveDiagnosticMetadata()
+    {
+        const string first = "Blueprint/A.csproj", second = "Blueprint/B.csproj", third = "Blueprint/C.csproj";
+        const string supplementary = "Blueprint/\U00010000.txt", privateUse = "Blueprint/\uE000.txt";
+        const string unknown = "D5/S0/Unknown/Ring.lean";
+        var snapshot = PathSnapshot(privateUse, third, unknown, supplementary, second, first);
+        var descriptor = new RuleDescriptor(RuleId.CreateKnown(15), "paths", DisplaySeverity.Warning,
+            "test", AdmissionEffect.Observe, RuleLifecycle.Active, null);
+        var policy = Policy();
+        static Diagnostic Shape(string path) => new(RuleId.CreateKnown(0), "Repository entry shape",
+            DisplaySeverity.Error, AdmissionEffect.Block, path,
+            "noncanonical Blueprint artifact: path is not a canonical semantic artifact");
+        Diagnostic Finding(string path, string message) => new(descriptor.Id, descriptor.Title,
+            descriptor.DisplaySeverity, descriptor.AdmissionEffect, path, message);
+        var domain = Finding(unknown, "path is outside the FILEMAP Evidence policy or controlled domain vocabulary");
+        const string compositionMessage = "Blueprint composition root allows at most one direct .csproj";
+        var extra = Finding(second, compositionMessage);
+        var last = Finding(third, compositionMessage);
+        Assert.Equal(new[] { Shape(supplementary), Shape(privateUse), domain, extra, last },
+            RepositoryPathPolicy.Evaluate(snapshot, policy, descriptor));
+
+        var visited = new List<string>();
+        var scoped = RepositoryPathPolicy.Evaluate(snapshot, policy, descriptor, path =>
+        {
+            visited.Add(path);
+            return path is second or privateUse or unknown;
+        });
+        Assert.Equal(new[] { first, second, third, supplementary, privateUse, unknown, first, second }, visited);
+        Assert.Equal(new[] { Shape(privateUse), domain, extra, last }, scoped);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(5)]
+    public void ScopeFailureStopsAtTheThrowingPathInEitherPass(int stopAt)
+    {
+        const string a = "Blueprint/A.csproj", b = "Blueprint/B.csproj", c = "Blueprint/C.csproj";
+        var snapshot = PathSnapshot(c, a, b);
+        var descriptor = new RuleDescriptor(RuleId.CreateKnown(15), "paths", DisplaySeverity.Warning,
+            "test", AdmissionEffect.Observe, RuleLifecycle.Active, null);
+        var visited = new List<string>();
+        var failure = new InvalidOperationException("scope");
+        var thrown = Assert.Throws<InvalidOperationException>(() =>
+            RepositoryPathPolicy.Evaluate(snapshot, Policy(), descriptor, path =>
+            {
+                visited.Add(path);
+                if (visited.Count == stopAt) throw failure;
+                return false;
+            }));
+        Assert.Same(failure, thrown);
+        Assert.Equal(new[] { a, b, c, a, b, c }.Take(stopAt), visited);
+    }
+
     [Fact]
     public void BlueprintCompositionRootUsesOrdinalExtensionAndRejectsDirectoryShape()
     {
