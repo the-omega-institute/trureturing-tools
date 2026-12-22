@@ -552,6 +552,40 @@ public sealed class TypeModelTests
         if (issue is not null) Assert.Equal(value, issue.Path);
     }
 
+    [Theory]
+    [InlineData("Library/notes/test.md", true, false)]
+    [InlineData("Library/Carrier/test.md", true, false)]
+    [InlineData("Library/Unknown/test.md", false, false)]
+    [InlineData("D5/S0/Carrier/Ring.lean", true, true)]
+    [InlineData("D5/S1/Carrier/Ring.lean", false, false)]
+    [InlineData("D5/S0/Unknown/Ring.lean", false, false)]
+    [InlineData("D5/X_Assumptions/Ring.lean", true, false)]
+    [InlineData("Blueprint/D5/S1/Phase/Ring.md", true, true)]
+    [InlineData("Blueprint/D5/S0/Phase/Ring.md", false, false)]
+    [InlineData("Evidence/D5/S1/Phase/Ring.result.json", true, true)]
+    [InlineData("Evidence/D5/S1/Carrier/Ring.result.json", false, false)]
+    [InlineData("Evidence/D5/S0/Carrier/Ring.result.unknown", false, false)]
+    [InlineData("Evidence/D5/S0/Carrier/Ring.unknown.json", false, false)]
+    [InlineData("Evidence/D5/kernels/Ring.result.json", true, false)]
+    [InlineData("Evidence/D5/kernels/Ring.result.csv", false, false)]
+    [InlineData("Evidence/D5/X_Frontier/Ring.result.md", true, false)]
+    [InlineData("Evidence/D5/X_Frontier/Ring.result.txt", false, false)]
+    public void TargetPermissionsAndDomainAttributionAgree(string value, bool accepted, bool attributed)
+    {
+        var path = RepoPath.CreateKnown(value);
+        var policy = Policy();
+        var issue = RepositoryPathPolicy.Validate(path, policy);
+        if (accepted) Assert.Null(issue);
+        else
+        {
+            Assert.Equal("SL-015", issue?.RuleId.Value);
+            Assert.Equal("path is outside the FILEMAP Evidence policy or controlled domain vocabulary", issue?.Message);
+        }
+        var sources = RepositoryPathPolicy.RegistrationSources(path, policy);
+        Assert.Equal(accepted, sources.Contains("path-policy"));
+        Assert.Equal(attributed, sources.Contains("domains"));
+    }
+
     private static ValidatedPolicy Policy() =>
         PolicyLoadAssert.Accepted(
             RepositoryPolicyLoader.Load(
