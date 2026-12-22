@@ -437,14 +437,10 @@ internal static partial class RepositoryRules
 
     private static ImmutableArray<RuleFinding> CurrentHearts(CurrentRuleContext context)
     {
+        if (IssuedCoordinates.Enabled) return IssuedFrozen.Current(context);
         try
         {
-            if (context.Current.TryGetFile(
-                    HeartsAuthorizationLedger.Path,
-                    out var authorizationFile))
-            {
-                _ = HeartsAuthorizationLedger.Read(authorizationFile.Text);
-            }
+            ReadHeartsAuthorization(context.Current);
         }
         catch (FormatException exception)
         {
@@ -453,6 +449,12 @@ internal static partial class RepositoryRules
         }
 
         return FrozenStates(context);
+    }
+
+    private static void ReadHeartsAuthorization(RepositorySnapshot current)
+    {
+        if (current.TryGetFile(HeartsAuthorizationLedger.Path, out var file))
+            _ = HeartsAuthorizationLedger.Read(file.Text);
     }
 
     private static ImmutableArray<RuleFinding> Hearts(DeltaRuleContext context)

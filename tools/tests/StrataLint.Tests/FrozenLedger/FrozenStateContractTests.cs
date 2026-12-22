@@ -11,6 +11,113 @@ public sealed class FrozenStateContractTests
     private const string Pin = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     [Fact]
+    public void Sl008CurrentAuthorizationPrecedesLeanEvenWithoutPins()
+    {
+        var fixture = new RuleFixture();
+        var selection = CurrentRuleSelection.Create(
+            RuleCatalog.Default.CurrentPredicateIds.Select(id => id.Value).ToArray(), ["SL-008"]);
+        SingleRuleEvaluation Check(string ledger)
+        {
+            fixture.Files[HeartsAuthorizationLedger.Path] = ledger;
+            var data = fixture.Build();
+            return RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(8),
+                CurrentRuleContext.CreateWithoutLean(data.Current, data.Policy, null, selection));
+        }
+
+        var finding = Assert.Single(Check(HeartsAuthorizationLedger.Header + "invalid\n").Diagnostics);
+        Assert.Equal(HeartsAuthorizationLedger.Path, finding.Path);
+        Assert.Equal("Hearts authorization ledger row must have exactly four columns.", finding.Message);
+        Assert.Throws<InvalidOperationException>(() => Check(HeartsAuthorizationLedger.Header));
+    }
+
+    [Fact]
+    public void Sl008CurrentResolvesBeforeFirstPathOnlyForNonemptySelection()
+    {
+        var snapshot = new RuleFixture().Build().Current;
+        var incomplete = AcceptedLeanClosure.CreateWithoutReport();
+        var bad = new RepositoryFile(RepoPath.CreateKnown(FrozenStatePath.Root + "invalid"), [], "");
+        Assert.Empty(RepositoryRules.FrozenStates(snapshot, incomplete, []));
+        Assert.Throws<KeyNotFoundException>(() => RepositoryRules.FrozenStates(snapshot, incomplete, [bad]));
+    }
+
+    [Fact]
+    public void Sl008CurrentScopedSelectionChecksRecordsAndExistenceBeforeSkippingOwner()
+    {
+        var fixture = new RuleFixture();
+        fixture.Files[HeartsAuthorizationLedger.Path] = "invalid";
+        var snapshot = fixture.Build().Current;
+        var scoped = AcceptedLeanClosure.Create(LeanAxiomReport.CreateScoped(new Dictionary<string, LeanFileReport>()));
+        var bytes = FrozenStateRecord.Encode(StatementId.Create(Pin));
+        var outside = new RepositoryFile(FrozenStatePath.FromModulePath(RepoPath.CreateKnown(RuleFixture.RingPath)),
+            bytes, isOpaque: false, gitBlobOid: null);
+        var missing = new RepositoryFile(RepoPath.CreateKnown(Path), bytes, isOpaque: false, gitBlobOid: null);
+        var findings = RepositoryRules.FrozenStates(snapshot, scoped, [outside, File("bad"), missing, File("{}\n")]);
+        Assert.Equal(new[]
+        {
+            "record must be one JSON line terminated by exactly one LF",
+            "module D5/S0/Carrier/Probe.lean does not exist",
+            "record keys must be exactly {statement_id, declarations}",
+        }, findings.Select(finding => finding.Message));
+    }
+
+    [Fact]
+    public void Sl008CurrentMissingStateRendersDefaultClosed()
+    {
+        var path = RepoPath.CreateKnown("Reg/D5/Owner.lean");
+        var snapshot = RepositorySnapshot.Create(ImmutableDictionary<RepoPath, RepositoryFile>.Empty
+            .Add(path, new RepositoryFile(path, [], "")));
+        var pin = new RepositoryFile(FrozenStatePath.FromModulePath(path), FrozenStateRecord.Encode(StatementId.Create(Pin)),
+            isOpaque: false, gitBlobOid: null);
+        var finding = Assert.Single(RepositoryRules.FrozenStates(snapshot, AcceptedLeanClosure.CreateWithoutReport(), [pin]));
+        Assert.Equal("module Reg/D5/Owner.lean has TruthState=Closed, expected Closed", finding.Message);
+    }
+
+    [Fact]
+    public void Sl008CurrentKeepsInventoryStatementAndPinErrorsInOrder()
+    {
+        const string module = "D5/S0/Carrier/Probe.lean";
+        const string key = "ns(n0,1:x)";
+        var fixture = new RuleFixture();
+        fixture.Files[module] = "theorem probe : True := by trivial\n";
+        var report = new LeanFileReport([], [new LeanDeclaration("probe", "theorem", "True", [])
+            { NameKey = "ns(n0,5:probe)" }]);
+        fixture.Reports[module] = report;
+        var data = fixture.Build();
+        var strict = new StrictOmegaMeasurement(key, "theorem", Pin, Pin, [], []);
+        var record = File(Encoding.UTF8.GetString(FrozenStateRecord.Encode(StatementId.Create(Pin),
+            [new(key, "theorem", [], [], strict)]).AsSpan()));
+        var actual = FrozenContentAddress.ComputeModuleStatementId(RepoPath.CreateKnown(module), report);
+        var findings = RepositoryRules.FrozenStates(data.Current, data.Lean, [record]);
+        Assert.Equal(new[]
+        {
+            $"selector {module} declaration list mismatch with current report",
+            $"strict_omega official statement address does not match current report: {key}",
+            $"selector {module} pin mismatch: stored={Pin} actual={actual.Value}",
+        }, findings.Select(finding => finding.Message));
+    }
+
+    [Fact]
+    public void Sl008CurrentPropagatesPinProducerFormatExceptionAndRecovers()
+    {
+        var owner = RepoPath.CreateKnown("D5/S0/Carrier/Probe.lean");
+        var snapshot = RepositorySnapshot.Create(ImmutableDictionary<RepoPath, RepositoryFile>.Empty
+            .Add(owner, new RepositoryFile(owner, [], "")));
+        var failure = new FormatException("statement material unavailable");
+        // No precomputed ID, so the statement writer must request the lazy material.
+        var declaration = new LeanDeclaration("probe", "theorem", Pin, null!, [], () => throw failure)
+            { NameKey = "ns(n0,5:probe)" };
+        var record = File(Encoding.UTF8.GetString(FrozenStateRecord.Encode(StatementId.Create(Pin)).AsSpan()));
+        ImmutableArray<RuleFinding> Check(LeanFileReport report) => RepositoryRules.FrozenStates(snapshot,
+            AcceptedLeanClosure.Create(LeanAxiomReport.Create(new Dictionary<string, LeanFileReport>
+            {
+                [owner.Value] = report,
+            })), [record]);
+
+        Assert.Same(failure, Assert.Throws<FormatException>(() => Check(new([], [declaration]))));
+        Assert.Contains("pin mismatch", Assert.Single(Check(new([], []))).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void StrictStateSchemaRejectsSingleFieldRecord()
     {
         Assert.Throws<FormatException>(() => FrozenStateRecordLoader.Load(File($"{{\"statement_id\":\"{Pin}\"}}\n")));
