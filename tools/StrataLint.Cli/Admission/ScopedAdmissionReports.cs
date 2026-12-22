@@ -23,11 +23,37 @@ internal static class ScopedAdmissionReports
             // A copy source appears in --find-copies-harder output as provenance
             // even though its bytes did not change in the candidate.
             var expected = prepared.Changes.Entries.Where(change => change.Kind != RawChangeKind.Copied)
-                .Select(change => change.Path).ToHashSet();
-            if (!expected.SetEquals(changed.Paths))
+                .Select(change => change.Path);
+            var matches = IssuedCoordinates.Enabled
+                ? MatchesProtectedPaths(expected, changed.Paths)
+                : expected.ToHashSet().SetEquals(changed.Paths);
+            if (!matches)
                 throw new InvalidDataException("changed-path manifest differs from the protected-base delta");
         }
         return PullRequestLeanChecks.SemanticChanges(changed);
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ComparePaths([In] nint[] paths, [In] int[] lengths, int count, int split);
+
+    private static readonly Lazy<ComparePaths> Compare = new(() =>
+    {
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        return Marshal.GetDelegateForFunctionPointer<ComparePaths>(
+            NativeLibrary.GetExport(library, "trureturing_protected_paths_v1"));
+    });
+
+    private static bool MatchesProtectedPaths(IEnumerable<RepoPath> expected, ImmutableArray<RepoPath> supplied)
+    {
+        var names = expected.Concat(supplied).Select(path => path.Value).ToArray();
+        var lengths = names.Select(name => name.Length).ToArray();
+        return IssuedPaths.WithPointers(names, pointers =>
+            Compare.Value(pointers, lengths, names.Length, names.Length - supplied.Length)) switch
+        {
+            0 => false,
+            1 => true,
+            _ => throw new InvalidDataException("invalid native protected path result"),
+        };
     }
 
     internal static LeanAxiomReport Read(string repositoryRoot, RepositorySnapshot snapshot,
