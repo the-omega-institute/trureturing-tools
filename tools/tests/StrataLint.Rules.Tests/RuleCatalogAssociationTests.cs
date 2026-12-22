@@ -514,6 +514,98 @@ public sealed class RuleCatalogAssociationTests
             RuleCatalog.Default.RootSha256);
     }
 
+    private static CurrentRuleContext StatusContext(
+        ImmutableDictionary<RepoPath, RepositoryFile> files, ValidatedPolicy policy, params string[] selected) =>
+        CurrentRuleContext.CreateWithoutLean(RepositorySnapshot.Create(files), policy, null,
+            CurrentRuleSelection.Create(RuleCatalog.Default.CurrentPredicateIds.Select(id => id.Value).ToArray(), selected));
+
+    [Fact]
+    public void Sl006PreservesApplicabilityAndCurrentOnlyRegistration()
+    {
+        var id = RuleId.CreateKnown(6);
+        var rule = RepositoryRules.CreateRegistrations().Single(r => r.Descriptor.Id == id).Rule;
+        var delta = new RuleFixture().BuildScopeProbe(RawChangeSet.Create([]));
+        var probe = RuleApplicabilityContext.Create(delta.Current, delta.Policy);
+        Assert.True(rule.HasCurrentPredicate);
+        Assert.False(rule.HasDeltaPredicate);
+        Assert.Empty(RuleCatalog.Default.EvaluateDeltaSingle(id, delta).Diagnostics);
+        Assert.Equal("Badges", Assert.Single(rule.FindingEdges).MemberName);
+        string[] included = ["D5/a", "Blueprint/a.scribe.cs", "Evidence/a", "Library/a", "Papers/a", "Chronicle/a"];
+        string[] excluded = ["D50/a", "blueprint/a", "Meta/Evidence/a", "Library", "PapersOld/a", "Reg/a"];
+        var files = included.Concat(excluded).Select(RepoPath.CreateKnown)
+            .ToImmutableDictionary(path => path, path => new RepositoryFile(path, [], "〔已证〕 status: open"));
+        foreach (var (path, file) in files)
+            Assert.Equal(included.Contains(path.Value), rule.AppliesTo(file, probe));
+
+        var current = StatusContext(files, delta.Policy, id.Value);
+        var observed = files.Keys.Where(path => included.Contains(path.Value)).Select(path =>
+            new Diagnostic(id, "Generated status", DisplaySeverity.Error, AdmissionEffect.Block, path.Value,
+                "hand-written status badge is forbidden")).ToArray();
+        Assert.Equal(observed, RuleCatalog.Default.EvaluateCurrentSingle(id, current).Diagnostics);
+        var result = Completed(RuleCatalog.Default.ExecuteCurrent(current));
+        Assert.Equal(id, Assert.Single(result.ExecutedRules));
+        Assert.Equal(observed.OrderBy(d => d.Path, StringComparer.Ordinal), result.Diagnostics);
+    }
+
+    [Fact]
+    public void Sl006ReadsExactUtf16TextAndPreservesInvariantRegexAlternatives()
+    {
+        var policy = new RuleFixture().Build().Policy;
+        var key = RepoPath.CreateKnown("Library/test");
+        var other = RepoPath.CreateKnown("notes/outside");
+        string[] hits =
+        [
+            "状态 \t：\u000b已证", "状态\u0085:\u3000承典", "状态:条件", "状态：开放", "x〔已证〕y",
+            "〔承典〕", "〔条件〕", "〔开放〕", "sTaTuS\u2028:\u2029ProVen", "status:admitted",
+            "status:conditionality", "\ud800\0STATUS:OPENness\udfff", "status:bad status:open",
+            "状态" + new string('\t', 32768) + "：" + new string('\u200a', 32768) + "条件",
+        ];
+        string[] misses =
+        [
+            "", "ſtatus:open", "STATUS:ADMİTTED", "status:admıtted", "status：open", "status:已证",
+            "状态:open", "〔 已证〕", "〔已证 〕", "〔已证", "状 态：开放", "状态:\u200b开放",
+            "status\u001c:proven", "status:\ud800open", "status\0:open", "status:\ufeffopen",
+        ];
+        foreach (var text in hits.Concat(misses))
+        {
+            var file = new RepositoryFile(other, [255], text);
+            var files = ImmutableDictionary<RepoPath, RepositoryFile>.Empty.Add(key, file);
+            var context = StatusContext(files, policy, "SL-006");
+            var result = RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(6), context);
+            if (hits.Contains(text)) Assert.Equal(key.Value, Assert.Single(result.Diagnostics).Path);
+            else Assert.Empty(result.Diagnostics);
+        }
+    }
+
+    [Fact]
+    public void Sl006SkipsIrrelevantDecodingAndPropagatesTheFirstLazyFailureAfterAHit()
+    {
+        var id = RuleId.CreateKnown(6);
+        var policy = new RuleFixture().Build().Policy;
+        var outside = RepoPath.CreateKnown("notes/x");
+        var opaque = RepoPath.CreateKnown("Library/binary");
+        var files = ImmutableDictionary<RepoPath, RepositoryFile>.Empty
+            .Add(outside, new RepositoryFile(outside, [255], false, null))
+            .Add(opaque, new RepositoryFile(opaque, [255], true, null));
+        var clean = StatusContext(files, policy, id.Value);
+        Assert.Empty(RuleCatalog.Default.EvaluateCurrentSingle(id, clean).Diagnostics);
+
+        var ordered = Enumerable.Range(0, 3).Select(i => RepoPath.CreateKnown($"Library/{i}"))
+            .ToImmutableDictionary(path => path, path => new RepositoryFile(path, [], "status: open"));
+        var keys = ordered.Keys.ToArray();
+        var broken = ordered.SetItem(keys[1], new RepositoryFile(keys[1], [255], false, null))
+            .SetItem(keys[2], new RepositoryFile(keys[2], [254], false, null));
+        Assert.Equal(keys, broken.Keys);
+        var skipped = Completed(RuleCatalog.Default.ExecuteCurrent(StatusContext(broken, policy)));
+        Assert.Contains(id, skipped.SkippedRules);
+        var selected = StatusContext(broken, policy, id.Value);
+        var error = Assert.Throws<DecoderFallbackException>(() => RuleCatalog.Default.EvaluateCurrentSingle(id, selected));
+        Assert.Same(error, Assert.Throws<DecoderFallbackException>(() => broken[keys[1]].Text));
+        Assert.Equal("Rule catalog execution failed closed: " + error.Message,
+            Assert.IsType<RuleExecutionOutcome.InfrastructureFailure>(RuleCatalog.Default.ExecuteCurrent(selected)).Message);
+        Assert.Equal(3, RuleCatalog.Default.EvaluateCurrentSingle(id, StatusContext(ordered, policy, id.Value)).Diagnostics.Length);
+    }
+
     private static CompletedRuleSet Completed(RuleExecutionOutcome outcome) =>
         Assert.IsType<RuleExecutionOutcome.Completed>(outcome).Capability;
 

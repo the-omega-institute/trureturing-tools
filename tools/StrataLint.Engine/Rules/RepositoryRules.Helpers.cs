@@ -49,9 +49,90 @@ internal static partial class RepositoryRules
 
     private static bool IsStratum(string value) => value is "S0" or "S1" or "S2" or "S3" or "S4";
 
-    private static bool IsStatusScope(string path) => path.StartsWith(
-        new[] { "D5/", "Blueprint/", "Evidence/", "Library/", "Papers/", "Chronicle/" },
-        StringComparison.Ordinal);
+    private static bool IsStatusScope(string path) =>
+        IssuedCoordinates.Enabled ? IssuedBadges.InScope(path) : path.StartsWith(
+            new[] { "D5/", "Blueprint/", "Evidence/", "Library/", "Papers/", "Chronicle/" },
+            StringComparison.Ordinal);
+
+    private static class IssuedBadges
+    {
+        private enum Step { Path, Text, Emit }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+        private delegate int Scope(string path, int length);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Exchange(Step step, int index, out nint value);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Evaluate(int count, Exchange exchange);
+
+        private static readonly Lazy<Scope> Select = new(() => Load<Scope>("trureturing_status_scope_v1"));
+        private static readonly Lazy<Evaluate> Rule = new(() => Load<Evaluate>("trureturing_status_badges_v1"));
+
+        private static T Load<T>(string name) where T : Delegate =>
+            Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")), name));
+
+        internal static bool InScope(string path) => Select.Value(path, path.Length) switch
+        {
+            0 => false,
+            1 => true,
+            _ => throw new InvalidDataException("invalid native status scope result"),
+        };
+
+        internal static ImmutableArray<RuleFinding> Findings(CurrentRuleContext context)
+        {
+            var files = context.Current.Files.ToArray();
+            var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+            ExceptionDispatchInfo? failure = null;
+            GCHandle pin = default;
+            try
+            {
+                var result = Rule.Value(files.Length, Respond);
+                failure?.Throw();
+                if (result != 0)
+                    throw new InvalidDataException("invalid native status badge result");
+                return findings.ToImmutable();
+            }
+            finally
+            {
+                if (pin.IsAllocated) pin.Free();
+            }
+
+            // Rust requests Text only after matching the dictionary key. Keep
+            // the original lazy decoder and hold a single pin between callbacks.
+            int Respond(Step step, int index, out nint value)
+            {
+                value = 0;
+                if (failure is not null) return -1;
+                try
+                {
+                    if (pin.IsAllocated) pin.Free();
+                    var (path, file) = files[index];
+                    if (step == Step.Emit)
+                    {
+                        findings.Add(new RuleFinding(path.Value, "hand-written status badge is forbidden"));
+                        return 0;
+                    }
+                    var text = step switch
+                    {
+                        Step.Path => path.Value,
+                        Step.Text => file.Text,
+                        _ => throw new InvalidDataException("invalid native status badge field"),
+                    };
+                    pin = GCHandle.Alloc(text, GCHandleType.Pinned);
+                    value = pin.AddrOfPinnedObject();
+                    return text.Length;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
+    }
 
     internal static IEnumerable<(RepoPath Path, RepositoryFile File)> FormalFiles(RepositorySnapshot snapshot) =>
         snapshot.Files
@@ -359,6 +440,134 @@ internal static partial class RepositoryRules
         }
     }
 
+    private static class IssuedGenerality
+    {
+        private enum Field { Path, Header, Report, Import }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Get(Field field, out nint value);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Emit(int source, nint message, int length);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Evaluate(Get get, Emit? emit);
+
+        private static readonly Lazy<Evaluate> Rule = new(() =>
+            Marshal.GetDelegateForFunctionPointer<Evaluate>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+                "trureturing_generality_v1")));
+
+        internal static bool AppliesTo(RepositoryFile artifact) => Run(artifact, null, null) == 1;
+
+        internal static ImmutableArray<RuleFinding> Findings(CurrentRuleContext context)
+        {
+            var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+            Run(null, context, findings);
+            return findings.ToImmutable();
+        }
+
+        private static int Run(RepositoryFile? artifact, CurrentRuleContext? context,
+            ImmutableArray<RuleFinding>.Builder? findings)
+        {
+            var report = context?.Lean.Report;
+            using var files = context is null ? null : FormalFiles(context.Current, report!).GetEnumerator();
+            var paths = new List<string>();
+            IEnumerator<KeyValuePair<RepoPath, LeanFileReport>>? rows = null;
+            IEnumerator<string>? imports = null;
+            ExceptionDispatchInfo? failure = null;
+            GCHandle pin = default;
+            int status;
+            try
+            {
+                status = Rule.Value(Read, findings is null ? null : Add);
+            }
+            finally
+            {
+                if (pin.IsAllocated) pin.Free();
+                imports?.Dispose();
+                rows?.Dispose();
+            }
+            failure?.Throw();
+            if (status != 0 && !(findings is null && status == 1))
+                throw new InvalidDataException("invalid native generality result");
+            return status;
+
+            // The scope predicate reads Text. The current rule uses the
+            // RepositoryFile overload and the shared scoped file enumeration.
+            int Read(Field field, out nint value)
+            {
+                value = 0;
+                if (failure is not null) return -2;
+                try
+                {
+                    if (pin.IsAllocated) pin.Free();
+                    string text;
+                    switch (field)
+                    {
+                        case Field.Path when files is null:
+                            text = artifact!.Path.Value;
+                            break;
+                        case Field.Path:
+                            if (!files.MoveNext()) return -1;
+                            text = files.Current.Path.Value;
+                            paths.Add(text);
+                            break;
+                        case Field.Header:
+                            HeaderData header;
+                            var parsed = files is null ? TryHeader(artifact!.Text, out header)
+                                : TryHeader(files.Current.File, out header);
+                            return parsed ? header.Generality[0] : 0;
+                        case Field.Report:
+                            rows ??= report!.Files.AsEnumerable().GetEnumerator();
+                            if (!rows.MoveNext()) return -1;
+                            text = rows.Current.Key.Value;
+                            // The original LINQ reader enumerates through IEnumerable,
+                            // including its exception for a default immutable array.
+                            imports = ((IEnumerable<string>)rows.Current.Value.Imports).GetEnumerator();
+                            break;
+                        case Field.Import:
+                            if (!imports!.MoveNext())
+                            {
+                                imports.Dispose();
+                                imports = null;
+                                return -1;
+                            }
+                            text = imports.Current;
+                            break;
+                        default: throw new InvalidDataException("invalid native generality field");
+                    }
+                    var length = text.Length;
+                    pin = GCHandle.Alloc(text, GCHandleType.Pinned);
+                    value = pin.AddrOfPinnedObject();
+                    return length;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -2;
+                }
+            }
+
+            int Add(int source, nint message, int length)
+            {
+                if (failure is not null) return -1;
+                try
+                {
+                    if ((uint)source >= (uint)paths.Count || message == 0 || length < 0)
+                        throw new InvalidDataException("invalid native generality finding");
+                    findings!.Add(new RuleFinding(paths[source], Marshal.PtrToStringUni(message, length)));
+                    return 0;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
+    }
+
     private static HashSet<string> ImportClosure(
         string source,
         IReadOnlyDictionary<string, ImmutableArray<string>> imports)
@@ -391,6 +600,11 @@ internal static partial class RepositoryRules
         var result = new HashSet<string>(StringComparer.Ordinal);
         foreach (var file in files.OrderBy(static item => item.Path.Value, StringComparer.Ordinal))
         {
+            if (IssuedCoordinates.Enabled && TaskTokenPattern.MatchTimeout == Regex.InfiniteMatchTimeout)
+            {
+                IssuedTaskCodes.Collect(file.Text, result);
+                continue;
+            }
             foreach (Match match in TaskTokenPattern.Matches(file.Text))
             {
                 result.Add(match.Groups["code"].Value);
@@ -398,6 +612,43 @@ internal static partial class RepositoryRules
         }
 
         return result;
+    }
+
+    private static class IssuedTaskCodes
+    {
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Capture(int offset);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+        private delegate int Scan(string text, int length, Capture capture);
+
+        private static readonly Lazy<Scan> Tokens = new(() =>
+            Marshal.GetDelegateForFunctionPointer<Scan>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+                "trureturing_task_codes_v1")));
+
+        internal static void Collect(string text, HashSet<string> result)
+        {
+            ExceptionDispatchInfo? failure = null;
+            var status = Tokens.Value(text, text.Length, Add);
+            failure?.Throw();
+            if (status != 0) throw new InvalidDataException("invalid native TASK scan");
+
+            int Add(int offset)
+            {
+                if (failure is not null) return -1;
+                try
+                {
+                    result.Add(text.Substring(offset, 8));
+                    return 0;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
     }
 
     internal sealed record HeaderData(

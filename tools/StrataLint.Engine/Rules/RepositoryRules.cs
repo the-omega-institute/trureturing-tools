@@ -204,6 +204,7 @@ internal static partial class RepositoryRules
     private static ImmutableArray<RuleFinding> DescribeLatex(CurrentRuleContext context) =>
         context.VerifiedScribeEmissions is null
             ? []
+            : IssuedCoordinates.Enabled ? IssuedDescribe.Findings(context.VerifiedScribeEmissions)
             : context.VerifiedScribeEmissions.DescribeLatexRecords
                 .Where(static item => ScribeDescribeContract.RequiresLatex(item.Kind)
                     && item.ProjectionFailureReason is null

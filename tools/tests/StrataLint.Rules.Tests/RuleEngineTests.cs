@@ -344,6 +344,44 @@ public sealed class RuleEngineTests
     }
 
     [Theory]
+    [InlineData("\uFEFF{} \r\n", "structured artifact must not start with a BOM")]
+    [InlineData("{}\rX\n", "structured artifact has trailing whitespace on line 0")]
+    [InlineData("{}\nline\t\nnext \n", "structured artifact has trailing whitespace on line 2")]
+    [InlineData("{}\n\n", "structured artifact must end with exactly one LF")]
+    [InlineData("{} ", "structured artifact has trailing whitespace on line 1")]
+    [InlineData("!", "structured artifact must end with exactly one LF")]
+    [InlineData("!\n", "structured anomaly scan cannot parse JSON")]
+    public void Sl019PreservesFirstGovernedTextFailure(string text, string expected)
+    {
+        const string path = "Evidence/D5/S0/Carrier/Result.run.json";
+        var fixture = new RuleFixture();
+        fixture.Files[path] = text;
+        var context = fixture.BuildScopeProbe(RawChangeSet.Create([path]));
+        var result = RuleCatalog.Default.EvaluateSingle(RuleId.CreateKnown(19), context);
+        Assert.Equal(expected, Assert.Single(result.Diagnostics, d => d.Path == path).Message);
+    }
+
+    [Theory]
+    [InlineData("Chronicle/x.JSON", true)]
+    [InlineData("chronicle/x.JSON", false)]
+    [InlineData("tools/TOWER.yaml", true)]
+    [InlineData("Meta/BACKFILL.yaml", false)]
+    [InlineData("Meta/Digestion/atoms/one.json", false)]
+    [InlineData("docs/develop/theory/example.yaml", false)]
+    [InlineData("Unknown/x.yml", true)]
+    [InlineData("Unknown/x.YML", false)]
+    public void Sl019ScopeIsLexicalAfterHistoricalExclusion(string path, bool expected)
+    {
+        var snapshot = Assert.IsType<SnapshotDecodeOutcome.Decoded>(SnapshotDecoder.Decode(
+            RawRepositorySnapshot.Create([RawRepositoryEntry.FromText(path, "{}\n")]))).Snapshot;
+        var policy = new RuleFixture().BuildScopeProbe(RawChangeSet.Create([])).Policy;
+        var scope = RuleApplicabilityContext.Create(snapshot, policy);
+        var ids = RuleCatalog.Default.ApplicableTo(snapshot.Files.Values.Single(), scope)
+            .Select(d => d.Id).ToArray();
+        Assert.Equal(expected, ids.Contains(RuleId.CreateKnown(19)));
+    }
+
+    [Theory]
     [InlineData("outer-comment")]
     [InlineData("five-digit")]
     public void RepositoryRulesTaskTokenRecognitionRetainsDevSemantics(string scenario)
@@ -369,6 +407,27 @@ public sealed class RuleEngineTests
             fixture.BuildScopeProbe(RawChangeSet.Create(fixture.Changes))).Diagnostics;
 
         Assert.Empty(diagnostics);
+    }
+
+    [Theory]
+    [InlineData("xTASK\t\u3000D5-T00979", true)]
+    [InlineData("TASK TASK D5-T0097TASK D5-T0097", true)]
+    [InlineData("TASK D5-T1234\0TASK\u0085D5-T0097", true)]
+    [InlineData("TASKD5-T0097", false)]
+    [InlineData("Task D5-T0097", false)]
+    [InlineData("TASK\u200bD5-T0097", false)]
+    [InlineData("TASK D5-T００９７", false)]
+    public void Sl019TaskTokensUseExactClrWhitespaceAndFourAsciiDigits(string text, bool known)
+    {
+        const string path = "Evidence/D5/S0/Carrier/Result.run.json";
+        var fixture = new RuleFixture();
+        const string source = "D5/X_Frontier/FreeProseTask.lean";
+        fixture.AddTask(source, "D5/X_Frontier/FreeProseTask", "D5-T0097");
+        fixture.Files[source] = fixture.Files[source].Replace("TASK D5-T0097", text, StringComparison.Ordinal);
+        fixture.Files[path] = "{\"anomaly\":\"fixture\",\"case_id\":\"D5-T0097\"}\n";
+        var diagnostics = RuleCatalog.Default.EvaluateSingle(RuleId.CreateKnown(19),
+            fixture.BuildScopeProbe(RawChangeSet.Create([path]))).Diagnostics;
+        Assert.Equal(!known, diagnostics.Any(d => d.Path == path && d.Message == "unledgered anomaly at $"));
     }
 
     [Fact]

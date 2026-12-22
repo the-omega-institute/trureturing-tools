@@ -254,6 +254,57 @@ public sealed class RegReportMembershipTests
         Assert.Empty(RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(rule), current).Diagnostics);
     }
 
+    [Fact]
+    public void StratumImportsPreserveMembershipOrdinalOrderAndRepeatedMissingEdges()
+    {
+        const string root = "Trureturing.lean";
+        const string low = "D5/S0/A.lean";
+        const string high = "D5/S4/Z.lean";
+        const string nested = "D5/S0/X_Frontier/X.lean";
+        var snapshot = Snapshot(root, high, low, nested, PathName, "D5/Short.lean", "D5/X_Frontier/A.lean");
+        var report = LeanAxiomReport.CreateScoped(new Dictionary<string, LeanFileReport>
+        {
+            [root] = new(["D5.S0.X_Frontier.X", "D5.Short"], []),
+            [PathName] = new(["D5.No.Edge"], []),
+            [high] = new(["D5.S0.A", "D5.X_Frontier.A"], []),
+            [low] = new(["d5.ignore", "D5", "D5.S4.Z", "D5.S0.X_Frontier.X", "D5.缺", "D5.缺", "D5..End"], []),
+        });
+        var context = Current(snapshot, report);
+        var findings = RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(1), context).Diagnostics;
+        Assert.Equal(new (string, string)[]
+        {
+            (low, "stratum closure may not import D5/S4/Z.lean"),
+            (low, "managed import D5/缺.lean does not exist"),
+            (low, "managed import D5/缺.lean does not exist"),
+            (low, "managed import D5//End.lean does not exist"),
+            (high, "stratum closure may not import D5/X_Frontier/A.lean"),
+            (root, "stratum closure may not import D5/S0/X_Frontier/X.lean"),
+        }, findings.Select(d => (d.Path, d.Message)));
+        var scope = RuleApplicabilityContext.Create(snapshot, context.Policy);
+        foreach (var (path, file) in snapshot.Files)
+        {
+            var ids = RuleCatalog.Default.ApplicableTo(file, scope).Select(d => d.Id).ToArray();
+            foreach (var number in new[] { 1, 28 })
+                Assert.Equal(path.Value != PathName, ids.Contains(RuleId.CreateKnown(number)));
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UncheckedImportsKeepOriginalFailuresAndSkipNonManagedRows(bool defaultArray)
+    {
+        const string path = "D5/S0/Test.lean";
+        var bad = defaultArray ? new LeanFileReport(default, []) : new LeanFileReport([null!], []);
+        var snapshot = Snapshot();
+        var report = LeanAxiomReport.Create(new Dictionary<string, LeanFileReport> { [path] = bad });
+        var rule = RuleId.CreateKnown(1);
+        Assert.Throws<NullReferenceException>(() =>
+            RuleCatalog.Default.EvaluateCurrentSingle(rule, Current(snapshot, report)));
+        var skipped = LeanAxiomReport.Create(new Dictionary<string, LeanFileReport> { [PathName] = bad });
+        Assert.Empty(RuleCatalog.Default.EvaluateCurrentSingle(rule, Current(snapshot, skipped)).Diagnostics);
+    }
+
     private static RepositorySnapshot Snapshot(params string[] paths) =>
         Assert.IsType<SnapshotDecodeOutcome.Decoded>(SnapshotDecoder.Decode(
             RawRepositorySnapshot.Create(paths.Select(path => RawRepositoryEntry.FromText(path, Source))))).Snapshot;
