@@ -12,6 +12,25 @@ internal static class GitRepositorySnapshotReader
     private const int MaximumGitOutputBytes = 64 * 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate uint SnapshotPlan(uint operation, uint flags, uint oidLength);
+
+    private static readonly Lazy<SnapshotPlan> Plan = new(() =>
+        Marshal.GetDelegateForFunctionPointer<SnapshotPlan>(NativeLibrary.GetExport(
+            NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+            "trureturing_git_snapshot_v1")));
+
+    private static uint Decide(uint operation, uint flags, uint maximum, uint oidLength = 0)
+    {
+        var result = Plan.Value(operation, flags, oidLength);
+        return result <= maximum ? result : throw new InvalidDataException("invalid native Git snapshot decision");
+    }
+
+    private enum ProbeKind : uint { Link, Directory, Absent, Irregular, Regular, Executable }
+
+    [Flags]
+    private enum ReadAction : uint { None = 0, Body = 1, Digest = 2 }
+
     // readContents only projects regular bodies, never entries or link bytes.
     // FILEMAP policy bytes are retained for the same structural validation and
     // effective inventory as the full reader. pathspecs bound enumeration itself:
@@ -128,8 +147,11 @@ internal static class GitRepositorySnapshotReader
         void Retain(RawRepositoryEntry entry, bool link = false)
         {
             visit?.Invoke(entry);
-            entries.Add(visit is null || link || FileMapDocuments.IsPolicyPath(entry.Path)
-                ? entry : entry with { Bytes = [], ContentWasRead = false });
+            var document = visit is not null && !link && FileMapDocuments.IsPolicyPath(entry.Path);
+            var keep = IssuedGitInventory.Projects
+                ? Decide(2, (visit is null ? 0u : 1u) | (link ? 2u : 0u) | (document ? 4u : 0u), 1) == 1
+                : visit is null || link || document;
+            entries.Add(keep ? entry : entry with { Bytes = [], ContentWasRead = false });
         }
         for (var offset = 0; offset < paths.Length; offset += ProbeWindowPaths)
         {
@@ -174,11 +196,12 @@ internal static class GitRepositorySnapshotReader
             {
                 probe.Failure?.Throw();
                 var path = probe.Path;
+                var kind = probe.Kind;
                 var indexMode = tracked.TryGetValue(path, out var indexedEntry) ? indexedEntry.Mode : null;
                 if (release is not null && release.Files.TryGetValue(path, out var member))
                 {
-                    var regular = probe.LinkTarget is null && probe.Exists && !probe.Directory && !probe.Irregular;
-                    var mode = (probe.Executable ? "100755" : "100644") == member.Mode;
+                    var regular = kind is ProbeKind.Regular or ProbeKind.Executable;
+                    var mode = (kind == ProbeKind.Executable ? "100755" : "100644") == member.Mode;
                     bool? bytes = probe.Body is null ? null : probe.Body.AsSpan().SequenceEqual(member.Bytes.AsSpan());
                     bool? hash = probe.ContentDigest is null ? null : probe.ContentDigest.AsSpan().SequenceEqual(member.Hash);
                     if (IssuedGitInventory.Releases
@@ -186,9 +209,9 @@ internal static class GitRepositorySnapshotReader
                         : !regular || !mode || bytes == false || hash == false)
                         throw new InvalidDataException($"installed file differs from pinned tools release: {path}");
                 }
-                if (probe.LinkTarget is { } target)
+                if (kind == ProbeKind.Link)
                 {
-                    var linkBytes = ReadLinkBytes(root, probe.FullPath, target);
+                    var linkBytes = ReadLinkBytes(root, probe.FullPath, probe.LinkTarget!);
                     inventory.Add(new(path, indexMode, "symlink", "120000", StrictUtf8.GetString(linkBytes)));
                     if (!probe.Included) continue;
                     links.Add(path);
@@ -197,21 +220,21 @@ internal static class GitRepositorySnapshotReader
                     continue;
                 }
 
-                if (probe.Directory)
+                if (kind == ProbeKind.Directory)
                     throw new InvalidOperationException($"non-regular repository entry {path} is a directory");
-                if (!probe.Exists)
+                if (kind == ProbeKind.Absent)
                 {
                     inventory.Add(new(path, indexMode, "absent", null, null));
                     continue;
                 }
 
-                if (probe.Irregular)
+                if (kind == ProbeKind.Irregular)
                 {
                     throw new InvalidOperationException(
                         $"non-regular repository entry {path} is not a plain file");
                 }
 
-                inventory.Add(new(path, indexMode, "regular", probe.Executable ? "100755" : "100644", null));
+                inventory.Add(new(path, indexMode, "regular", kind == ProbeKind.Executable ? "100755" : "100644", null));
                 if (!probe.Included) continue;
                 probe.BodyFailure?.Throw();
                 if (probe.ContentDigest is { } contentDigest) observeContentDigest?.Invoke(path, contentDigest);
@@ -367,10 +390,20 @@ internal static class GitRepositorySnapshotReader
             blobs = result.StandardOutput;
         }
 
-        var entries = tree.Select(entry => new RawRepositoryEntry(entry.Path,
-            retainedPaths.Contains(entry.Path) ? blobs[entry.ObjectId].Bytes : [],
-            (entry.ObjectId.Length == 40 ? "git-sha1:" : "git-sha256:") + entry.ObjectId,
-            retainedPaths.Contains(entry.Path))).ToArray();
+        var entries = tree.Select(entry =>
+        {
+            var keep = retainedPaths.Contains(entry.Path);
+            bool sha1;
+            if (IssuedGitInventory.Projects)
+            {
+                var action = Decide(3, keep ? 1u : 0u, 3, (uint)entry.ObjectId.Length);
+                keep = (action & 1) != 0;
+                sha1 = (action & 2) != 0;
+            }
+            else sha1 = entry.ObjectId.Length == 40;
+            return new RawRepositoryEntry(entry.Path, keep ? blobs[entry.ObjectId].Bytes : [],
+                (sha1 ? "git-sha1:" : "git-sha256:") + entry.ObjectId, keep);
+        }).ToArray();
         var links = tree.Where(static entry => entry.Mode == "120000")
             .Select(static entry => entry.Path).ToHashSet(StringComparer.Ordinal);
         FileMapSymlinkPolicy.ValidateSnapshot(entries, links, tree.Select(static entry => entry.Path).ToArray());
@@ -573,6 +606,12 @@ internal static class GitRepositorySnapshotReader
         internal bool Exists { get; private set; }
         internal bool Irregular { get; private set; }
         internal bool Executable { get; private set; }
+        internal ProbeKind Kind => IssuedGitInventory.Projects
+            ? (ProbeKind)Decide(0, (LinkTarget is null ? 0u : 1u) | (Directory ? 2u : 0u)
+                | (Exists ? 4u : 0u) | (Irregular ? 8u : 0u) | (Executable ? 16u : 0u), 5)
+            : LinkTarget is not null ? ProbeKind.Link : Directory ? ProbeKind.Directory
+            : !Exists ? ProbeKind.Absent : Irregular ? ProbeKind.Irregular
+            : Executable ? ProbeKind.Executable : ProbeKind.Regular;
         internal byte[]? Body { get; private set; }
         internal byte[]? ContentDigest { get; private set; }
 
@@ -608,13 +647,19 @@ internal static class GitRepositorySnapshotReader
 
                 Executable = !OperatingSystem.IsWindows() && (info.UnixFileMode
                     & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
-                if (!Included || (!WantsContents && !WantsContentDigest)) return;
+                var action = IssuedGitInventory.Projects
+                    ? (ReadAction)Decide(1, (Included ? 1u : 0u) | (WantsContents ? 2u : 0u)
+                        | (WantsContentDigest ? 4u : 0u), 3)
+                    : !Included ? ReadAction.None
+                    : (WantsContents ? ReadAction.Body : ReadAction.None)
+                        | (WantsContentDigest ? ReadAction.Digest : ReadAction.None);
+                if (action == ReadAction.None) return;
                 try
                 {
-                    if (WantsContents)
+                    if ((action & ReadAction.Body) != 0)
                     {
                         Body = File.ReadAllBytes(FullPath);
-                        if (WantsContentDigest) ContentDigest = SHA256.HashData(Body);
+                        if ((action & ReadAction.Digest) != 0) ContentDigest = SHA256.HashData(Body);
                     }
                     else
                     {

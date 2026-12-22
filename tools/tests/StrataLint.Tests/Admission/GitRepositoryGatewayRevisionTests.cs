@@ -393,6 +393,89 @@ public sealed class GitRepositoryGatewayRevisionTests
         }
     }
 
+    [Fact]
+    public void CurrentProjectionSeparatesIndexModeAndAbsentPathsFromObservedBodies()
+    {
+        using var repository = new TemporaryDirectory();
+        var root = repository.Path;
+        InitializeRepository(root);
+        var removed = Path.Combine(root, "b.txt");
+        File.WriteAllText(Path.Combine(root, "a.bin"), "indexed");
+        File.WriteAllText(removed, "removed");
+        TestGit.Run(root, "add", ".");
+        TestGit.Run(root, "update-index", "--chmod=+x", "a.bin");
+        File.WriteAllBytes(Path.Combine(root, "a.bin"), [0, 255]);
+        File.Delete(removed);
+        var empty = Path.Combine(root, "c.sh");
+        File.WriteAllBytes(empty, []);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(empty, File.GetUnixFileMode(empty) | UnixFileMode.UserExecute);
+
+        var gateway = new GitRepositoryGateway(root);
+        var hashes = new List<(string Path, byte[] Hash)>();
+        RawRepositorySnapshot Project() => gateway.ReadCurrentProjection(static path => path == "c.sh",
+            (path, hash) => hashes.Add((path, hash.ToArray())));
+        var read = Project();
+        Assert.Equal(new RepositoryPathInventoryEntry[]
+        {
+            new("a.bin", "100755", "regular", "100644", null),
+            new("b.txt", "100644", "absent", null, null),
+            new("c.sh", null, "regular", OperatingSystem.IsWindows() ? "100644" : "100755", null),
+        }, read.PathInventory.ToArray());
+        Assert.Equal(new[] { ("a.bin", false), ("c.sh", true) },
+            read.Entries.Select(entry => (entry.Path, entry.ContentWasRead)));
+        Assert.All(read.Entries, entry => Assert.Empty(entry.Bytes));
+        Assert.Equal(["a.bin", "c.sh"], hashes.Select(item => item.Path));
+        Assert.Equal(SHA256.HashData(new byte[] { 0, 255 }), hashes[0].Hash);
+        Assert.Equal(SHA256.HashData(Array.Empty<byte>()), hashes[1].Hash);
+
+        hashes.Clear();
+        Directory.CreateDirectory(removed);
+        var error = Assert.Throws<InvalidOperationException>(() => Project());
+        Assert.Equal("non-regular repository entry b.txt is a directory", error.Message);
+        Assert.Equal("a.bin", Assert.Single(hashes).Path);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("sha1")]
+    [InlineData("sha256")]
+    public void ProjectionRetainsLinkButNotRegularAliasOfItsBlob(string? objectFormat)
+    {
+        using var repository = new TemporaryDirectory();
+        var root = repository.Path;
+        InitializeRepository(root, objectFormat);
+        TestGit.Run(root, "config", "core.symlinks", "true");
+        RepositorySymlinkTests.Declare(root, ("link", "target.txt", "file"));
+        File.WriteAllText(Path.Combine(root, "target.txt"), "payload");
+        File.WriteAllText(Path.Combine(root, "alias.txt"), "target.txt");
+        File.CreateSymbolicLink(Path.Combine(root, "link"), "target.txt");
+        TestGit.Run(root, "add", ".");
+        TestGit.Run(root, "commit", "-qm", "shared link blob");
+
+        var gateway = new GitRepositoryGateway(root);
+        var hashes = new Dictionary<string, byte[]>();
+        void Observe(string path, ReadOnlyMemory<byte> hash) => hashes.Add(path, hash.ToArray());
+        var read = objectFormat is null
+            ? gateway.ReadCurrentProjection(static _ => false, Observe)
+            : gateway.ReadRevisionProjection("HEAD", static _ => false, Observe);
+        var entries = read.Entries.ToDictionary(entry => entry.Path);
+        Assert.Equal(new RepositoryPathInventoryEntry("link", "120000", "symlink", "120000", "target.txt"),
+            Assert.Single(read.PathInventory, item => item.Path == "link"));
+        AssertEntry(entries["link"], "link", "target.txt");
+        Assert.True(entries["link"].ContentWasRead);
+        Assert.True(entries["Meta/FILEMAP.toml"].ContentWasRead);
+        Assert.False(entries["alias.txt"].ContentWasRead);
+        Assert.Empty(entries["alias.txt"].Bytes);
+        Assert.Equal(SHA256.HashData("target.txt"u8), hashes["link"]);
+        Assert.Equal(hashes["link"], hashes["alias.txt"]);
+        Assert.Equal(SHA256.HashData("payload"u8), hashes["target.txt"]);
+        var identity = objectFormat is null ? null
+            : $"git-{objectFormat}:" + TestGit.Run(root, "rev-parse", "HEAD:link").Trim();
+        Assert.Equal(identity, entries["link"].GitBlobOid);
+        Assert.Equal(identity, entries["alias.txt"].GitBlobOid);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1255,9 +1338,10 @@ public sealed class GitRepositoryGatewayRevisionTests
         }
     }
 
-    private static void InitializeRepository(string path)
+    private static void InitializeRepository(string path, string? objectFormat = null)
     {
-        TestGit.Run(path, "init");
+        if (objectFormat is null) TestGit.Run(path, "init");
+        else TestGit.Run(path, "init", "--object-format=" + objectFormat);
         TestGit.Run(
             path,
             "config",
