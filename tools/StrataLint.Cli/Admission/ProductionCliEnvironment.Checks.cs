@@ -118,8 +118,13 @@ internal sealed partial class ProductionCliEnvironment
                 findings => findings.Any(finding => (finding.Effect ?? admissionEffect) is AdmissionEffect.Block));
     }
 
-    private static string RenderPlaneObservations(ImmutableArray<Diagnostic> observations) =>
-        observations.IsDefaultOrEmpty ? "" : JsonSerializer.Serialize(new { diagnostics = observations }) + "\n";
+    private static string RenderPlaneObservations(ImmutableArray<Diagnostic> observations)
+    {
+        if (observations.IsDefaultOrEmpty) return "";
+        return IssuedCoordinates.Enabled
+            ? IssuedStage.Json(null, observations)
+            : JsonSerializer.Serialize(new { diagnostics = observations }) + "\n";
+    }
 
     private static ExplicitCommandResult RenderStage(RuleExecutionOutcome result,
         ImmutableArray<Diagnostic> planeObservations = default, bool reportBlockingFindings = false)
@@ -130,6 +135,8 @@ internal sealed partial class ProductionCliEnvironment
         var (exit, error) = IssuedCoordinates.Enabled
             ? IssuedStage.Render(rules.Diagnostics, reportBlockingFindings)
             : RenderFindings(rules.Diagnostics, reportBlockingFindings);
+        if (IssuedCoordinates.Enabled)
+            return new(exit, IssuedStage.Json(rules, planeObservations), error);
         return new(exit, JsonSerializer.Serialize(new
         {
             executed = rules.ExecutedRules.Select(id => id.Value),
@@ -165,14 +172,69 @@ internal sealed partial class ProductionCliEnvironment
         [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
         private delegate int Line(string input, int length, [Out] char[]? output, int capacity);
 
-        private static readonly Lazy<(Decision Select, Line Format)> Library = new(() =>
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+        private delegate int WriteJson([In] int[] facts, int count, string text, int length,
+            [Out] byte[]? output, int capacity);
+
+        private static readonly Lazy<(Decision Select, Line Format, WriteJson Encode)> Library = new(() =>
         {
             var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
             return (Marshal.GetDelegateForFunctionPointer<Decision>(
                 NativeLibrary.GetExport(library, "trureturing_stage_decision_v1")),
                 Marshal.GetDelegateForFunctionPointer<Line>(
-                NativeLibrary.GetExport(library, "trureturing_stage_line_v1")));
+                    NativeLibrary.GetExport(library, "trureturing_stage_line_v1")),
+                Marshal.GetDelegateForFunctionPointer<WriteJson>(
+                    NativeLibrary.GetExport(library, "trureturing_stage_json_v1")));
         });
+
+        internal static string Json(CompletedRuleSet? rules, ImmutableArray<Diagnostic> plane)
+        {
+            // Pass raw UTF-16 by length, including embedded NULs and unpaired surrogates.
+            if (plane.IsDefault) plane = [];
+            List<int> facts = [rules is null ? 0 : 1, rules?.ExecutedRules.Length ?? 0,
+                rules?.SkippedRules.Length ?? 0, rules?.DeferredRules.Length ?? 0,
+                rules?.Diagnostics.Length ?? 0, plane.Length];
+            var text = new System.Text.StringBuilder();
+            if (rules is not null)
+            {
+                foreach (var id in rules.ExecutedRules) Field(id.Value);
+                foreach (var id in rules.SkippedRules) Field(id.Value);
+                foreach (var row in rules.DeferredRules)
+                {
+                    Field(row.RuleId?.Value);
+                    Field(row.CaseId?.Value);
+                    Field(row.Title);
+                }
+                foreach (var row in rules.Diagnostics) Finding(row);
+            }
+            foreach (var row in plane) Finding(row);
+
+            var input = facts.ToArray();
+            var values = text.ToString();
+            var encode = Library.Value.Encode;
+            var size = encode(input, input.Length, values, values.Length, null, 0);
+            if (size <= 0) throw new InvalidDataException("invalid native stage JSON length");
+            var bytes = new byte[size];
+            if (encode(input, input.Length, values, values.Length, bytes, size) != size)
+                throw new InvalidDataException("invalid native stage JSON");
+            return System.Text.Encoding.UTF8.GetString(bytes);
+
+            void Field(string? value)
+            {
+                facts.Add(value?.Length ?? -1);
+                text.Append(value);
+            }
+
+            void Finding(Diagnostic row)
+            {
+                Field(row.RuleId?.Value);
+                Field(row.Title);
+                facts.Add((int)row.DisplaySeverity);
+                facts.Add((int)row.AdmissionEffect);
+                Field(row.Path);
+                Field(row.Message);
+            }
+        }
 
         internal static (int Exit, bool Blocked, int[] Indices) Decide(ImmutableArray<Diagnostic> diagnostics)
         {

@@ -145,6 +145,49 @@ public sealed class SourcePrerequisiteCliTests
     }
 
     [Fact]
+    public void PlanePreservesNumericEnumValuesOutsideTheNamedRange()
+    {
+        var renderPlane = StageMethod<Func<ImmutableArray<Diagnostic>, string>>("RenderPlaneObservations");
+        ImmutableArray<Diagnostic> diagnostics = [
+            new(RuleId.CreateKnown(29), "plane", (DisplaySeverity)int.MinValue,
+                (AdmissionEffect)int.MaxValue, "path", "message")];
+        Assert.Equal(JsonSerializer.Serialize(new { diagnostics }) + "\n", renderPlane(diagnostics));
+    }
+
+    [Fact]
+    public void StageAndPlaneMatchSystemTextJsonBytesForDeferredRulesAndUtf16()
+    {
+        const string text = "\"\\/<>&'+\u0060\0\b\f\n\r\t\v\u001F\u007F\u0085\u2028\u2029"
+            + "\u4E2D\U0001F600\uD800x\uDC00##[warning]";
+        var gate = Finding(22, AdmissionEffect.HumanGate, "gate", text);
+        var note = new Diagnostic(RuleId.CreateKnown(3), text, DisplaySeverity.Info, AdmissionEffect.Observe, text, "");
+        var rules = CompletedRuleSet.Create([gate, note],
+            [new(RuleId.CreateKnown(14), CaseId.CreateKnown("D5-T0010"), text),
+             new(RuleId.CreateKnown(7), CaseId.CreateKnown("D5-T0011"), "")],
+            [gate.RuleId, note.RuleId], [RuleId.CreateKnown(15)]);
+        ImmutableArray<Diagnostic> plane = [
+            new(RuleId.CreateKnown(29), text, DisplaySeverity.Error, AdmissionEffect.Block, "", text),
+            Finding(29, AdmissionEffect.Observe, text, "last")];
+        var expected = JsonSerializer.Serialize(new
+        {
+            executed = rules.ExecutedRules.Select(id => id.Value),
+            skipped = rules.SkippedRules.Select(id => id.Value),
+            deferred = rules.DeferredRules,
+            diagnostics = rules.Diagnostics.AddRange(plane),
+        }) + "\n";
+        var result = Render(new RuleExecutionOutcome.Completed(rules), plane, report: true);
+        Assert.Equal(3, result.ExitCode);
+        Assert.Empty(result.Error);
+        Assert.Equal(Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(result.Output));
+
+        var renderPlane = StageMethod<Func<ImmutableArray<Diagnostic>, string>>("RenderPlaneObservations");
+        Assert.Empty(renderPlane(default));
+        Assert.Empty(renderPlane([]));
+        var expectedPlane = JsonSerializer.Serialize(new { diagnostics = plane }) + "\n";
+        Assert.Equal(Encoding.UTF8.GetBytes(expectedPlane), Encoding.UTF8.GetBytes(renderPlane(plane)));
+    }
+
+    [Fact]
     public void BlockingLinePreservesUtf16AndOnlyNormalizesRecognizedBreaks()
     {
         var finding = Finding(3, AdmissionEffect.Block, "p\U00010000",
