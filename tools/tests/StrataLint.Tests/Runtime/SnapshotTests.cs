@@ -6,6 +6,39 @@ namespace StrataLint.Tests;
 
 public sealed class SnapshotTests
 {
+    [Theory]
+    [InlineData("docs/develop/theory/x", true, true, true)]
+    [InlineData("docs/develop/theory", false, false, false)]
+    [InlineData("Docs/develop/theory/x", false, false, false)]
+    [InlineData("Meta/Digestion/atoms/raw.bin", false, true, false)]
+    [InlineData("Meta/Digestion/backfill/x", false, true, false)]
+    [InlineData("Meta/BACKFILL.yaml", false, true, false)]
+    [InlineData("Meta/BACKFILL.yaml\n", false, false, false)]
+    [InlineData("Library/x.md", false, false, false)]
+    public void HistoricalPathsDistinguishBodyProjectionFromOpacity(
+        string value, bool theory, bool auxiliary, bool opaque)
+    {
+        var path = RepoPath.CreateKnown(value);
+        Assert.Equal(theory, HistoricalTheoryPaths.IsTheoryDocument(path));
+        Assert.Equal(auxiliary, HistoricalTheoryPaths.IsAuxiliaryData(path));
+        Assert.Equal(opaque, HistoricalTheoryPaths.IsOpaque(path));
+    }
+
+    [Theory]
+    [InlineData(64, 'f', "", true)]
+    [InlineData(64, '0', "\n", true)]
+    [InlineData(64, 'a', "\r\n", false)]
+    [InlineData(64, 'a', "\n\n", false)]
+    [InlineData(63, 'a', "", false)]
+    [InlineData(65, 'a', "", false)]
+    [InlineData(64, 'F', "", false)]
+    public void HistoricalAtomPreservesDigestEndAnchor(int length, char digit, string end, bool opaque)
+    {
+        var path = RepoPath.CreateKnown("Meta/Digestion/atoms/sha256/" + new string(digit, length) + end);
+        Assert.True(HistoricalTheoryPaths.IsAuxiliaryData(path));
+        Assert.Equal(opaque, HistoricalTheoryPaths.IsOpaque(path));
+    }
+
     private const string Header = "/- GID: D5/S0/Carrier/Ring\n"
         + "   generality: G\n"
         + "   mirror-B: D5/B/S0/Carrier/Ring\n"

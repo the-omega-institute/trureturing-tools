@@ -24,6 +24,22 @@ internal static class IssuedCoordinates
     internal static bool Enabled => Invoke is not null;
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    private delegate uint HistoricalPath(string value, int length);
+
+    private static readonly Lazy<HistoricalPath> History = new(() =>
+    {
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        return Marshal.GetDelegateForFunctionPointer<HistoricalPath>(
+            NativeLibrary.GetExport(library, "trureturing_historical_path_v1"));
+    });
+
+    internal static uint HistoricalKind(string path)
+    {
+        var kind = History.Value(path, path.Length);
+        return kind <= 3 ? kind : throw new InvalidDataException("invalid native historical path result");
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
     private delegate uint SemanticPath(uint operation, string value, int length);
 
     private static readonly Lazy<SemanticPath> Semantic = new(() =>
