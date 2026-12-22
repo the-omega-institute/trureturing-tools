@@ -420,6 +420,7 @@ internal static partial class RepositoryRules
 
     private static ImmutableArray<RuleFinding> Domains(CurrentRuleContext context)
     {
+        if (IssuedCoordinates.Enabled) return IssuedDomains.Findings(context);
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
         foreach (var path in context.Current.Files.Keys)
         {
