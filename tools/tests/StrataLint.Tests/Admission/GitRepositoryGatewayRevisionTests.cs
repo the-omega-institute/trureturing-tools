@@ -909,6 +909,79 @@ public sealed class GitRepositoryGatewayRevisionTests
         Assert.Contains("40-hex", exception.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("HEAD")]
+    [InlineData("012345678901234567890123456789012345678")]
+    [InlineData(FirstOid + "0")]
+    [InlineData(FirstOid + "0123456789abcdef01234567")]
+    [InlineData(FirstOid + "\n")]
+    [InlineData("012345678901234567890123456789012345678g")]
+    [InlineData("012345678901234567890123456789012345678\uFF11")]
+    public void PrepareRejectsMalformedProtectedBaseBeforeGit(string? protectedBase)
+    {
+        using var repository = new TemporaryDirectory();
+        var runner = new PrepareGitProcessRunner("");
+        var gateway = new GitRepositoryGateway(repository.Path, runner, "git");
+
+        var error = Assert.Throws<InvalidOperationException>(() => gateway.Prepare(protectedBase));
+
+        Assert.Equal("delta requires an explicit 40-hex base commit SHA", error.Message);
+        Assert.Empty(runner.Calls);
+    }
+
+    [Fact]
+    public void PrepareStopsWhenProtectedBaseResolvesToAnotherCommit()
+    {
+        using var repository = new TemporaryDirectory();
+        var runner = new PrepareGitProcessRunner("");
+        var gateway = new GitRepositoryGateway(repository.Path, runner, "git");
+
+        var error = Assert.Throws<InvalidOperationException>(() => gateway.Prepare(SecondOid));
+
+        Assert.Equal("base must name the commit itself", error.Message);
+        Assert.Equal(["rev-parse", "--verify", SecondOid + "^{commit}"], Assert.Single(runner.Calls));
+    }
+
+    [Fact]
+    public void PrepareUsesResolvedMixedCaseBaseAndSkipsWorktreeProbeForDirtyIndex()
+    {
+        using var repository = new TemporaryDirectory();
+        const string requested = "aBcDeF0123456789abcdef0123456789abcdef01";
+        const string resolved = "abcdef0123456789abcdef0123456789abcdef01";
+        var runner = new PrepareGitProcessRunner("", " \t" + resolved + "\r\n", worktreeExit: 128);
+        var gateway = new GitRepositoryGateway(repository.Path, runner, "git");
+
+        var prepared = gateway.Prepare(requested);
+
+        Assert.Equal(resolved, prepared.Revision);
+        Assert.Collection(runner.Calls,
+            args => Assert.Equal(["rev-parse", "--verify", requested + "^{commit}"], args),
+            args => Assert.Equal(["rev-parse", "HEAD"], args),
+            args => Assert.Equal(["diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", SecondOid, "--"], args),
+            args => Assert.Equal(["diff", "--name-status", "-z", "-M", "-C", "--find-copies-harder", resolved, "--"], args),
+            args => Assert.Equal(["ls-files", "--others", "--exclude-standard", "-z"], args));
+    }
+
+    [Theory]
+    [InlineData(128, 1)]
+    [InlineData(0, 2)]
+    public void PrepareStopsAtFirstFailedComparisonProbe(int cachedExit, int worktreeExit)
+    {
+        using var repository = new TemporaryDirectory();
+        var runner = new PrepareGitProcessRunner("", cachedExit: cachedExit, worktreeExit: worktreeExit);
+        var gateway = new GitRepositoryGateway(repository.Path, runner, "git");
+
+        var error = Assert.Throws<GitInfrastructureException>(() => gateway.Prepare(FirstOid));
+
+        Assert.Equal(GitCommandFailureKind.NonzeroExit, error.Failure.Kind);
+        Assert.Equal(cachedExit == 0 ? worktreeExit : cachedExit, error.Failure.ExitCode);
+        Assert.Equal(cachedExit == 0 ? new[] { "--verify", "HEAD", "--cached", "--quiet" }
+            : new[] { "--verify", "HEAD", "--cached" }, runner.Calls.Select(args => args[1]));
+        Assert.Equal(runner.Calls[^1], error.Failure.Arguments.ToArray());
+    }
+
     [Fact]
     public void PrepareUsesAncestorProtectedBaseForChanges()
     {
@@ -1251,26 +1324,33 @@ public sealed class GitRepositoryGatewayRevisionTests
         }
     }
 
-    private sealed class PrepareGitProcessRunner(string diffNameStatus) : IGitProcessRunner
+    private sealed class PrepareGitProcessRunner(string diffNameStatus, string verified = FirstOid + "\n",
+        int cachedExit = 1, int worktreeExit = 1) : IGitProcessRunner
     {
+        internal List<string[]> Calls { get; } = [];
+
         public ProcessOutput Run(
             string fileName,
             IReadOnlyList<string> arguments,
             string workingDirectory,
             TimeSpan timeout,
             int maximumOutputBytes = GitRepositoryGateway.DefaultGitOutputBytes,
-            ReadOnlyMemory<byte> standardInput = default) =>
-            arguments[0] switch
+            ReadOnlyMemory<byte> standardInput = default)
+        {
+            Calls.Add(arguments.ToArray());
+            return arguments[0] switch
             {
                 "rev-parse" when arguments[1] == "HEAD" => Output(SecondOid + "\n"),
                 "status" => Output(string.Empty),
-                "rev-parse" when arguments[1] == "--verify" => Output(FirstOid + "\n"),
+                "rev-parse" when arguments[1] == "--verify" => Output(verified),
                 "merge-base" when arguments[1] == "--is-ancestor" => Output(string.Empty),
-                "diff" when arguments.Contains("--quiet") => new(1, [], []),
+                "diff" when arguments.Contains("--quiet") =>
+                    new(arguments.Contains("--cached") ? cachedExit : worktreeExit, [], []),
                 "diff" => Output(diffNameStatus),
                 "ls-files" => Output(string.Empty),
                 _ => throw new InvalidOperationException("unexpected Git command"),
             };
+        }
 
         private static ProcessOutput Output(string output) =>
             new(0, Encoding.UTF8.GetBytes(output), []);
