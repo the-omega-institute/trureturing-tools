@@ -16,6 +16,7 @@ internal static partial class RepositoryRules
         changes.Paths.Any(static path => !IsCapacityExcluded(path.Value));
 
     private static bool HeartsAffected(DeltaRuleContext context) =>
+        IssuedCoordinates.Enabled ? IssuedHeartsDelta.Affected(context) :
         Changed(context, static path =>
             path is HeartsPath or HeartsAuthorizationLedger.Path
             || FrozenStatePath.IsUnderRoot(path)

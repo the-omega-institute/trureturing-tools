@@ -328,6 +328,80 @@ public sealed class RuleEngineTests
     }
 
     [Fact]
+    public void Sl019TraversalKeepsOrdinalDuplicatesAndResumesSiblingsAfterStops()
+    {
+        var messages = LedgerMessages("Evidence/D5/S0/Carrier/Result.run.json", """
+            [
+              {"z":0,"case_id":false,"failure":true},
+              {"a":{"case":false,"failure":true},"type":"failure"},
+              {"a.b":[{"failure":true}],"a.b":{"failure":true}},
+              {"\uD800\uDC00":{"failure":true},"\uE000":0},
+              {"\uE000":0,"\uD800\uDC00":1}
+            ]
+            """);
+        Assert.Equal<string>([
+            "object keys are not sorted at $[0]", "unknown anomaly-bearing schema at $[1]",
+            "unledgered anomaly at $[2].a.b[0]", "unledgered anomaly at $[2].a.b",
+            "unledgered anomaly at $[3].\U00010000",
+            "object keys are not sorted at $[4]",
+        ], messages);
+    }
+
+    [Fact]
+    public void Sl019TraversalLooksUpTheLastCaseIdAndFallsBackOnlyOnAbsence()
+    {
+        var messages = LedgerMessages("Unknown/cases.json", """
+            [
+              {"failure":true,"case":false,"case_id":42,"case_id":"D5-T0097"},
+              {"failure":true,"case":"D5-T0097"},
+              {"failure":true,"case":"D5-T0097","case_id":null,"child":{"failure":true}},
+              {"failure":true,"case":"D5-T0097","case_id":"D5-T9999"},
+              {"kind":"failure","state":"resolved","case_id":{},"resolution":{"failure":true},"b":{"failure":true}}
+            ]
+            """);
+        Assert.Equal<string>([
+            "unledgered anomaly at $[2]", "unledgered anomaly at $[2].child",
+            "unledgered anomaly at $[3]", "unledgered anomaly at $[4].b",
+        ], messages);
+    }
+
+    [Theory]
+    [InlineData("""{"z":0,"a":1,"\uD800":2}""")]
+    [InlineData("""{"case":"D5-T0097","case_id":false,"failure":true}""")]
+    [InlineData("""{"case":[],"failure":true}""")]
+    public void Sl019TraversalPreservesFirstReadFailureAndRecovers(string json)
+    {
+        const string path = "Evidence/D5/S0/Carrier/Result.run.json";
+        Assert.Throws<InvalidOperationException>(() => LedgerMessages(path, json));
+        Assert.Empty(LedgerMessages(path, """{"case":"D5-T0097","failure":true}"""));
+    }
+
+    [Fact]
+    public void Sl019TraversalKeepsYamlAndEmbeddedStringLocations()
+    {
+        var messages = LedgerMessages("Unknown/ledger.yaml", """
+            records:
+              - case_id: D5-T0097
+                failure: true
+              - note: '{"z":1,"a":{"failure":true}}'
+              - type: exception
+            """);
+        Assert.Equal<string>([
+            "unledgered anomaly at $.records[1].note.a",
+            "unknown anomaly-bearing schema at $.records[2]",
+        ], messages);
+    }
+
+    private static string[] LedgerMessages(string path, string payload)
+    {
+        var fixture = new RuleFixture();
+        fixture.AddTask("D5/X_Frontier/FreeProseTask.lean", "D5/X_Frontier/FreeProseTask", "D5-T0097");
+        fixture.Files[path] = payload + "\n";
+        return RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(19), fixture.Build().CurrentFacts)
+            .Diagnostics.Where(item => item.Path == path).Select(item => item.Message).ToArray();
+    }
+
+    [Fact]
     public void Sl019ClassifiesBeforeDescendingAndPreservesTheFirstMatchingField()
     {
         const string path = "Unknown/classification.json";
