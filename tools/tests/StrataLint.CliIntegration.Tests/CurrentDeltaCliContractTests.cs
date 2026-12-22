@@ -12,6 +12,37 @@ namespace StrataLint.CliIntegration.Tests;
 public sealed class CurrentDeltaCliContractTests
 {
     [Theory]
+    [InlineData("\0", "empty path in manifest: ")]
+    [InlineData("a\0\0", "empty path in manifest: ")]
+    [InlineData("\0a", "expected a NUL-terminated path manifest: ")]
+    [InlineData("a\0\0b", "expected a NUL-terminated path manifest: ")]
+    public void ManifestFailuresPrecedeExpansionAndReportCapture(string content, string message)
+    {
+        using var fixture = new TemporaryDirectory();
+        var path = Path.Combine(fixture.Path, "manifest");
+        File.WriteAllText(path, content);
+        Assert.Equal(message + path, Assert.Throws<InvalidDataException>(() =>
+            ScopedAdmissionReports.ChangedPaths(fixture.Path, path, null)).Message);
+        Assert.Equal(message + path, Assert.Throws<InvalidDataException>(() =>
+            ScopedAdmissionReports.Read(fixture.Path, null!, [], path, null)).Message);
+    }
+
+    [Fact]
+    public void ManifestPreservesUtf8PriorityAndDuplicateReportChecks()
+    {
+        using var fixture = new TemporaryDirectory();
+        var path = Path.Combine(fixture.Path, "manifest");
+        File.WriteAllBytes(path, [0, 0xff]);
+        Assert.Throws<DecoderFallbackException>(() =>
+            ScopedAdmissionReports.ChangedPaths(fixture.Path, path, null));
+        File.WriteAllText(path, "");
+        Assert.Empty(ScopedAdmissionReports.Read(fixture.Path, null!, [], path, null).Files);
+        File.WriteAllText(path, "\U0001F680\0./\U0001F680\0");
+        Assert.Equal("duplicate artifact in scoped report manifest", Assert.Throws<InvalidDataException>(() =>
+            ScopedAdmissionReports.Read(fixture.Path, null!, [], path, null)).Message);
+    }
+
+    [Theory]
     [InlineData("check-current", false)]
     [InlineData("check-delta", true)]
     public void StandaloneChecksRequireAnExplicitInputAndRejectMixedOrRetiredArguments(string command, bool delta)
