@@ -432,6 +432,63 @@ public sealed class SourcePrerequisiteCliTests
     }
 
     [Fact]
+    public void SourceRejectsInvalidArgumentsBeforeRepositoryAccess()
+    {
+        var gateway = new FakeRepositoryGateway(RawChangeSet.Create([]), null, null);
+        var environment = new ProductionCliEnvironment("/fixture", gateway, new FakeLeanReportSource(null));
+        string[][] invalid =
+        [
+            [], ["--CURRENT"], ["--current", "--protected-base"],
+            ["--delta", "--protected-base", "base"], ["--current", "--scope-base", "base"],
+            ["--current", "--protected-base", "base", "--extra"],
+        ];
+        foreach (var arguments in invalid)
+            Assert.Equal(new ExplicitCommandResult(2, "",
+                "INFRASTRUCTURE_FAILURE USAGE: StrataLint check-source --current [--protected-base SHA]\n"),
+                environment.CheckSource(arguments));
+        Assert.Equal(0, gateway.ReadCount);
+        Assert.Equal(0, gateway.PrepareCount);
+    }
+
+    [Theory]
+    [InlineData(true, "current read")]
+    [InlineData(false, "baseline read")]
+    public void SourceReadsCurrentThenPreparedRevisionBeforeDecoding(bool failCurrent, string failure)
+    {
+        var gateway = new FakeRepositoryGateway(RawChangeSet.Create(["bad.txt"]), null, null,
+            currentReader: () => failCurrent ? throw new IOException("current read")
+                : RawRepositorySnapshot.Create([new RawRepositoryEntry("bad.txt", [0xff])]),
+            revisionReader: _ => throw new IOException("baseline read"), addSourcePolicy: false);
+        var environment = new ProductionCliEnvironment("/fixture", gateway, new FakeLeanReportSource(null));
+
+        var result = environment.CheckSource(["--current", "--protected-base", "not-a-sha"]);
+
+        Assert.Equal(new ExplicitCommandResult(2, "", $"INFRASTRUCTURE_FAILURE {failure}\n"), result);
+        Assert.Equal(1, gateway.ReadCurrentCount);
+        Assert.Equal(failCurrent ? 0 : 1, gateway.PrepareCount);
+        if (failCurrent) Assert.Empty(gateway.ReadRevisionCalls);
+        else Assert.Equal("baseline", Assert.Single(gateway.ReadRevisionCalls));
+    }
+
+    [Theory]
+    [InlineData(false, "INFRASTRUCTURE_FAILURE Repository file must be strict UTF-8: bad.txt.\n")]
+    [InlineData(true, "candidate FILEMAP is unavailable\n")]
+    public void SourcePlaneFailurePrecedesDecodeOnlyWithProtectedBase(bool delta, string error)
+    {
+        var current = RawRepositorySnapshot.Create([new RawRepositoryEntry("bad.txt", [0xff])]);
+        var gateway = new FakeRepositoryGateway(RawChangeSet.Create(["bad.txt"]), current,
+            RawRepositorySnapshot.Create([]), addSourcePolicy: false);
+        var environment = new ProductionCliEnvironment("/fixture", gateway, new FakeLeanReportSource(null));
+
+        var result = environment.CheckSource(delta ? ["--current", "--protected-base", new string('a', 40)] : ["--current"]);
+
+        Assert.Equal(new ExplicitCommandResult(2, "", error), result);
+        Assert.Equal(1, gateway.ReadCurrentCount);
+        Assert.Equal(delta ? 1 : 0, gateway.PrepareCount);
+        Assert.Equal(delta ? 2 : 1, gateway.ReadCount);
+    }
+
+    [Fact]
     public void SourceKeepsInputAndPolicyFailuresSeparateFromRuleRejection()
     {
         var fixture = new RuleFixture();
