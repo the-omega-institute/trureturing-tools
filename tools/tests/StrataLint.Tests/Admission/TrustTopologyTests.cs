@@ -56,17 +56,68 @@ public sealed class TrustTopologyTests
     };
 
     [Theory]
-    [InlineData(BootstrapGatePath, true)]
-    [InlineData(BlueprintSourcePath, true)]
-    [InlineData(BlueprintProjectionPath, false)]
-    public void DeclarativeProtectionPolicyPreservesTheExistingPredicate(
-        string rawPath,
-        bool expected)
+    [InlineData(BootstrapGatePath, "Tools/StrataLint.Engine/Admission/BootstrapGate.cs")]
+    [InlineData("Meta/FILEMAP.toml", "Meta/filemap.toml")]
+    [InlineData("Meta/domains.yaml", "other/Meta/domains.yaml")]
+    [InlineData("D5/Hearts.lean", "Hearts.lean")]
+    [InlineData("D5/X_Assumptions/A.lean", "D5/X_AssumptionsExtra/A.lean")]
+    [InlineData("mEtA/gOlDeN/state.json", "Meta/golden-old/state.json")]
+    [InlineData("D5/\u6570/GOLDEN/x", "Golden/x")]
+    [InlineData("Build.sln", "Build.SLN")]
+    [InlineData("Build.slnx", "Build.slnx.bak")]
+    [InlineData("src/\U0001F4E6.csproj", "src/a.Csproj")]
+    [InlineData(BlueprintSourcePath, BlueprintProjectionPath)]
+    [InlineData("Makefile", "src/Makefile")]
+    [InlineData("global.json", "Global.json")]
+    [InlineData("Directory.Build.custom", "Directory.Builder.props")]
+    [InlineData("Directory.Packages.targets", "src/Directory.Packages.props")]
+    [InlineData("src/mypackages.lock.json", "src/Packages.lock.json")]
+    [InlineData("src/myNUGET.cOnFiG", "src/NuGet.Conf\u0130g")]
+    [InlineData("lean-toolchain", "lean-toolchain.old")]
+    [InlineData("lakefile.toml", "lakefile.lean")]
+    [InlineData("lake-manifest.json", "src/lake-manifest.json")]
+    [InlineData(".github/CODEOWNERS", ".github/codeowners")]
+    [InlineData(".github/workflows/nested/check.yml", ".github/workflows-old/check.yml")]
+    [InlineData(".github/scripts/check", ".github/Scripts/check")]
+    public void DeclarativeProtectionPolicyPreservesTheExistingPredicate(string hit, string miss)
     {
-        var path = Assert.IsType<RepoPath>(RepoPath.TryCreate(rawPath, out var parsed) ? parsed : null);
+        var positive = RawChangeSet.Create([hit]);
+        var negative = RawChangeSet.Create([miss]);
+        Assert.True(BootstrapProtectionPolicy.IsProtected(positive.Paths[0]));
+        Assert.False(BootstrapProtectionPolicy.IsProtected(negative.Paths[0]));
+        Assert.True(BootstrapGate.IsProtected(positive.Paths[0]));
+        Assert.False(BootstrapGate.IsProtected(negative.Paths[0]));
 
-        Assert.Equal(expected, BootstrapProtectionPolicy.IsProtected(path));
-        Assert.Equal(expected, BootstrapGate.IsProtected(path));
+        var required = Assert.IsType<BootstrapOutcome.ProtectedSurfaceVerificationRequired>(
+            BootstrapGate.Evaluate(positive));
+        Assert.Equal(hit, Assert.Single(required.ChangeSet.Paths).Value);
+        Assert.IsType<BootstrapOutcome.Clear>(BootstrapGate.Evaluate(negative));
+    }
+
+    [Fact]
+    public void EmptyChangeSetProducesClearCapability()
+    {
+        var clear = Assert.IsType<BootstrapOutcome.Clear>(BootstrapGate.Evaluate(RawChangeSet.Create([])));
+        Assert.NotNull(clear.Capability);
+    }
+
+    [Fact]
+    public void GateKeepsProtectedInputOrderWhileDiagnosticsSortByOrdinalPath()
+    {
+        const string first = "tools/\uE000.csproj";
+        const string last = "tools/\U00010000.sln";
+        var changes = RawChangeSet.CreateWithKinds([
+            (first, RawChangeKind.Deleted),
+            (BlueprintProjectionPath, RawChangeKind.Modified),
+            ("Makefile", RawChangeKind.Copied),
+            (last, RawChangeKind.Added),
+        ]);
+
+        var required = Assert.IsType<BootstrapOutcome.ProtectedSurfaceVerificationRequired>(
+            BootstrapGate.Evaluate(changes));
+        Assert.Equal(new[] { first, "Makefile", last }, required.ChangeSet.Paths.Select(path => path.Value));
+        Assert.Equal(new[] { "Makefile", last, first },
+            BootstrapGate.CreateSl022Diagnostics(required.ChangeSet).Select(item => item.Path));
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 
 namespace StrataLint.Engine;
 
@@ -22,8 +23,28 @@ internal sealed record ProtectionMatcher(
     string Pattern,
     ProtectionComparison Comparison)
 {
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    private delegate uint NativeMatch(string path, int length, string pattern, int size, uint kind, uint comparison);
+
+    private static readonly Lazy<NativeMatch> IssuedMatch = new(() =>
+    {
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        return Marshal.GetDelegateForFunctionPointer<NativeMatch>(
+            NativeLibrary.GetExport(library, "trureturing_bootstrap_match_v1"));
+    });
+
     internal bool Matches(string value)
     {
+        if (IssuedCoordinates.Enabled)
+        {
+            return IssuedMatch.Value(value, value.Length, Pattern, Pattern.Length, (uint)Kind, (uint)Comparison) switch
+            {
+                0 => false,
+                1 => true,
+                _ => throw new InvalidDataException("invalid native bootstrap matcher"),
+            };
+        }
+
         var comparison = Comparison is ProtectionComparison.Ordinal
             ? StringComparison.Ordinal
             : StringComparison.OrdinalIgnoreCase;
