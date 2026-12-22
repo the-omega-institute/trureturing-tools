@@ -375,6 +375,66 @@ public sealed class RuleEngineTests
         Assert.Equal("Blueprint Scribe source has no matching .md projection", diagnostic.Message);
     }
 
+    [Fact]
+    public void Sl025CurrentUsesOrdinalStemsAndLeavesProtectedSourcesToDelta()
+    {
+        var fixture = new RuleFixture();
+        string[] missing = ["Blueprint/.md", "Blueprint/A.md", "Blueprint/A!.md",
+            "Blueprint/Nested/Name.md", "Blueprint/\U00010000.md", "Blueprint/\uE000.md"];
+        foreach (var path in missing.Reverse()) fixture.Files[path] = "";
+        fixture.Files["Blueprint/Nested/name.scribe.cs"] = "";
+        fixture.Files["Blueprint/P.scribe.cs.md"] = "";
+        fixture.Files["Blueprint/P.scribe.cs.scribe.cs"] = "";
+        fixture.Files["blueprint/Elsewhere.md"] = "";
+        fixture.Files["Blueprint/Ignore.MD"] = "";
+        var current = fixture.BuildForRuleCompatibility(RawChangeSet.Create([])).CurrentFacts;
+        var findings = RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(25), current).Diagnostics;
+        Assert.Equal(missing, findings.Select(item => item.Path));
+        Assert.All(findings, item => Assert.Equal(AdmissionEffect.Block, item.AdmissionEffect));
+    }
+
+    [Fact]
+    public void Sl025DeltaKeepsCandidateOrderAndOnlyExemptsChangedCandidateOnlyGrowth()
+    {
+        var fixture = new RuleFixture();
+        const string fresh = "Blueprint/New.scribe.cs";
+        const string copied = "Blueprint/Copy.scribe.cs";
+        const string unlisted = "Blueprint/Unlisted.scribe.cs";
+        const string existing = "Blueprint/Old.scribe.cs";
+        foreach (var path in new[] { fresh, copied, unlisted, existing }) fixture.Files[path] = "";
+        fixture.Baseline[existing] = "";
+        fixture.Files.Remove(RuleFixture.BlueprintPath);
+        var changes = RawChangeSet.CreateWithKinds([
+            (fresh, RawChangeKind.Added), (copied, RawChangeKind.Copied),
+            (existing, RawChangeKind.Copied), (RuleFixture.BlueprintPath, RawChangeKind.Deleted)]);
+        var ordinary = fixture.BuildForRuleCompatibility(changes);
+        var revised = DeltaRuleContext.Create(ordinary.Current, ordinary.Baseline, ordinary.Policy,
+            ordinary.Lean, changes, ordinary.MetaEvaluation,
+            ruleInputChanges: RawChangeSet.Create(["tools/StrataLint.Engine/Rules/RepositoryRules.cs"]));
+
+        Check(ordinary, [existing, RuleFixture.BlueprintSourcePath]);
+        Check(revised, [existing, unlisted, RuleFixture.BlueprintSourcePath]);
+        static void Check(DeltaRuleContext context, string[] expected)
+        {
+            var result = RuleCatalog.Default.EvaluateDeltaSingle(RuleId.CreateKnown(25), context).Diagnostics;
+            Assert.Equal(context.Current.Files.Keys.Select(x => x.Value).Where(expected.Contains),
+                result.Select(x => x.Path));
+        }
+    }
+
+    [Theory]
+    [InlineData("Blueprint/.scribe.cs", RawChangeKind.Copied, true)]
+    [InlineData("Blueprint/Vanished.md", RawChangeKind.Deleted, true)]
+    [InlineData("Blueprint/Vanished.MD", RawChangeKind.Deleted, false)]
+    [InlineData("blueprint/Elsewhere.scribe.cs", RawChangeKind.Added, false)]
+    public void Sl025DeltaTriggerUsesRawPathsEvenWhenAbsent(string path, RawChangeKind kind, bool selected)
+    {
+        var context = new RuleFixture().BuildForRuleCompatibility(RawChangeSet.CreateWithKinds([(path, kind)]));
+        var result = Assert.IsType<RuleExecutionOutcome.Completed>(AdmissionPipeline.CheckDelta(context)).Capability;
+        Assert.Equal(selected, result.ExecutedRules.Contains(RuleId.CreateKnown(25)));
+        Assert.DoesNotContain(result.Diagnostics, item => item.RuleId == RuleId.CreateKnown(25));
+    }
+
     private static ImmutableArray<Diagnostic> EvaluateSl025(RuleFixture fixture)
     {
         Assert.True(RuleId.TryCreate("SL-025", out var ruleId));

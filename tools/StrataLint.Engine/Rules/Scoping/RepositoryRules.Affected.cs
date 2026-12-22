@@ -38,6 +38,7 @@ internal static partial class RepositoryRules
         context.Changes.Paths.Any(BootstrapGate.IsProtected);
 
     private static bool BlueprintSkeletonAffected(DeltaRuleContext context) =>
+        IssuedCoordinates.Enabled ? IssuedBlueprintStems.Affected(context.Changes) :
         Changed(context, static path =>
             path.StartsWith("Blueprint/", StringComparison.Ordinal)
             && (path.EndsWith(".md", StringComparison.Ordinal)
