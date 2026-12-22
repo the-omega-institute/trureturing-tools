@@ -115,8 +115,75 @@ internal static partial class RepositoryRules
     private static bool ScribeDefinitionScoped(
         RepositoryFile artifact,
         RuleApplicabilityContext context) =>
-        artifact.Path.Value.StartsWith("Blueprint/", StringComparison.Ordinal)
-        && artifact.Path.Value.EndsWith(".scribe.cs", StringComparison.Ordinal);
+        IssuedCoordinates.Enabled ? IssuedDescribe.AppliesTo(artifact.Path)
+            : artifact.Path.Value.StartsWith("Blueprint/", StringComparison.Ordinal)
+                && artifact.Path.Value.EndsWith(".scribe.cs", StringComparison.Ordinal);
+}
+
+internal static class IssuedDescribe
+{
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Emit(nint message, int length);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Evaluate([In] nint[] fields, [In] int[] lengths, int count,
+        int required, int failed, Emit? emit);
+
+    private static readonly Lazy<Evaluate> Rule = new(() =>
+        Marshal.GetDelegateForFunctionPointer<Evaluate>(NativeLibrary.GetExport(
+            NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+            "trureturing_describe_latex_v1")));
+
+    internal static bool AppliesTo(RepoPath path) =>
+        Invoke([path.Value], false, false, null) switch
+        {
+            0 => false,
+            1 => true,
+            _ => throw new InvalidDataException("invalid native Describe scope"),
+        };
+
+    internal static ImmutableArray<RuleFinding> Findings(VerifiedScribeEmissions emissions)
+    {
+        var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+        foreach (var item in emissions.DescribeLatexRecords)
+        {
+            // Keep the shared validator and its exception for invalid kinds.
+            var required = ScribeDescribeContract.RequiresLatex(item.Kind);
+            ExceptionDispatchInfo? failure = null;
+            var before = findings.Count;
+            var result = Invoke([item.NodeId, item.FormulaProvenance ?? string.Empty],
+                required, item.ProjectionFailureReason is not null, Add);
+            failure?.Throw();
+            if (result is not (0 or 1) || result != findings.Count - before)
+                throw new InvalidDataException("invalid native Describe result");
+
+            int Add(nint message, int length)
+            {
+                if (failure is not null) return -1;
+                try
+                {
+                    if (message == 0 || length < 0 || findings.Count != before)
+                        throw new InvalidDataException("invalid native Describe finding");
+                    findings.Add(new RuleFinding(item.DefinitionPath,
+                        Marshal.PtrToStringUni(message, length), AdmissionEffect.Block));
+                    return 0;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
+        return findings.ToImmutable();
+    }
+
+    private static int Invoke(string[] fields, bool required, bool failed, Emit? emit)
+    {
+        var lengths = fields.Select(field => field.Length).ToArray();
+        return IssuedPaths.WithPointers(fields, pointers =>
+            Rule.Value(pointers, lengths, fields.Length, required ? 1 : 0, failed ? 1 : 0, emit));
+    }
 }
 
 internal static class IssuedDomains
