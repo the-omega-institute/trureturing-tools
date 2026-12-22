@@ -152,9 +152,6 @@ internal static partial class RepositoryPathPolicy
 
     private static bool IsCanonicalBlueprintDefinitionSource(string path)
     {
-        if (IssuedCoordinates.Enabled)
-            return IssuedCoordinates.BlueprintKind(path) == 3;
-
         const string suffix = ".scribe.cs";
         if (!path.StartsWith("Blueprint/D5/", StringComparison.Ordinal)
             || !path.EndsWith(suffix, StringComparison.Ordinal))
@@ -194,9 +191,6 @@ internal static partial class RepositoryPathPolicy
 
     private static string InferParseFailure(string path, string label)
     {
-        if (IssuedCoordinates.Enabled)
-            return IssuedCoordinates.InferredReason(path);
-
         var fileName = path[(path.LastIndexOf('/') + 1)..];
         var module = fileName.Split('.')[0];
         if (!CamelPattern.IsMatch(module) && label is "formal" or "Evidence")

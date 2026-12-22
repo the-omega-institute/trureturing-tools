@@ -175,6 +175,51 @@ public sealed class TypeModelTests
             }));
         Assert.Same(failure, thrown);
         Assert.Equal(new[] { a, b, c, a, b, c }.Take(stopAt), visited);
+
+        visited.Clear();
+        var recovered = RepositoryPathPolicy.Evaluate(snapshot, Policy(), descriptor, path =>
+        {
+            visited.Add(path);
+            return path == c;
+        });
+        Assert.Equal(new[] { a, b, c, a, b, c }, visited);
+        Assert.Equal(new[] { b, c }, recovered.Select(issue => issue.Path));
+    }
+
+    [Fact]
+    public void ScalarAndOrderedChecksKeepEntryFailuresAheadOfCoordinateFailures()
+    {
+        var map = TestFileMap.Canonical
+            .Replace("Generated/**", "Evidence/D5/**", StringComparison.Ordinal)
+            .Replace("\"D5/**\"", "\"D5/S0/**\"", StringComparison.Ordinal);
+        var policy = PolicyLoadAssert.Accepted(RepositoryPolicyLoader.Load(
+            Encoding.UTF8.GetBytes(map), Encoding.UTF8.GetBytes(TestFileMap.Domains))).Policy;
+        const string bad = "Evidence/D5/S0/Unknown/raw.json";
+        const string external = "Evidence/D5/experiments/D5-X0001.result.json";
+        const string orphan = "Reg/D5/X_Assumptions/Ring.lean";
+        const string formal = "D5/S0/Carrier/Algebra/Ring.lean";
+        const string definition = "Blueprint/D5/S0/Carrier/Algebra/Ring.scribe.cs";
+        const string unknown = "D5/S0/Unknown/Ring.lean";
+        Assert.Equal(2, policy.Manifest.Match(bad).Length);
+        Assert.Equal(2, policy.Manifest.Match(external).Length);
+        Assert.Empty(policy.Manifest.Match("D5/X_Assumptions/Ring.lean"));
+        var descriptor = new RuleDescriptor(RuleId.CreateKnown(15), "paths\uD800", (DisplaySeverity)42,
+            "test", (AdmissionEffect)(-1), RuleLifecycle.Active, null);
+        static Diagnostic Shape(string path, string message) => new(RuleId.CreateKnown(0),
+            "Repository entry shape", DisplaySeverity.Error, AdmissionEffect.Block, path, message);
+        Diagnostic[] expected = [
+            new(descriptor.Id, descriptor.Title, descriptor.DisplaySeverity, descriptor.AdmissionEffect,
+                unknown, "path is outside the FILEMAP Evidence policy or controlled domain vocabulary"),
+            Shape(bad, "path must match exactly one FILEMAP entry; matches=2"),
+            Shape(external, RepositoryPathPolicy.ExperimentalMaterialsMessage),
+            Shape(orphan, "noncanonical Reg declaration artifact"),
+        ];
+        var snapshot = PathSnapshot(orphan, external, definition, bad, formal, unknown);
+        Assert.Equal(expected, RepositoryPathPolicy.Evaluate(snapshot, policy, descriptor));
+        Assert.Equal(expected, RepositoryPathPolicy.EvaluatePathFindings(snapshot, policy, descriptor));
+        foreach (var item in expected)
+            Assert.Equal(new RepositoryPathIssue(item.RuleId, item.Path, item.Message),
+                RepositoryPathPolicy.Validate(RepoPath.CreateKnown(item.Path), policy));
     }
 
     [Fact]
