@@ -122,6 +122,9 @@ internal static partial class RepositoryRules
         ArgumentNullException.ThrowIfNull(protectedBase);
         ArgumentNullException.ThrowIfNull(candidate);
 
+        if (IssuedGitInventory.Releases)
+            return IssuedTopology(protectedBase, candidate);
+
         var baseGraph = BuildDebtGraph(protectedBase);
         var candidateGraph = BuildDebtGraph(candidate);
         var baseDebt = baseGraph.Debt.ToHashSet();
@@ -140,19 +143,26 @@ internal static partial class RepositoryRules
         var strictReductionSatisfied = !requiresStrictReduction
             || candidateDebt.IsProperSubsetOf(baseDebt);
         var accepted = candidateDebtIsContained && strictReductionSatisfied;
+        return TopologyResult(accepted, requiresStrictReduction, baseGraph.Debt, candidateGraph.Debt, introduced, removed);
+    }
+
+    private static TestProjectTopologyResult TopologyResult(bool accepted, bool requiresStrictReduction,
+        ImmutableArray<TestProjectTopologyDebt> before, ImmutableArray<TestProjectTopologyDebt> after,
+        ImmutableArray<TestProjectTopologyDebt> introduced, ImmutableArray<TestProjectTopologyDebt> removed)
+    {
         var message = accepted
             ? requiresStrictReduction
-                ? $"candidate debt strictly contracts from {baseDebt.Count} to {candidateDebt.Count}"
-                : $"candidate debt remains within the {baseDebt.Count}-identity protected-base set"
-            : !candidateDebtIsContained
+                ? $"candidate debt strictly contracts from {before.Length} to {after.Length}"
+                : $"candidate debt remains within the {before.Length}-identity protected-base set"
+            : !introduced.IsEmpty
                 ? $"candidate introduces topology debt: {Format(introduced)}"
                 : "candidate touches inherited topology debt without strictly reducing it";
 
         return new TestProjectTopologyResult(
             accepted,
             requiresStrictReduction,
-            baseGraph.Debt,
-            candidateGraph.Debt,
+            before,
+            after,
             introduced,
             removed,
             message);
@@ -162,7 +172,60 @@ internal static partial class RepositoryRules
         TestProjectTopologySnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        if (IssuedGitInventory.Releases)
+            return IssuedTopology(snapshot, new TestProjectTopologySnapshot([])).BaseDebt;
         return BuildDebtGraph(snapshot).Debt;
+    }
+
+    private sealed record TopologyResponse(bool Accepted, bool Strict, int[][] Base, int[][] Candidate,
+        int[][] Introduced, int[][] Removed);
+
+    private static TestProjectTopologyResult IssuedTopology(TestProjectTopologySnapshot baseline,
+        TestProjectTopologySnapshot candidate)
+    {
+        var slots = new Dictionary<string, int>(StringComparer.Ordinal);
+        var identities = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var strings = new List<string>();
+        int Slot(string text)
+        {
+            if (slots.TryGetValue(text, out var existing)) return existing;
+            var index = slots.Count;
+            slots.Add(text, index);
+            strings.Add(text);
+            return index;
+        }
+        int[] Name(string text)
+        {
+            identities.TryAdd(text, identities.Count);
+            return [Slot(text), identities[text]];
+        }
+        object[] Projects(TestProjectTopologySnapshot snapshot)
+        {
+            var projects = snapshot.Projects.OrderBy(p => p.Path, StringComparer.Ordinal).ToArray();
+            // Preserve the original duplicate path exception before building edges.
+            _ = projects.ToDictionary(p => p.Path, StringComparer.Ordinal);
+            return projects.Select(p =>
+            {
+                var row = p.Registration;
+                return (object)new
+                {
+                    path = Slot(p.Path), content = Slot(p.Content), assembly = Name(row.Assembly), role = row.Role,
+                    owner = row.Owner is null ? null : new object[] { Slot(row.Owner.Path), Name(row.Owner.Assembly) },
+                    expected = row.OwnedTestAssembly is null ? null : Name(row.OwnedTestAssembly),
+                    references = row.References.Select(Slot).ToArray(),
+                };
+            }).ToArray();
+        }
+        var result = IssuedGitInventory.Topology<TopologyResponse>(new
+        {
+            baseline = Projects(baseline), candidate = Projects(candidate),
+        });
+        string[] kinds = [DuplicateProductionIdentity, MissingOwnedProject, OrphanOwnedProject,
+            MissingExpectedProductionReference, ExtraProductionReference, OwnedTestToOwnedTestReference];
+        ImmutableArray<TestProjectTopologyDebt> Rows(int[][] rows) =>
+            Sort(rows.Select(row => new TestProjectTopologyDebt(kinds[row[0]], strings[row[1]], strings[row[2]])));
+        return TopologyResult(result.Accepted, result.Strict, Rows(result.Base), Rows(result.Candidate),
+            Rows(result.Introduced), Rows(result.Removed));
     }
 
     private static DebtGraph BuildDebtGraph(TestProjectTopologySnapshot snapshot)
