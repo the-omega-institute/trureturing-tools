@@ -239,6 +239,10 @@ internal static partial class RepositoryRules
     {
         var evaluator = Environment.GetEnvironmentVariable("TRURETURING_CURRENT_CAPACITY");
         if (evaluator is not null)
+        {
+            if (IssuedCapacity.Paired(evaluator))
+                return InstalledCapacity(evaluator, "delta-capacity",
+                    () => IssuedCapacity.DeltaRequest(current, baseline, changes));
             return InstalledCapacity(evaluator, "delta-capacity", new
             {
                 document = LibraryDocumentLineLimit,
@@ -253,6 +257,7 @@ internal static partial class RepositoryRules
                 }),
                 directories = DeltaDirectories(current, baseline),
             });
+        }
 
         var directories = CapacityPathsByDirectory(current.Files.Keys);
         var baselineDirectories = CapacityPathsByDirectory(baseline.Files.Keys);
