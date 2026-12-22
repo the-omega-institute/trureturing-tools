@@ -476,6 +476,7 @@ internal static partial class RepositoryRules
 
     private static ImmutableArray<RuleFinding> Generality(CurrentRuleContext context)
     {
+        if (IssuedCoordinates.Enabled) return IssuedGenerality.Findings(context);
         var report = context.Lean.Report;
         var headers = FormalFiles(context.Current, report)
             .Select(item => (item.Path, Header: TryHeader(item.File, out var header) ? header : null))
@@ -513,6 +514,7 @@ internal static partial class RepositoryRules
 
     private static ImmutableArray<RuleFinding> Domains(CurrentRuleContext context)
     {
+        if (IssuedCoordinates.Enabled) return IssuedDomains.Findings(context);
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
         foreach (var path in context.Current.Files.Keys)
         {
