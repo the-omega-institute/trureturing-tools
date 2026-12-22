@@ -92,6 +92,91 @@ public sealed partial class FrozenSurfaceRuleTests
     }
 
     [Fact]
+    public void Sl008SeparatesScopeFromDirectChangesAndProducerInputs()
+    {
+        var seed = new RuleFixture().BuildScopeProbe(RawChangeSet.Create([]));
+        var scope = RuleApplicabilityContext.Create(seed.Current, seed.Policy);
+        var rule = RepositoryRules.CreateRegistrations().Single(item => item.Descriptor.Id == RuleId.CreateKnown(8)).Rule;
+        bool Affected(RawChangeSet changes, RawChangeSet inputs) => rule.IsAffectedBy(DeltaRuleContext.Create(
+            seed.Current, seed.Baseline, seed.Policy, seed.Lean, changes, seed.MetaEvaluation, ruleInputChanges: inputs));
+
+        foreach (var (name, applies, direct) in new[]
+        {
+            (RuleFixture.HeartsPath, true, true),
+            (HeartsAuthorizationLedger.Path, false, true),
+            ("D5/X_Frontier/hearts.lean", false, true),
+            ("D5/.lean", false, true),
+            ("D5/Test.Lean", false, false),
+            ("D5X/Test.lean", false, false),
+            ("Golden/Frozen/state", false, false),
+            ("Golden/Frozen/stateful/Foo.lean.json", false, false),
+            ("Golden/Frozen/state/\ud800.txt", true, true),
+            ("tools/StrataLint.Cli/Program.cs", false, false),
+        })
+        {
+            var artifact = new RepositoryFile(RepoPath.CreateKnown(name), [255], false, null);
+            Assert.Equal(applies, rule.AppliesTo(artifact, scope));
+            Assert.Equal(direct, Affected(RawChangeSet.Create(["doc/no", name]), seed.Changes));
+        }
+        Assert.False(Affected(seed.Changes, seed.Changes));
+        Assert.True(Affected(seed.Changes, RawChangeSet.Create(["lean-report-inputs.json"])));
+    }
+
+    [Fact]
+    public void Sl008DeltaBlocksBeforeObservingPinsAndUsesTheCurrentFilesOwnBaselineKey()
+    {
+        var seed = new RuleFixture().BuildScopeProbe(RawChangeSet.Create([]));
+        var a = RepoPath.CreateKnown("Golden/Frozen/state/A.lean.json");
+        var z = RepoPath.CreateKnown("Golden/Frozen/state/Z.lean.json");
+        var alias = RepoPath.CreateKnown("Golden/Frozen/state/Elsewhere.lean.json");
+        RepositoryFile Record(RepoPath key, string pin) =>
+            new(key, FrozenStateRecord.Encode(StatementId.Create(pin)), false, null);
+        var current = seed.Current.Files.SetItem(a, Record(alias, ExpectedChangedFrozenModuleStatementPin))
+            .SetItem(z, Record(z, ExpectedChangedFrozenModuleStatementPin));
+        var baseline = seed.Baseline.Files.SetItem(a, null!)
+            .SetItem(alias, Record(alias, ExpectedFrozenModuleStatementPin))
+            .SetItem(z, Record(z, ExpectedFrozenModuleStatementPin));
+        var changes = RawChangeSet.CreateWithKinds([(z.Value, RawChangeKind.Copied),
+            (a.Value, RawChangeKind.Added), (RuleFixture.HeartsPath, RawChangeKind.Deleted)]);
+        var context = DeltaRuleContext.Create(RepositorySnapshot.Create(current), RepositorySnapshot.Create(baseline),
+            seed.Policy, seed.Lean, changes, seed.MetaEvaluation);
+        var rows = RuleCatalog.Default.EvaluateDeltaSingle(RuleId.CreateKnown(8), context).Diagnostics;
+        Assert.Equal(new[] { RuleFixture.HeartsPath, "frozen state " + alias.Value, "frozen state " + z.Value },
+            rows.Select(item => item.Path));
+        Assert.Equal(AdmissionEffect.Block, rows[0].AdmissionEffect);
+        Assert.Equal(DisplaySeverity.Error, rows[0].DisplaySeverity);
+        Assert.All(rows.Skip(1), item =>
+        {
+            Assert.Equal(AdmissionEffect.Observe, item.AdmissionEffect);
+            Assert.Equal(DisplaySeverity.Warning, item.DisplaySeverity);
+        });
+        Assert.Equal($"FROZEN_PIN_CHANGE selector=A.lean old={ExpectedFrozenModuleStatementPin} "
+            + $"new={ExpectedChangedFrozenModuleStatementPin}", rows[1].Message);
+    }
+
+    [Theory]
+    [InlineData(RawChangeKind.Added)]
+    [InlineData(RawChangeKind.Copied)]
+    [InlineData((RawChangeKind)99)]
+    public void Sl008DeltaSkipsUnreadablePinsButPropagatesOtherReaderFailures(RawChangeKind kind)
+    {
+        var seed = new RuleFixture().BuildScopeProbe(RawChangeSet.Create([]));
+        var path = RepoPath.CreateKnown(FrozenStatePathValue);
+        var changes = RawChangeSet.CreateWithKinds([(RuleFixture.HeartsPath, kind), (path.Value, RawChangeKind.Modified)]);
+        var valid = new RepositoryFile(path, FrozenStateRecord.Encode(StatementId.Create(ExpectedFrozenModuleStatementPin)), false, null);
+        var invalid = new RepositoryFile(path, [255], false, null);
+        ImmutableArray<Diagnostic> Read(RepositoryFile candidate, RepositoryFile old) =>
+            RuleCatalog.Default.EvaluateDeltaSingle(RuleId.CreateKnown(8), DeltaRuleContext.Create(
+                RepositorySnapshot.Create(seed.Current.Files.SetItem(path, candidate)),
+                RepositorySnapshot.Create(seed.Baseline.Files.SetItem(path, old)),
+                seed.Policy, seed.Lean, changes, seed.MetaEvaluation)).Diagnostics;
+        Assert.Empty(Read(invalid, null!));
+        Assert.Empty(Read(valid, invalid));
+        Assert.Throws<ArgumentNullException>("file", () => Read(valid, null!));
+        Assert.Empty(Read(valid, valid));
+    }
+
+    [Fact]
     public void Sl008AllowsUnchangedHearts()
     {
         var fixture = new RuleFixture();
