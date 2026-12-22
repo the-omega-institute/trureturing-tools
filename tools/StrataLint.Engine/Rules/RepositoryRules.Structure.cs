@@ -132,6 +132,15 @@ internal static partial class RepositoryRules
 
     private static ImmutableArray<RuleFinding> RegistrationImportDirection(DeltaRuleContext context)
     {
+        var findings = IssuedCoordinates.Enabled
+            ? IssuedRegistrationImports.Read(context)
+            : RegistrationImportEdges(context);
+        findings.AddRange(RegImplementationBoundary.Evaluate(context));
+        return findings.ToImmutable();
+    }
+
+    private static ImmutableArray<RuleFinding>.Builder RegistrationImportEdges(DeltaRuleContext context)
+    {
         // The candidate report is accepted Lean evidence. Base source comes only from
         // the protected snapshot gateway and is parsed as data, never elaborated.
         var baseline = FormalFiles(context.Baseline)
@@ -188,8 +197,7 @@ internal static partial class RepositoryRules
             }
         }
 
-        findings.AddRange(RegImplementationBoundary.Evaluate(context));
-        return findings.ToImmutable();
+        return findings;
     }
 
     private static bool IsRegistrationImport(string module) =>
@@ -419,6 +427,8 @@ internal static partial class RepositoryRules
     }
 
     private static ImmutableArray<RuleFinding> Badges(CurrentRuleContext context) =>
+        IssuedCoordinates.Enabled && BadgePattern.MatchTimeout == Regex.InfiniteMatchTimeout
+            ? IssuedBadges.Findings(context) :
         context.Current.Files
             .Where(item => IsStatusScope(item.Key.Value)
                 && BadgePattern.IsMatch(item.Value.Text))
@@ -597,6 +607,123 @@ internal static partial class RepositoryRules
         return findings.ToImmutable();
     }
 
+}
+
+internal static class IssuedRegistrationImports
+{
+    private enum Field { BasePath, BaseImport, ReportPath, ReportImport, Scoped, Current, Covered, Equal }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Get(Field field, int index, out nint value);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Emit(int source, nint message, int length, int observe);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Evaluate(Get get, Emit emit);
+
+    private static readonly Lazy<Evaluate> Rule = new(() =>
+        Marshal.GetDelegateForFunctionPointer<Evaluate>(NativeLibrary.GetExport(
+            NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+            "trureturing_registration_imports_v1")));
+
+    internal static ImmutableArray<RuleFinding>.Builder Read(DeltaRuleContext context)
+    {
+        var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+        var paths = new List<RepoPath>();
+        using var files = RepositoryRules.FormalFiles(context.Baseline).GetEnumerator();
+        IEnumerator<KeyValuePair<RepoPath, LeanFileReport>>? rows = null;
+        ImmutableArray<string> imports = default;
+        RepositoryFile? current = null;
+        ExceptionDispatchInfo? failure = null;
+        GCHandle pin = default;
+        int status;
+        try
+        {
+            status = Rule.Value(ReadField, Add);
+        }
+        finally
+        {
+            if (pin.IsAllocated) pin.Free();
+            rows?.Dispose();
+        }
+        failure?.Throw();
+        if (status != 0) throw new InvalidDataException("invalid native registration import result");
+        return findings;
+
+        int ReadField(Field field, int index, out nint value)
+        {
+            value = 0;
+            if (failure is not null) return -2;
+            try
+            {
+                if (pin.IsAllocated) pin.Free();
+                string text;
+                switch (field)
+                {
+                    case Field.BasePath:
+                        if (!files.MoveNext()) return -1;
+                        paths.Add(files.Current.Path);
+                        text = files.Current.Path.Value;
+                        break;
+                    case Field.ReportPath:
+                        rows ??= context.Lean.Report.Files.AsEnumerable().GetEnumerator();
+                        if (!rows.MoveNext()) return -1;
+                        paths.Add(rows.Current.Key);
+                        text = rows.Current.Key.Value;
+                        break;
+                    case Field.BaseImport:
+                    case Field.ReportImport:
+                        // Read only selected rows. Length preserves the default
+                        // ImmutableArray failure of the original Where overload.
+                        if (index == 0)
+                            imports = field == Field.BaseImport
+                                ? LeanSourceCatalog.ParseFileImports(files.Current.File)
+                                : rows!.Current.Value.Imports;
+                        if (index == imports.Length) return -1;
+                        text = imports[index];
+                        break;
+                    case Field.Scoped:
+                        return context.Lean.Report.IsScoped ? 1 : 0;
+                    case Field.Current:
+                        return context.Current.Files.TryGetValue(paths[index], out current) ? 1 : 0;
+                    case Field.Covered:
+                        return context.Lean.Report.Files.ContainsKey(paths[index]) ? 1 : 0;
+                    case Field.Equal:
+                        return current!.RawBytes.AsSpan().SequenceEqual(
+                            context.Baseline.Files[paths[index]].RawBytes.AsSpan()) ? 1 : 0;
+                    default: throw new InvalidDataException("invalid native registration import field");
+                }
+                var length = text.Length;
+                pin = GCHandle.Alloc(text, GCHandleType.Pinned);
+                value = pin.AddrOfPinnedObject();
+                return length;
+            }
+            catch (Exception error)
+            {
+                failure = ExceptionDispatchInfo.Capture(error);
+                return -2;
+            }
+        }
+
+        int Add(int source, nint message, int length, int observe)
+        {
+            if (failure is not null) return -1;
+            try
+            {
+                if ((uint)source >= (uint)paths.Count || message == 0 || length < 0 || observe is not (0 or 1))
+                    throw new InvalidDataException("invalid native registration import finding");
+                findings.Add(new RuleFinding(paths[source].Value, Marshal.PtrToStringUni(message, length),
+                    observe == 1 ? AdmissionEffect.Observe : null));
+                return 0;
+            }
+            catch (Exception error)
+            {
+                failure = ExceptionDispatchInfo.Capture(error);
+                return -1;
+            }
+        }
+    }
 }
 
 internal static class IssuedProofFindings

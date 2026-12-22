@@ -49,9 +49,90 @@ internal static partial class RepositoryRules
 
     private static bool IsStratum(string value) => value is "S0" or "S1" or "S2" or "S3" or "S4";
 
-    private static bool IsStatusScope(string path) => path.StartsWith(
-        new[] { "D5/", "Blueprint/", "Evidence/", "Library/", "Papers/", "Chronicle/" },
-        StringComparison.Ordinal);
+    private static bool IsStatusScope(string path) =>
+        IssuedCoordinates.Enabled ? IssuedBadges.InScope(path) : path.StartsWith(
+            new[] { "D5/", "Blueprint/", "Evidence/", "Library/", "Papers/", "Chronicle/" },
+            StringComparison.Ordinal);
+
+    private static class IssuedBadges
+    {
+        private enum Step { Path, Text, Emit }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+        private delegate int Scope(string path, int length);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Exchange(Step step, int index, out nint value);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Evaluate(int count, Exchange exchange);
+
+        private static readonly Lazy<Scope> Select = new(() => Load<Scope>("trureturing_status_scope_v1"));
+        private static readonly Lazy<Evaluate> Rule = new(() => Load<Evaluate>("trureturing_status_badges_v1"));
+
+        private static T Load<T>(string name) where T : Delegate =>
+            Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")), name));
+
+        internal static bool InScope(string path) => Select.Value(path, path.Length) switch
+        {
+            0 => false,
+            1 => true,
+            _ => throw new InvalidDataException("invalid native status scope result"),
+        };
+
+        internal static ImmutableArray<RuleFinding> Findings(CurrentRuleContext context)
+        {
+            var files = context.Current.Files.ToArray();
+            var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+            ExceptionDispatchInfo? failure = null;
+            GCHandle pin = default;
+            try
+            {
+                var result = Rule.Value(files.Length, Respond);
+                failure?.Throw();
+                if (result != 0)
+                    throw new InvalidDataException("invalid native status badge result");
+                return findings.ToImmutable();
+            }
+            finally
+            {
+                if (pin.IsAllocated) pin.Free();
+            }
+
+            // Rust requests Text only after matching the dictionary key. Keep
+            // the original lazy decoder and hold a single pin between callbacks.
+            int Respond(Step step, int index, out nint value)
+            {
+                value = 0;
+                if (failure is not null) return -1;
+                try
+                {
+                    if (pin.IsAllocated) pin.Free();
+                    var (path, file) = files[index];
+                    if (step == Step.Emit)
+                    {
+                        findings.Add(new RuleFinding(path.Value, "hand-written status badge is forbidden"));
+                        return 0;
+                    }
+                    var text = step switch
+                    {
+                        Step.Path => path.Value,
+                        Step.Text => file.Text,
+                        _ => throw new InvalidDataException("invalid native status badge field"),
+                    };
+                    pin = GCHandle.Alloc(text, GCHandleType.Pinned);
+                    value = pin.AddrOfPinnedObject();
+                    return text.Length;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
+    }
 
     internal static IEnumerable<(RepoPath Path, RepositoryFile File)> FormalFiles(RepositorySnapshot snapshot) =>
         snapshot.Files
