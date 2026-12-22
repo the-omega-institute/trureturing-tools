@@ -130,6 +130,8 @@ internal static partial class RepositoryRules
 
     private static string? ClassifyAnomaly(JsonElement record)
     {
+        if (IssuedCoordinates.Enabled) return IssuedLedger.Anomaly(record);
+
         if (record.TryGetProperty("kind", out var kindElement) && kindElement.ValueKind == JsonValueKind.String)
         {
             var kind = kindElement.GetString() ?? string.Empty;
