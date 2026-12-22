@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 
 namespace StrataLint.Engine;
 
@@ -6,6 +8,7 @@ namespace StrataLint.Engine;
 internal static class UtilityAdmissionRule
 {
     internal static bool IsAffectedBy(DeltaRuleContext context) =>
+        IssuedCoordinates.Enabled ? IssuedUtilitySelection.Affected(context) :
         context.RuleImplementationChanged
         || DeclaredTemplateBindingRule.IsAffectedBy(context)
         || SelectedPaths(context).Any()
@@ -104,7 +107,9 @@ internal static class UtilityAdmissionRule
 
     internal static IEnumerable<RepoPath> SelectInputPaths(
         RepositorySnapshot current, RepositorySnapshot baseline, RawChangeSet changes) =>
-        changes.Paths.Where(path => current.Files.ContainsKey(path)
+        changes.Paths.Where(path => IssuedCoordinates.Enabled
+            ? IssuedUtilitySelection.Select(current, baseline, path)
+            : current.Files.ContainsKey(path)
             && (FrozenStatePath.IsUnderRoot(path.Value)
                 ? !baseline.Files.ContainsKey(path)
                 : path.Value.StartsWith("D5/", StringComparison.Ordinal)
@@ -113,6 +118,115 @@ internal static class UtilityAdmissionRule
                         || !current.Files[path].RawBytes.AsSpan().SequenceEqual(previous.RawBytes.AsSpan()))
                     && (!FrozenStatePath.TryFromModulePath(path, out var state)
                         || !baseline.Files.ContainsKey(state))));
+
+    // Keep the original Where iterator. It owns enumeration, including
+    // early disposal, resuming after a predicate exception and independent replays.
+    private static class IssuedUtilitySelection
+    {
+        private enum Pass { Select, Affected }
+        private enum Step
+        {
+            Implementation, Template, Current, Path, FirstPinBase, Previous, Bytes,
+            Canonical, Pinned, Header,
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Exchange(Step step, int index, out nint data, out nint old, out int oldLength);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Evaluate(Pass pass, int count, Exchange exchange);
+
+        private static readonly Lazy<Evaluate> Rule = new(() =>
+            Marshal.GetDelegateForFunctionPointer<Evaluate>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+                "trureturing_utility_selection_v1")));
+
+        internal static bool Affected(DeltaRuleContext context) =>
+            Run(Pass.Affected, context.Current, context.Baseline, context.Changes.Paths, context);
+
+        internal static bool Select(RepositorySnapshot current, RepositorySnapshot baseline, RepoPath path) =>
+            Run(Pass.Select, current, baseline, [path], null);
+
+        private static bool Run(Pass pass, RepositorySnapshot current, RepositorySnapshot baseline,
+            ImmutableArray<RepoPath> paths, DeltaRuleContext? context)
+        {
+            ExceptionDispatchInfo? failure = null;
+            RepositoryFile? previous = null;
+            RepoPath? state = null;
+            GCHandle pin = default, oldPin = default;
+            int result;
+            try
+            {
+                result = Rule.Value(pass, paths.Length, Respond);
+            }
+            finally
+            {
+                Release();
+            }
+            failure?.Throw();
+            return result switch
+            {
+                0 => false,
+                1 => true,
+                _ => throw new InvalidDataException("invalid native utility selection result"),
+            };
+
+            void Release()
+            {
+                if (pin.IsAllocated) pin.Free();
+                if (oldPin.IsAllocated) oldPin.Free();
+            }
+
+            int Respond(Step step, int index, out nint data, out nint old, out int oldLength)
+            {
+                data = old = 0;
+                oldLength = 0;
+                if (failure is not null) return -1;
+                try
+                {
+                    Release();
+                    if (step == Step.Implementation) return context!.RuleImplementationChanged ? 1 : 0;
+                    if (step == Step.Template) return DeclaredTemplateBindingRule.IsAffectedBy(context!) ? 1 : 0;
+                    var path = paths[index];
+                    switch (step)
+                    {
+                        case Step.Current: return current.Files.ContainsKey(path) ? 1 : 0;
+                        case Step.Path:
+                            pin = GCHandle.Alloc(path.Value, GCHandleType.Pinned);
+                            data = pin.AddrOfPinnedObject();
+                            return path.Value.Length;
+                        case Step.FirstPinBase: return baseline.Files.ContainsKey(path) ? 1 : 0;
+                        case Step.Previous: return baseline.Files.TryGetValue(path, out previous) ? 1 : 0;
+                        case Step.Bytes:
+                            // Evaluate the current indexer before touching the previous body.
+                            var now = ImmutableCollectionsMarshal.AsArray(current.Files[path].RawBytes);
+                            var before = ImmutableCollectionsMarshal.AsArray(previous!.RawBytes);
+                            if (now is { Length: > 0 })
+                            {
+                                pin = GCHandle.Alloc(now, GCHandleType.Pinned);
+                                data = pin.AddrOfPinnedObject();
+                            }
+                            if (before is { Length: > 0 })
+                            {
+                                oldPin = GCHandle.Alloc(before, GCHandleType.Pinned);
+                                old = oldPin.AddrOfPinnedObject();
+                                oldLength = before.Length;
+                            }
+                            return now?.Length ?? 0;
+                        case Step.Canonical: return FrozenStatePath.TryFromModulePath(path, out state) ? 1 : 0;
+                        case Step.Pinned: return baseline.Files.ContainsKey(state!) ? 1 : 0;
+                        case Step.Header: return IsChangedUtilityHeader(context!, path) ? 1 : 0;
+                        default: throw new InvalidDataException("invalid native utility selection query");
+                    }
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
+    }
 
     private static bool IsBaselineFrozen(DeltaRuleContext context, RepoPath path) =>
         IsD5Lean(path.Value)
@@ -124,6 +238,12 @@ internal static class UtilityAdmissionRule
         RepoPath path,
         ImmutableArray<RuleFinding>.Builder findings)
     {
+        if (IssuedCoordinates.Enabled)
+        {
+            if (IssuedClassification.Check(context, path, Observe)) Reject();
+            return;
+        }
+
         if (!context.Baseline.Files.TryGetValue(path, out var baseline)
             || !context.Current.Files.TryGetValue(path, out var current))
         {
@@ -133,15 +253,18 @@ internal static class UtilityAdmissionRule
         var before = ClassificationDisplay(baseline);
         var after = ClassificationDisplay(current);
         if (before == after) return;
-        findings.Add(new RuleFinding(path.Value,
-            $"UTILITY-CLASSIFICATION-CHANGED module={path.Value} "
-            + $"before={before} after={after} semantics=unverified-by-machine",
-            AdmissionEffect.Observe));
-        if (UtilityDeclarationValidator.IsClassificationDowngrade(baseline, current))
-        {
+        Observe(before, after);
+        if (UtilityDeclarationValidator.IsClassificationDowngrade(baseline, current)) Reject();
+
+        void Observe(string oldDisplay, string newDisplay) =>
+            findings.Add(new RuleFinding(path.Value,
+                $"UTILITY-CLASSIFICATION-CHANGED module={path.Value} "
+                + $"before={oldDisplay} after={newDisplay} semantics=unverified-by-machine",
+                AdmissionEffect.Observe));
+
+        void Reject() =>
             findings.Add(new RuleFinding(path.Value,
                 $"UTILITY-CLASSIFICATION-DOWNGRADE module={path.Value} reason=ordinary-body-unchanged"));
-        }
     }
 
     private static string ClassificationDisplay(RepositoryFile file)
@@ -151,6 +274,122 @@ internal static class UtilityAdmissionRule
         return UtilitySyntax.TryParse(header.Utility, out var declaration, out _)
             ? KindDisplay(declaration!.Kind)
             : "unparsed";
+    }
+
+    internal static class IssuedClassification
+    {
+        private enum Query
+        {
+            Baseline, Current, Before, After, Observe,
+            OldHeader, NewHeader, OldUtility, NewUtility, OldKind, NewKind, Bodies,
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Exchange(Query query, out nint old, out int oldLengthOrKind,
+            out nint next, out int nextLength);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Evaluate(int direct, Exchange exchange);
+
+        private static readonly Lazy<Evaluate> Rule = new(() =>
+            Marshal.GetDelegateForFunctionPointer<Evaluate>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+                "trureturing_utility_classification_v1")));
+
+        internal static bool Check(DeltaRuleContext context, RepoPath path, Action<string, string> observe) =>
+            Run(context, path, observe, null, null);
+
+        internal static bool Downgrade(RepositoryFile baseline, RepositoryFile current) =>
+            Run(null, null, null, baseline, current);
+
+        private static bool Run(DeltaRuleContext? context, RepoPath? path, Action<string, string>? observe,
+            RepositoryFile? baseline, RepositoryFile? current)
+        {
+            string? before = null, after = null;
+            RepositoryRules.HeaderData? oldHeader = null, newHeader = null;
+            UtilityDeclaration? oldDeclaration = null, newDeclaration = null;
+            GCHandle oldPin = default, newPin = default;
+            ExceptionDispatchInfo? failure = null;
+            int result;
+            try
+            {
+                result = Rule.Value(observe is null ? 1 : 0, Respond);
+            }
+            finally
+            {
+                Release();
+            }
+            failure?.Throw();
+            return result switch
+            {
+                0 => false,
+                1 => true,
+                _ => throw new InvalidDataException("invalid native utility classification result"),
+            };
+
+            void Release()
+            {
+                if (oldPin.IsAllocated) oldPin.Free();
+                if (newPin.IsAllocated) newPin.Free();
+            }
+
+            static nint Pin(string text, int start, out GCHandle pin, out int length)
+            {
+                length = text.AsSpan(start).Length;
+                pin = GCHandle.Alloc(text, GCHandleType.Pinned);
+                return pin.AddrOfPinnedObject() + (nint)start * sizeof(char);
+            }
+
+            int Respond(Query query, out nint old, out int oldLengthOrKind, out nint next, out int nextLength)
+            {
+                old = next = 0;
+                oldLengthOrKind = nextLength = 0;
+                if (failure is not null) return -1;
+                try
+                {
+                    Release();
+                    switch (query)
+                    {
+                        case Query.Baseline: return context!.Baseline.Files.TryGetValue(path!, out baseline) ? 1 : 0;
+                        case Query.Current: return context!.Current.Files.TryGetValue(path!, out current) ? 1 : 0;
+                        case Query.Before:
+                            before = ClassificationDisplay(baseline!);
+                            return 1;
+                        case Query.After:
+                            after = ClassificationDisplay(current!);
+                            old = Pin(before!, 0, out oldPin, out oldLengthOrKind);
+                            next = Pin(after, 0, out newPin, out nextLength);
+                            return 1;
+                        case Query.Observe:
+                            observe!(before!, after!);
+                            return 1;
+                        // Re-read both headers before parsing either declaration, even after display.
+                        case Query.OldHeader: return RepositoryRules.TryHeader(baseline!.Text, out oldHeader) ? 1 : 0;
+                        case Query.NewHeader: return RepositoryRules.TryHeader(current!.Text, out newHeader) ? 1 : 0;
+                        case Query.OldUtility:
+                            return UtilitySyntax.TryParse(oldHeader!.Utility, out oldDeclaration, out _) ? 1 : 0;
+                        case Query.NewUtility:
+                            return UtilitySyntax.TryParse(newHeader!.Utility, out newDeclaration, out _) ? 1 : 0;
+                        case Query.OldKind:
+                            oldLengthOrKind = (int)oldDeclaration!.Kind;
+                            return 1;
+                        case Query.NewKind:
+                            oldLengthOrKind = (int)newDeclaration!.Kind;
+                            return 1;
+                        case Query.Bodies:
+                            old = Pin(baseline!.Text, oldHeader!.BodyOffset, out oldPin, out oldLengthOrKind);
+                            next = Pin(current!.Text, newHeader!.BodyOffset, out newPin, out nextLength);
+                            return 1;
+                        default: throw new InvalidDataException("invalid native utility classification query");
+                    }
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
     }
 
     private static void AddObservation(

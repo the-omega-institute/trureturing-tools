@@ -102,6 +102,29 @@ public sealed class TrustTopologyTests
     }
 
     [Fact]
+    public void Sl022RejectsAnInvalidProfileBeforeReadingAnyLaterPath()
+    {
+        var valid = RepoPath.CreateKnown("Makefile");
+        var ordinary = RepoPath.CreateKnown("README.md");
+        foreach (var invalid in new MetaChangeSet[]
+                 {
+                     new(default), new([]), new([valid, ordinary, null!]),
+                 })
+        {
+            Assert.Equal("changeSet", Assert.Throws<ArgumentException>(() =>
+                MetaEvaluationProfile.ForProtectedSurface(invalid)).ParamName);
+            Assert.Equal("changeSet", Assert.Throws<ArgumentException>(() =>
+                BootstrapGate.CreateSl022Diagnostics(invalid)).ParamName);
+        }
+
+        var broken = new MetaChangeSet([valid, null!]);
+        Assert.Throws<NullReferenceException>(() => BootstrapGate.CreateSl022Diagnostics(broken));
+        var recovered = Assert.Single(BootstrapGate.CreateSl022Diagnostics(new MetaChangeSet([valid])));
+        Assert.Equal("SL-022", recovered.RuleId.Value);
+        Assert.Equal(AdmissionEffect.HumanGate, recovered.AdmissionEffect);
+    }
+
+    [Fact]
     public void GateKeepsProtectedInputOrderWhileDiagnosticsSortByOrdinalPath()
     {
         const string first = "tools/\uE000.csproj";
