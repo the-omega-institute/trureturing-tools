@@ -308,6 +308,7 @@ internal static partial class RepositoryRules
 
     private static ImmutableArray<RuleFinding> Mirrors(CurrentRuleContext context)
     {
+        if (IssuedCoordinates.Enabled) return IssuedMirrors.Read(context.Current);
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
         foreach (var (path, file) in FormalFiles(context.Current))
         {
