@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 
 namespace StrataLint.Engine;
@@ -28,6 +29,89 @@ internal static class IssuedPaths
 
 internal static class IssuedCapacity
 {
+    // Only the installed sibling uses this private ABI. External evaluators
+    // keep the managed projection, even when other native features are enabled.
+    internal static bool Paired(string evaluator) => IssuedCoordinates.Enabled &&
+        evaluator == Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "trureturing-admission"));
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int CountBody(int index);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Receive(nint bytes, int length);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int BuildRequest(int mode, [In] int[] limits, [In] nint[] inventory,
+        [In] int[] sizes, int total, int candidate, [In] nint[] entries, [In] int[] lengths,
+        int count, [In] int[] kinds, CountBody countBody, Receive receive);
+
+    private static readonly Lazy<BuildRequest> Request = new(() =>
+        Marshal.GetDelegateForFunctionPointer<BuildRequest>(NativeLibrary.GetExport(
+            NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+            "trureturing_capacity_request_v1")));
+
+    internal static byte[] CurrentRequest(RepositorySnapshot current, RepositoryFile[] materials)
+    {
+        var names = current.Files.Keys.Select(path => path.Value).ToArray();
+        return Encode(0, [RepositoryRules.ArtifactSoftLineLimit, RepositoryRules.ArtifactHardLineLimit,
+            RepositoryRules.DirectoryToleranceLimit], names, names.Length,
+            materials.Select(file => file.Path.Value).ToArray(), [], index => materials[index].Text);
+    }
+
+    internal static byte[] DeltaRequest(RepositorySnapshot current, RepositorySnapshot baseline, RawChangeSet changes)
+    {
+        var keys = current.Files.Keys.ToArray();
+        var names = keys.Select(path => path.Value).ToList();
+        if (keys.Length != 0) names.AddRange(baseline.Files.Keys.Select(path => path.Value));
+        return Encode(1, [RepositoryRules.LibraryDocumentLineLimit, RepositoryRules.DirectoryFileLimit,
+            RepositoryRules.DirectoryToleranceLimit], names, keys.Length,
+            changes.Entries.Select(change => change.Path.Value).ToArray(),
+            changes.Entries.Select(change => (int)change.Kind).ToArray(), index => current.Files[keys[index]].Text);
+    }
+
+    private static byte[] Encode(int mode, int[] limits, IReadOnlyList<string> inventory, int candidate,
+        string[] entries, int[] kinds, Func<int, string> body)
+    {
+        var sizes = inventory.Select(path => path.Length).ToArray();
+        var lengths = entries.Select(path => path.Length).ToArray();
+        ExceptionDispatchInfo? failure = null;
+        byte[]? request = null;
+        var status = IssuedPaths.WithPointers(inventory, paths =>
+            IssuedPaths.WithPointers(entries, rows => Request.Value(mode, limits, paths, sizes,
+                sizes.Length, candidate, rows, lengths, rows.Length, kinds, Count, Copy)));
+        failure?.Throw();
+        return status == 0 && request is not null ? request
+            : throw new InvalidDataException("invalid native capacity request");
+
+        // Keep the text pinned only inside the existing native LF counter.
+        // Propagate lazy decoding failures after the native frame returns.
+        int Count(int index)
+        {
+            try { return Lines(body(index)); }
+            catch (Exception exception)
+            {
+                failure = ExceptionDispatchInfo.Capture(exception);
+                return -1;
+            }
+        }
+
+        int Copy(nint bytes, int length)
+        {
+            if (request is not null || bytes == 0 || length <= 0) return -1;
+            try
+            {
+                request = new byte[length];
+                Marshal.Copy(bytes, request, 0, length);
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                failure = ExceptionDispatchInfo.Capture(exception);
+                return -1;
+            }
+        }
+    }
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
     private delegate int Fact(uint operation, string value, int length);
 

@@ -24,6 +24,10 @@ internal static partial class RepositoryRules
         }
         var selected = materials.Where(static file => !IsArtifactLineCapacityExcluded(file.Path.Value));
         if (Environment.GetEnvironmentVariable("TRURETURING_CURRENT_CAPACITY") is { } evaluator)
+        {
+            if (IssuedCapacity.Paired(evaluator))
+                return InstalledCapacity(evaluator, "current-capacity",
+                    () => IssuedCapacity.CurrentRequest(current, materials));
             return InstalledCapacity(evaluator, "current-capacity", new
             {
                 soft = ArtifactSoftLineLimit,
@@ -36,6 +40,7 @@ internal static partial class RepositoryRules
                     : CapacityPathsByDirectory(current.Files.Keys)
                         .Select(item => new { path = item.Key, count = item.Value.Count }),
             });
+        }
         foreach (var material in selected)
         {
             var path = material.Path;
@@ -72,11 +77,11 @@ internal static partial class RepositoryRules
         [property: JsonRequired] string Message,
         [property: JsonRequired] bool Observe);
 
-    private static byte[] RunCapacity(string evaluator, string command, object facts)
+    private static byte[] RunCapacity(string evaluator, string command, Func<byte[]> encode)
     {
         if (!Path.IsPathFullyQualified(evaluator) || !File.Exists(evaluator))
             throw new InvalidDataException($"missing installed {command} evaluator");
-        var request = JsonSerializer.SerializeToUtf8Bytes(facts);
+        var request = encode();
         var result = BoundedProcessRunner.Run(evaluator, [command], Environment.CurrentDirectory,
             BoundedProcessRunner.HangDetectionBudget, 64 * 1024 * 1024, request);
         if (result.ExitCode != 0 || result.StandardError.Length != 0)
@@ -89,15 +94,19 @@ internal static partial class RepositoryRules
         if (Environment.GetEnvironmentVariable("TRURETURING_CURRENT_CAPACITY") is not { } evaluator)
             return hasChanges && (recheck && changed || affected) ? [1, 2] : [2];
         var request = new { @protected = hasChanges, recheck, changed, affected };
-        var stages = JsonSerializer.Deserialize<int[]>(RunCapacity(evaluator, "source-stages", request));
+        var stages = JsonSerializer.Deserialize<int[]>(RunCapacity(evaluator, "source-stages",
+            () => JsonSerializer.SerializeToUtf8Bytes(request)));
         if (stages is not [2] && !(hasChanges && stages is [1, 2]))
             throw new InvalidDataException("invalid installed source stages");
         return stages;
     }
 
-    internal static ImmutableArray<RuleFinding> InstalledCapacity(string evaluator, string command, object facts)
+    internal static ImmutableArray<RuleFinding> InstalledCapacity(string evaluator, string command, object facts) =>
+        InstalledCapacity(evaluator, command, () => JsonSerializer.SerializeToUtf8Bytes(facts));
+
+    private static ImmutableArray<RuleFinding> InstalledCapacity(string evaluator, string command, Func<byte[]> encode)
     {
-        var rows = JsonSerializer.Deserialize<CapacityResult[]>(RunCapacity(evaluator, command, facts));
+        var rows = JsonSerializer.Deserialize<CapacityResult[]>(RunCapacity(evaluator, command, encode));
         if (rows is null || rows.Any(row => row is null || string.IsNullOrEmpty(row.Path) || string.IsNullOrEmpty(row.Message)))
             throw new InvalidDataException($"invalid {command} diagnostics");
         return [.. rows.Select(row => new RuleFinding(row.Path, row.Message,
