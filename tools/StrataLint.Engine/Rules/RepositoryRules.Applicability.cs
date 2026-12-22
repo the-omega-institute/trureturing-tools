@@ -91,10 +91,12 @@ internal static partial class RepositoryRules
         RepositoryFile artifact,
         RuleApplicabilityContext context) =>
         !HistoricalTheoryPaths.IsAuxiliaryData(artifact.Path)
-        && (artifact.Path.Value.EndsWith(".json", StringComparison.Ordinal)
-        || artifact.Path.Value.EndsWith(".yaml", StringComparison.Ordinal)
-        || artifact.Path.Value.EndsWith(".yml", StringComparison.Ordinal)
-        || artifact.Path.Value.StartsWith("Chronicle/", StringComparison.Ordinal));
+        && (IssuedCoordinates.Enabled
+            ? IssuedLedger.Route(artifact.Path.Value, false) != LedgerRoute.Other
+            : artifact.Path.Value.EndsWith(".json", StringComparison.Ordinal)
+                || artifact.Path.Value.EndsWith(".yaml", StringComparison.Ordinal)
+                || artifact.Path.Value.EndsWith(".yml", StringComparison.Ordinal)
+                || artifact.Path.Value.StartsWith("Chronicle/", StringComparison.Ordinal));
 
     private static bool InstantiationScoped(
         RepositoryFile artifact,

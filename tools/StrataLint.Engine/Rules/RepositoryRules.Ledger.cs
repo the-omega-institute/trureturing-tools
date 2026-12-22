@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace StrataLint.Engine;
@@ -30,8 +31,20 @@ internal static partial class RepositoryRules
         {
             var path = file.Path;
             if (HistoricalTheoryPaths.IsAuxiliaryData(path)) continue;
-            var governed = IsGovernedStructured(path, context.Policy);
-            if (governed)
+            LedgerRoute? route = IssuedCoordinates.Enabled
+                ? IssuedLedger.Route(path.Value, RepositoryPathPolicy.TryResolve(path, context.Policy, out _))
+                : null;
+            var governed = route is null ? IsGovernedStructured(path, context.Policy)
+                : route is LedgerRoute.GovernedJson or LedgerRoute.GovernedYaml or LedgerRoute.Tower;
+            if (governed && route is not null)
+            {
+                if (IssuedLedger.FormatFinding(file) is { } issue)
+                {
+                    findings.Add(issue);
+                    continue;
+                }
+            }
+            else if (governed)
             {
                 if (file.HasBom)
                 {
@@ -58,7 +71,7 @@ internal static partial class RepositoryRules
                 }
             }
 
-            if (path.Value == TowerManifestPath)
+            if (route is null ? path.Value == TowerManifestPath : route == LedgerRoute.Tower)
             {
                 if (TowerManifestParser.SchemaDiagnostic(file.RawBytes.AsMemory()) is { } diagnostic)
                 {
@@ -70,7 +83,8 @@ internal static partial class RepositoryRules
 
             tasks ??= CollectTaskCodes(context.Current);
 
-            if (path.Value.EndsWith(".json", StringComparison.Ordinal))
+            if (route is null ? path.Value.EndsWith(".json", StringComparison.Ordinal)
+                : route is LedgerRoute.Json or LedgerRoute.GovernedJson)
             {
                 try
                 {
@@ -94,8 +108,10 @@ internal static partial class RepositoryRules
                     }
                 }
             }
-            else if (path.Value.EndsWith((".yaml"), StringComparison.Ordinal)
-                || path.Value.EndsWith((".yml"), StringComparison.Ordinal))
+            else if (route is null
+                ? path.Value.EndsWith(".yaml", StringComparison.Ordinal)
+                    || path.Value.EndsWith(".yml", StringComparison.Ordinal)
+                : route is LedgerRoute.Yaml or LedgerRoute.GovernedYaml)
             {
                 ScanYaml(
                     path.Value,
@@ -106,7 +122,8 @@ internal static partial class RepositoryRules
                     enforceKeyOrder: governed,
                     reportParseErrors: true);
             }
-            else if (path.Value.StartsWith("Chronicle/", StringComparison.Ordinal))
+            else if (route is null ? path.Value.StartsWith("Chronicle/", StringComparison.Ordinal)
+                : route == LedgerRoute.Chronicle)
             {
                 ScanLedgerBlocks(
                     path.Value,
@@ -123,4 +140,47 @@ internal static partial class RepositoryRules
 
     internal static bool IsLedgerPolicyDataPath(string path) =>
         LedgerPolicyDataPaths.Contains(path) || FileMapDocuments.IsPolicyPath(path);
+
+    private enum LedgerRoute { Other, Json, Yaml, Chronicle, Tower, GovernedJson, GovernedYaml }
+
+    private static class IssuedLedger
+    {
+        private enum Format { Clean, Bom, Whitespace, Ending }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+        private delegate LedgerRoute Select(string path, int length, int resolved);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+        private delegate Format Check(string text, int length, int bom, int trailing, int cr, out int line);
+
+        private static readonly Lazy<Select> Classify = new(() => Load<Select>("trureturing_ledger_route_v1"));
+        private static readonly Lazy<Check> Validate = new(() => Load<Check>("trureturing_ledger_format_v1"));
+
+        private static T Load<T>(string symbol) where T : Delegate =>
+            Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")), symbol));
+
+        internal static LedgerRoute Route(string path, bool resolved)
+        {
+            var route = Classify.Value(path, path.Length, resolved ? 1 : 0);
+            return Enum.IsDefined(route) ? route : throw new InvalidDataException("invalid native ledger route");
+        }
+
+        internal static RuleFinding? FormatFinding(RepositoryFile file)
+        {
+            // A BOM short-circuits the lazy text decoder even on malformed bytes.
+            var text = file.HasBom ? string.Empty : file.Text;
+            var result = Validate.Value(text, text.Length, file.HasBom ? 1 : 0,
+                file.HasTrailingWhitespace ? 1 : 0, file.HasCarriageReturn ? 1 : 0, out var line);
+            return result switch
+            {
+                Format.Clean => null,
+                Format.Bom => new(file.Path.Value, "structured artifact must not start with a BOM"),
+                Format.Whitespace when line >= 0 => new(file.Path.Value,
+                    $"structured artifact has trailing whitespace on line {line}"),
+                Format.Ending => new(file.Path.Value, "structured artifact must end with exactly one LF"),
+                _ => throw new InvalidDataException("invalid native ledger format"),
+            };
+        }
+    }
 }
