@@ -111,7 +111,74 @@ internal static class IssuedCoordinates
         return Invoke!(0, path, path.Length, matches.Length, flags);
     }
 
-    internal static string? Scope(string zone, int depth, bool controlled) =>
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate uint TargetPolicy(uint operation, int depth, uint flags, int parsed, int registered);
+
+    private static readonly Lazy<TargetPolicy> Decide = new(() =>
+    {
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        return Marshal.GetDelegateForFunctionPointer<TargetPolicy>(
+            NativeLibrary.GetExport(library, "trureturing_target_policy_v1"));
+    });
+
+    private static bool Decision(uint operation, int depth, uint flags, int parsed = 0, int registered = 0) =>
+        Decide.Value(operation, depth, flags, parsed, registered) switch
+        {
+            0 => false,
+            1 => true,
+            _ => throw new InvalidDataException("invalid native target permission"),
+        };
+
+    internal static bool Controlled(int depth, string zone, string bucket, ValidatedPolicy policy)
+    {
+        var stratum = Enum.TryParse<Stratum>(zone, false, out var parsed);
+        var registered = default(Stratum);
+        var found = stratum && DomainId.TryCreate(bucket, out var domain)
+            && policy.Domains.TryGetValue(domain, out registered);
+        return Decision(0, depth, (stratum ? 1u : 0) | (found ? 2u : 0), (int)parsed, (int)registered);
+    }
+
+    internal static bool Library(ImmutableArray<string> coordinates, ValidatedPolicy policy)
+    {
+        var found = coordinates is [var bucket, _] && DomainId.TryCreate(bucket, out var domain)
+            && policy.Domains.ContainsKey(domain);
+        return Decision(1, coordinates.Length, found ? 1u : 0);
+    }
+
+    internal static bool Formal(string[] parts, int offset, ValidatedPolicy policy)
+    {
+        var d5 = parts.Length > offset + 1 && parts[offset] == "D5";
+        var stratum = d5 && Enum.TryParse<Stratum>(parts[offset + 1], false, out _);
+        var controlled = stratum && parts.Length > offset + 2
+            && Controlled(parts.Length - offset, parts[offset + 1], parts[offset + 2], policy);
+        return Decision(2, 0, (d5 ? 1u : 0) | (stratum ? 2u : 0) | (controlled ? 4u : 0));
+    }
+
+    internal static bool Evidence(Target.Evidence evidence, ValidatedPolicy policy)
+    {
+        var kind = policy.ArtifactKinds.TryGetValue(evidence.ArtifactKind, out var artifact);
+        var flags = (kind ? 1u : 0) | (kind && artifact!.Selectors.Contains(evidence.Selector) ? 2u : 0);
+        var coordinates = evidence.Coordinates.Values;
+        switch (Decide.Value(3, coordinates.Length, flags, 0, 0))
+        {
+            case 0: return false;
+            case 1 when artifact is not null: break;
+            default: throw new InvalidDataException("invalid native Evidence lookup");
+        }
+
+        var controlled = coordinates.Length >= 3
+            && Controlled(coordinates.Length, coordinates[0], coordinates[1], policy);
+        var hit = Scope(coordinates[0], coordinates.Length, controlled) is { } selected
+            && artifact.PathSelectors.Contains(selected);
+        return Decide.Value(3, coordinates.Length, flags | 4u | (hit ? 8u : 0), 0, 0) switch
+        {
+            0 => false,
+            2 => true,
+            _ => throw new InvalidDataException("invalid native Evidence permission"),
+        };
+    }
+
+    private static string? Scope(string zone, int depth, bool controlled) =>
         Invoke!(3, zone, zone.Length, depth, controlled ? 1u : 0u) switch
         {
             0 => null,
@@ -462,6 +529,7 @@ internal static partial class RepositoryPathPolicy
         if (target is Target.Library library)
         {
             var libraryCoordinates = library.Coordinates.Values;
+            if (IssuedCoordinates.Enabled) return IssuedCoordinates.Library(libraryCoordinates, policy);
             return libraryCoordinates.Length == 1
                 || libraryCoordinates is [var bucket, _]
                 && DomainId.TryCreate(bucket, out var domain)
@@ -480,11 +548,13 @@ internal static partial class RepositoryPathPolicy
             var path = targetPath.Value;
             var parts = path.Split('/');
             var offset = parts[0] == "Blueprint" ? 1 : 0;
+            if (IssuedCoordinates.Enabled) return IssuedCoordinates.Formal(parts, offset, policy);
             return parts.Length <= offset + 1 || parts[offset] != "D5"
                 || !Enum.TryParse<Stratum>(parts[offset + 1], false, out _)
                 || HasControlledDomain(targetPath, policy);
         }
 
+        if (IssuedCoordinates.Enabled) return IssuedCoordinates.Evidence(evidence, policy);
         if (!policy.ArtifactKinds.TryGetValue(evidence.ArtifactKind, out var artifact)
             || !artifact.Selectors.Contains(evidence.Selector))
         {
@@ -497,10 +567,6 @@ internal static partial class RepositoryPathPolicy
             && DomainId.TryCreate(coordinates[1], out var domainId)
             && policy.Domains.TryGetValue(domainId, out var registeredStratum)
             && registeredStratum == parsedStratum;
-        if (IssuedCoordinates.Enabled)
-            return IssuedCoordinates.Scope(coordinates[0], coordinates.Length, controlled) is { } selected
-                && artifact.PathSelectors.Contains(selected);
-
         string scope;
         if (coordinates is ["experiments", _])
         {
@@ -531,6 +597,9 @@ internal static partial class RepositoryPathPolicy
     {
         var parts = path.Value.Split('/');
         var offset = parts[0] is "Blueprint" or "Evidence" ? 1 : 0;
+        if (IssuedCoordinates.Enabled)
+            return parts.Length > offset + 2 && parts[offset] == "D5"
+                && IssuedCoordinates.Controlled(parts.Length - offset, parts[offset + 1], parts[offset + 2], policy);
         if (parts.Length <= offset + 2
             || parts[offset] != "D5"
             || !Enum.TryParse<Stratum>(parts[offset + 1], ignoreCase: false, out var stratum)
