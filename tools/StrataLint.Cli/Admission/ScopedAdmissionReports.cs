@@ -39,6 +39,28 @@ internal static class ScopedAdmissionReports
     private static readonly Lazy<ComparePaths> Compare = Bind("trureturing_protected_paths_v1");
     private static readonly Lazy<ComparePaths> ScopedInputs = Bind("trureturing_scoped_inputs_v1");
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ModuleRows([In] nint[] paths, [In] int[] lengths, int count, int previous,
+        [Out] int[] rows, int capacity);
+
+    private static readonly Lazy<ModuleRows> MergeRows = new(() =>
+        Marshal.GetDelegateForFunctionPointer<ModuleRows>(NativeLibrary.GetExport(
+            NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+            "trureturing_scoped_module_rows_v1")));
+
+    private static int[] FirstRows(RepoPath[] previous, LeanAxiomReport report)
+    {
+        var names = previous.Select(path => path.Value)
+            .Concat(report.Files.Select(pair => pair.Key.Value)).ToArray();
+        var lengths = names.Select(name => name.Length).ToArray();
+        var rows = new int[report.Files.Count];
+        var count = IssuedPaths.WithPointers(names, pointers =>
+            MergeRows.Value(pointers, lengths, names.Length, previous.Length, rows, rows.Length));
+        if (count != rows.Length || rows.Any(index => index < -1 || index >= previous.Length))
+            throw new InvalidDataException("invalid native scoped report rows");
+        return rows;
+    }
+
     private static Lazy<ComparePaths> Bind(string entry) => new(() =>
     {
         var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
@@ -108,10 +130,25 @@ internal static class ScopedAdmissionReports
             // The bundle verifier authenticates each per-module digest against its complete
             // report row. Two document batches may share roots and import dependencies.
             var origins = provenance.RootElement.GetProperty("module_origins");
+            var previous = issued && IssuedCoordinates.Enabled ? digests.Keys.ToArray() : null;
+            var rows = previous is null ? null : FirstRows(previous, report);
+            var position = 0;
             foreach (var (source, row) in report.Files)
             {
                 var digest = origins.GetProperty(LeanImportClosure.ModuleName(source)).GetProperty("report_sha256").GetString()
                     ?? throw new InvalidDataException("missing scoped report module digest");
+                if (rows is not null)
+                {
+                    var first = rows[position++];
+                    if (first < 0)
+                    {
+                        digests.Add(source, digest);
+                        files.Add(source.Value, row);
+                    }
+                    else
+                        repeated.Add([source.Value, digests[previous![first]], digest]);
+                    continue;
+                }
                 if (digests.TryAdd(source, digest))
                     files.Add(source.Value, row);
                 else if (issued)
