@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using StrataLint.Engine;
@@ -97,9 +98,27 @@ internal static class ScopedAdmissionReports
             throw new InvalidDataException(StrictUtf8.GetString(result.StandardError).TrimEnd());
     }
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    private delegate uint ManifestStatus(string text, int length);
+
+    private static readonly Lazy<ManifestStatus> ValidateManifest = new(() =>
+    {
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        return Marshal.GetDelegateForFunctionPointer<ManifestStatus>(
+            NativeLibrary.GetExport(library, "trureturing_path_manifest_v1"));
+    });
+
     private static string[] ReadManifest(string manifest)
     {
         var text = StrictUtf8.GetString(File.ReadAllBytes(manifest));
+        if (IssuedCoordinates.Enabled)
+            return ValidateManifest.Value(text, text.Length) switch
+            {
+                0 => text.Length == 0 ? [] : text[..^1].Split('\0'),
+                1 => throw new InvalidDataException("expected a NUL-terminated path manifest: " + manifest),
+                2 => throw new InvalidDataException("empty path in manifest: " + manifest),
+                _ => throw new InvalidDataException("invalid native path manifest result"),
+            };
         if (text.Length == 0) return [];
         if (text[^1] != '\0')
             throw new InvalidDataException("expected a NUL-terminated path manifest: " + manifest);
