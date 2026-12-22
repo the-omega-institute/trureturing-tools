@@ -15,6 +15,7 @@ internal static partial class RepositoryRules
 
     private static ImmutableArray<RuleFinding> Imports(CurrentRuleContext context)
     {
+        if (IssuedCoordinates.Enabled) return IssuedImports.Read(context);
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
         foreach (var (path, moduleReport) in context.Lean.Report.Files.OrderBy(item => item.Key.Value, StringComparer.Ordinal))
         {
@@ -34,6 +35,99 @@ internal static partial class RepositoryRules
         }
 
         return findings.ToImmutable();
+    }
+
+    private static class IssuedImports
+    {
+        private enum Operation { Present, Emit }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Import(int file, int row, out nint value);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Visit(Operation operation, int file, nint value, int length);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Evaluate([In] nint[] names, [In] int[] lengths, int count, Import? read, Visit? visit);
+
+        private static readonly Lazy<Evaluate> Rule = new(() =>
+            Marshal.GetDelegateForFunctionPointer<Evaluate>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+                "trureturing_stratum_imports_v1")));
+
+        internal static bool AppliesTo(RepoPath path) =>
+            IssuedPaths.WithPointers([path.Value], names =>
+                Rule.Value(names, [path.Value.Length], 1, null, null)) switch
+            {
+                0 => false,
+                1 => true,
+                _ => throw new InvalidDataException("invalid native managed Lean scope"),
+            };
+
+        internal static ImmutableArray<RuleFinding> Read(CurrentRuleContext context)
+        {
+            var files = context.Lean.Report.Files.ToArray();
+            var names = files.Select(item => item.Key.Value).ToArray();
+            var lengths = names.Select(name => name.Length).ToArray();
+            var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+            ExceptionDispatchInfo? failure = null;
+            GCHandle pin = default;
+            int status;
+            try
+            {
+                status = IssuedPaths.WithPointers(names, paths =>
+                    Rule.Value(paths, lengths, names.Length, GetImport, VisitTarget));
+            }
+            finally
+            {
+                if (pin.IsAllocated) pin.Free();
+            }
+            failure?.Throw();
+            if (status != 0) throw new InvalidDataException("invalid native import result");
+            return findings.ToImmutable();
+
+            // Read only after scope selection, in the order requested by Rust.
+            int GetImport(int file, int row, out nint value)
+            {
+                value = 0;
+                if (failure is not null) return -1;
+                try
+                {
+                    if (pin.IsAllocated) pin.Free();
+                    var imports = files[file].Value.Imports;
+                    if (row == -1) return imports.Length;
+                    var text = imports[row];
+                    var length = text.Length;
+                    pin = GCHandle.Alloc(text, GCHandleType.Pinned);
+                    value = pin.AddrOfPinnedObject();
+                    return length;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+
+            int VisitTarget(Operation operation, int file, nint value, int length)
+            {
+                if (failure is not null) return -1;
+                try
+                {
+                    var text = Marshal.PtrToStringUni(value, length);
+                    if (operation == Operation.Present)
+                        return context.Current.TryGetFile(text, out _) ? 1 : 0;
+                    if (operation != Operation.Emit) return -1;
+                    findings.Add(new RuleFinding(names[file], text));
+                    return 0;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
     }
 
     private static ImmutableArray<RuleFinding> RegistrationImportDirection(DeltaRuleContext context)

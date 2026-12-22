@@ -23,7 +23,8 @@ internal static partial class RepositoryRules
             || !current.RawBytes.AsSpan().SequenceEqual(baseline.RawBytes.AsSpan()));
 
     private static bool ManagedLean(RepositoryFile artifact, RuleApplicabilityContext context) =>
-        LeanClosureValidator.IsManagedLean(artifact.Path.Value);
+        IssuedCoordinates.Enabled ? IssuedImports.AppliesTo(artifact.Path)
+            : LeanClosureValidator.IsManagedLean(artifact.Path.Value);
 
     private static bool ReportLean(RepositoryFile artifact, RuleApplicabilityContext context) =>
         LeanClosureValidator.IsReportLean(artifact.Path.Value);
