@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text;
 using System.Text.RegularExpressions;
 using StrataLint.Engine;
 
@@ -496,6 +497,68 @@ public sealed class ScribeNarrativeProvenanceRuleTests
     {
         var findings = Evaluate(Fixture((PathA, "// digestion", null), (PathB, null, "// digestion"), (PathC, null, "// digestion")));
         Assert.Equal(new[] { PathB, PathC }, findings.Select(f => f.Path).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void TwoDeletionsCannotExemptOneAddition()
+    {
+        var fixture = Fixture((PathA, "// digestion", null), (PathB, "// digestion", null),
+            (PathC, null, "// digestion"));
+        Assert.Equal(PathC, Assert.Single(Evaluate(fixture)).Path);
+    }
+
+    [Fact]
+    public void TriggerIncludesMissingSourcesButScanUsesExistingPathsInChangeOrder()
+    {
+        const string emptyStem = "Blueprint/.scribe.cs";
+        var rule = RepositoryRules.CreateRegistrations().Single(r => r.Descriptor.Id == RuleId.CreateKnown(32)).Rule;
+        var fixture = Fixture((PathC, null, "// digestion"), (PathB, null, "// digestion"),
+            (PathA, null, "// digestion"), (emptyStem, null, "// digestion"));
+        Assert.True(rule.IsAffectedBy(fixture.BuildScopeProbe(
+            RawChangeSet.CreateWithKinds([("Blueprint/Gone.scribe.cs", RawChangeKind.Deleted)]))));
+        Assert.False(rule.IsAffectedBy(fixture.BuildScopeProbe(
+            RawChangeSet.Create(["Blueprint/Test/A.md", "blueprint/A.scribe.cs", "Blueprint/B.scribe.CS"]))));
+
+        var changes = RawChangeSet.CreateWithKinds([
+            (PathC, RawChangeKind.Copied), (PathB, (RawChangeKind)256),
+            (emptyStem, RawChangeKind.Modified), (PathA, RawChangeKind.Deleted)]);
+        var result = Diagnostics(fixture.BuildScopeProbe(changes));
+        Assert.Equal(new[] { PathC, PathB, emptyStem, PathA }, result.Select(f => f.Path));
+    }
+
+    [Fact]
+    public void EmptyBytesMatchDefaultButNeverAnAbsentFile()
+    {
+        var changes = RawChangeSet.CreateWithKinds([(PathB, RawChangeKind.Added), (PathA, RawChangeKind.Deleted)]);
+        var seed = new RuleFixture().BuildScopeProbe(changes);
+        var a = RepoPath.CreateKnown(PathA);
+        var b = RepoPath.CreateKnown(PathB);
+        var current = RepositorySnapshot.Create(seed.Current.Files.SetItem(b, new RepositoryFile(b, [], "// digestion")));
+        var baseline = RepositorySnapshot.Create(seed.Baseline.Files.SetItem(a, new RepositoryFile(a, default, "other")));
+        DeltaRuleContext Context(RepositorySnapshot before) =>
+            DeltaRuleContext.Create(current, before, seed.Policy, seed.Lean, changes, seed.MetaEvaluation);
+        Assert.Empty(Diagnostics(Context(baseline)));
+        Assert.Single(Diagnostics(Context(RepositorySnapshot.Create(baseline.Files.Remove(a)))));
+    }
+
+    [Fact]
+    public void GroupingPrecedesLazyScanAndOnlyUniqueMovesAvoidDecode()
+    {
+        var changes = RawChangeSet.CreateWithKinds([(PathB, RawChangeKind.Added), (PathA, RawChangeKind.Deleted)]);
+        var seed = new RuleFixture().BuildScopeProbe(changes);
+        var a = RepoPath.CreateKnown(PathA);
+        var b = RepoPath.CreateKnown(PathB);
+        var invalid = new RepositoryFile(b, [0, 255], false, null);
+        var current = RepositorySnapshot.Create(seed.Current.Files.SetItem(b, invalid));
+        DeltaRuleContext Context(RepositoryFile before) => DeltaRuleContext.Create(current,
+            RepositorySnapshot.Create(seed.Baseline.Files.SetItem(a, before)),
+            seed.Policy, seed.Lean, changes, seed.MetaEvaluation);
+
+        Assert.Throws<NullReferenceException>(() => Diagnostics(Context(null!)));
+        var failed = Context(new RepositoryFile(a, [0, 254], false, null));
+        var first = Assert.Throws<DecoderFallbackException>(() => Diagnostics(failed));
+        Assert.Same(first, Assert.Throws<DecoderFallbackException>(() => _ = invalid.Text));
+        Assert.Empty(Diagnostics(Context(new RepositoryFile(a, [0, 255], false, null))));
     }
 
     [Fact]
