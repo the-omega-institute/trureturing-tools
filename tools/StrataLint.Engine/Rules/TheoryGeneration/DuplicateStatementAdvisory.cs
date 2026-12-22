@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 
 namespace StrataLint.Engine;
 
@@ -38,7 +40,7 @@ internal static class DuplicateStatementAdvisory
     private const string RecOn = "recOn";
 
     internal static bool IsAffectedBy(DeltaRuleContext context) =>
-        ChangedLeanModules(context).Count > 0;
+        IssuedCoordinates.Enabled ? Issued.Run(context, null) : ChangedLeanModules(context).Count > 0;
 
     // Admission carries exactly one elaborated report, the candidate's, so there is
     // no baseline elaboration to diff declarations against. The delta this rule can
@@ -49,8 +51,13 @@ internal static class DuplicateStatementAdvisory
     internal static ImmutableArray<RuleFinding> Evaluate(DeltaRuleContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var changed = ChangedLeanModules(context);
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+        if (IssuedCoordinates.Enabled)
+        {
+            Issued.Run(context, findings);
+            return findings.ToImmutable();
+        }
+        var changed = ChangedLeanModules(context);
         if (context.Lean.Report.IsScoped)
         {
             var comparable = changed.Where(path => context.Lean.Report.Files.TryGetValue(path, out var file)
@@ -217,4 +224,115 @@ internal static class DuplicateStatementAdvisory
         string Name,
         string Kind,
         string Address);
+
+    private static class Issued
+    {
+        private enum Field
+        {
+            Changes, Copied, ChangePath, Present, Reports, ReportPath, Candidates, CandidatePath,
+            Declarations, Included, Kind, Name, NameKey, Address,
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Read(Field field, int owner, int row, out nint value);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Emit(int owner, nint message, int length);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int RunRule(int evaluate, int recheck, int scoped, Read read, Emit emit);
+
+        private static readonly Lazy<RunRule> Rule = new(() =>
+            Marshal.GetDelegateForFunctionPointer<RunRule>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+                "trureturing_duplicate_advisory_v1")));
+
+        internal static bool Run(DeltaRuleContext context, ImmutableArray<RuleFinding>.Builder? findings)
+        {
+            KeyValuePair<RepoPath, LeanFileReport>[]? modules = null;
+            RepoPath[]? candidates = null;
+            ExceptionDispatchInfo? failure = null;
+            GCHandle pin = default;
+            int result;
+            try
+            {
+                result = Rule.Value(findings is null ? 0 : 1, context.RuleImplementationChanged ? 1 : 0,
+                    findings is not null && context.Lean.Report.IsScoped ? 1 : 0, Get, Add);
+            }
+            finally { if (pin.IsAllocated) pin.Free(); }
+            failure?.Throw();
+            return result switch
+            {
+                0 => false,
+                1 => true,
+                _ => throw new InvalidDataException("invalid native duplicate advisory result"),
+            };
+
+            // Return one borrowed UTF-16 field at a time. Only Address may
+            // compute a canonical digest, after the native eligibility check.
+            int Get(Field field, int owner, int row, out nint value)
+            {
+                value = 0;
+                if (failure is not null) return -2;
+                try
+                {
+                    if (pin.IsAllocated) pin.Free();
+                    switch (field)
+                    {
+                        case Field.Changes: return context.Changes.Entries.Length;
+                        case Field.Copied: return Change().Kind == RawChangeKind.Copied ? 1 : 0;
+                        case Field.Present: return context.Current.TryGetFile(Change().Path.Value, out _) ? 1 : 0;
+                        case Field.Reports:
+                            modules ??= context.Lean.Report.Files.ToArray();
+                            return modules.Length;
+                        case Field.Candidates:
+                            candidates ??= context.Current.Files.Keys.ToArray();
+                            return candidates.Length;
+                        case Field.Declarations: return modules![owner].Value.Declarations.Length;
+                        case Field.Included: return Declaration().IncludeInStatement ? 1 : 0;
+                    }
+                    var text = field switch
+                    {
+                        Field.ChangePath => Change().Path.Value,
+                        Field.ReportPath => modules![owner].Key.Value,
+                        Field.CandidatePath => candidates![owner].Value,
+                        Field.Kind => Declaration().Kind,
+                        Field.Name => Declaration().Name,
+                        Field.NameKey => Declaration().NameKey,
+                        Field.Address => CanonicalStatementWriter.StatementTypeAddress(Declaration()),
+                        _ => throw new InvalidDataException("invalid native duplicate advisory field"),
+                    };
+                    if (text is null && field is Field.Kind or Field.NameKey) return -1;
+                    var length = text!.Length;
+                    pin = GCHandle.Alloc(text, GCHandleType.Pinned);
+                    value = pin.AddrOfPinnedObject();
+                    return length;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -2;
+                }
+
+                RawChange Change() => context.Changes.Entries[owner];
+                LeanDeclaration Declaration() => modules![owner].Value.Declarations[row];
+            }
+
+            int Add(int owner, nint message, int length)
+            {
+                if (failure is not null) return -2;
+                try
+                {
+                    findings!.Add(new RuleFinding(modules![owner].Key.Value,
+                        Marshal.PtrToStringUni(message, length), AdmissionEffect.Observe));
+                    return 0;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -2;
+                }
+            }
+        }
+    }
 }
