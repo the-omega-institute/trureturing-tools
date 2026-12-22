@@ -45,6 +45,7 @@ internal static partial class RepositoryRules
                 || path.EndsWith(".scribe.cs", StringComparison.Ordinal)));
 
     private static bool ScribeSourceAffected(DeltaRuleContext context) =>
+        IssuedCoordinates.Enabled ? IssuedNarrative.Affected(context) :
         Changed(context, static path =>
             path.StartsWith("Blueprint/", StringComparison.Ordinal)
             && path.EndsWith(".scribe.cs", StringComparison.Ordinal));
