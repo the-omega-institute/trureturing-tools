@@ -93,6 +93,7 @@ internal static partial class RepositoryRules
         RepositoryFile artifact,
         RuleApplicabilityContext context)
     {
+        if (IssuedCoordinates.Enabled) return IssuedInstantiation.AppliesTo(artifact.Path);
         var parts = artifact.Path.Value.Split('/');
         var theory = parts.Length > 1 && parts[0] is "Blueprint" or "Evidence"
             ? parts[1]

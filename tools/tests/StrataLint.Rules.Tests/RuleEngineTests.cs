@@ -247,6 +247,63 @@ public sealed class RuleEngineTests
     }
 
     [Fact]
+    public void Sl021ScopeAndFindingsUseTheSameComponentAndUtf16Digits()
+    {
+        var rejected = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Metallic"] = "Metallic",
+            ["Blueprint/Moduli/Notes.md"] = "Moduli",
+            ["Evidence/D05"] = "D05",
+            ["D5\u0660/mixed"] = "D5\u0660",
+            ["Blueprint/D\uff15/Note"] = "D\uff15",
+            ["Evidence/D\u096b/More/D5"] = "D\u096b",
+            ["Moduli/Second"] = "Moduli",
+        };
+        string[] allowed = ["Blueprint", "Evidence", "D", "D5/Only", "D5x/Other",
+            "Blueprint/D5", "Evidence/D\U0001D7D3/Note", "D\u00b2", "blueprint/D8/Note",
+            "Blueprint/Evidence/D6", "Other/Metallic", "moduli/Lower", "MetallicX"];
+        var fixture = new RuleFixture();
+        foreach (var path in rejected.Keys.Concat(allowed)) fixture.Files[path] = "";
+        var context = fixture.BuildScopeProbe(RawChangeSet.Create([]));
+        var scope = RuleApplicabilityContext.Create(context.Current, context.Policy);
+        var id = RuleId.CreateKnown(21);
+        foreach (var path in rejected.Keys.Concat(allowed))
+        {
+            var file = context.Current.Files[RepoPath.CreateKnown(path)];
+            Assert.Equal(rejected.ContainsKey(path), RuleCatalog.Default.ApplicableTo(file, scope).Any(d => d.Id == id));
+        }
+
+        var findings = RuleCatalog.Default.EvaluateCurrentSingle(id, context.CurrentFacts).Diagnostics;
+        var expected = context.Current.Files.Keys.Select(p => p.Value).Where(rejected.ContainsKey);
+        Assert.Equal(expected, findings.Select(d => d.Path));
+        Assert.All(findings, d =>
+        {
+            Assert.Equal($"{rejected[d.Path]} 未实例化(压力未至,D5-T0009)", d.Message);
+            Assert.Equal(AdmissionEffect.Block, d.AdmissionEffect);
+            Assert.Equal(DisplaySeverity.Error, d.DisplaySeverity);
+        });
+        Assert.Empty(RuleCatalog.Default.EvaluateDeltaSingle(id, context).Diagnostics);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Sl021FollowsCurrentSelectionWithoutLeanEvidence(bool selected)
+    {
+        var fixture = new RuleFixture();
+        fixture.Files["Evidence/D7/report"] = "";
+        var context = fixture.BuildScopeProbe(RawChangeSet.Create([]));
+        var id = RuleId.CreateKnown(21);
+        var selection = CurrentRuleSelection.Create(
+            RuleCatalog.Default.CurrentPredicateIds.Select(r => r.Value).ToArray(), selected ? [id.Value] : []);
+        var result = Assert.IsType<RuleExecutionOutcome.Completed>(AdmissionPipeline.CheckCurrent(
+            CurrentRuleContext.CreateWithoutLean(context.Current, context.Policy, null, selection))).Capability;
+        Assert.Equal(selected, result.ExecutedRules.Contains(id));
+        if (selected) Assert.Equal("Evidence/D7/report", Assert.Single(result.Diagnostics).Path);
+        else Assert.Empty(result.Diagnostics);
+    }
+
+    [Fact]
     public void MetaSplitScriptIsAnUnknownArtifactRatherThanAnInstantiationTicket()
     {
         Assert.True(RuleId.TryCreate("SL-000", out var sl000));
