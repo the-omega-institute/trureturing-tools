@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -86,6 +87,44 @@ internal static class ScopedAdmissionReports
         };
     }
 
+    // The installed reader calls back synchronously. Capture owns the entire
+    // nested pass, including disposal, before the next artifact can be opened.
+    private enum Step
+    {
+        Project, Workspace, Capture, Agreement,
+        Roots, Load, Verify, Observe, Origins, Digest, Retain, Repeat,
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Perform(Step step, int index);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ScopedReader(int bundle, int artifacts, int targets, int changes, Perform perform);
+
+    private static readonly Lazy<ScopedReader> Reader = new(() =>
+        Marshal.GetDelegateForFunctionPointer<ScopedReader>(NativeLibrary.GetExport(
+            NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+            "trureturing_scoped_reader_v1")));
+
+    private static void Drive(int bundle, int artifacts, int targets, bool changes, Perform perform)
+    {
+        ExceptionDispatchInfo? failure = null;
+        var status = Reader.Value(bundle, artifacts, targets, changes ? 1 : 0, Respond);
+        failure?.Throw();
+        if (status != 0) throw new InvalidDataException("invalid native scoped report reader");
+
+        int Respond(Step step, int index)
+        {
+            if (failure is not null) return -2;
+            try { return perform(step, index); }
+            catch (Exception error)
+            {
+                failure = ExceptionDispatchInfo.Capture(error);
+                return -2;
+            }
+        }
+    }
+
     internal static LeanAxiomReport Read(string repositoryRoot, RepositorySnapshot snapshot,
         ImmutableArray<string> expectedTargets, string? manifest, string? reportWorkspace,
         RawChangeSet? sourceChanges = null)
@@ -104,51 +143,32 @@ internal static class ScopedAdmissionReports
         var digests = new Dictionary<RepoPath, string>();
         var repeated = new List<string[]>();
         var issued = Environment.GetEnvironmentVariable("TRURETURING_NATIVE_REPORT_AGREEMENT") == "1";
-        var reportSnapshot = paths.Length > 0 && sourceChanges is not null
-            ? InstalledReportDependencySources.Read(repositoryRoot, snapshot, sourceChanges) : snapshot;
+        var reportSnapshot = snapshot;
+        if (issued && IssuedCoordinates.Enabled)
+        {
+            Drive(0, paths.Length, expected.Count, sourceChanges is not null, ReadStep);
+            return LeanAxiomReport.CreateScoped(files);
+        }
+
+        if (paths.Length > 0 && sourceChanges is not null)
+            reportSnapshot = InstalledReportDependencySources.Read(repositoryRoot, snapshot, sourceChanges);
         foreach (var path in paths)
         {
-            if (string.IsNullOrWhiteSpace(reportWorkspace) || !Path.IsPathFullyQualified(reportWorkspace))
-                throw new InvalidDataException("scoped reports require an absolute TRURETURING_ADMISSION_REPORT_WORKSPACE");
+            RequireWorkspace();
             using var bundle = new PrecomputedLeanReportSource.CapturedBundle(repositoryRoot, path);
             using var provenance = bundle.CaptureProvenance();
-            var inputRoots = provenance.RootElement.GetProperty("inputs").GetProperty("scope").GetProperty("roots");
-            var roots = inputRoots.EnumerateArray().Select(root => root.GetString()
-                ?? throw new InvalidDataException("null root in scoped Lean report")).ToArray();
-            var allowed = IssuedCoordinates.Enabled
-                ? CheckNames(ScopedInputs.Value, [.. expected, .. roots], expected.Count)
-                : roots.Length > 0 && roots.All(expected.Contains);
-            if (!allowed)
-                throw new InvalidDataException($"unexpected roots in scoped Lean report {path}");
-
-            var scope = LeanReportScope.Create(reportSnapshot, roots.Select(root => RepoPath.CreateKnown(root.Replace('.', '/') + ".lean")));
-            var report = bundle.Load(scope);
+            var roots = ReadRoots(path, provenance);
+            var report = Load(bundle, roots);
             // Check configuration, dependency sources and production provenance against this checkout.
-            bundle.ValidateForEmission(reportWorkspace);
+            bundle.ValidateForEmission(reportWorkspace!);
             seen.UnionWith(roots);
 
             // The bundle verifier authenticates each per-module digest against its complete
             // report row. Two document batches may share roots and import dependencies.
             var origins = provenance.RootElement.GetProperty("module_origins");
-            var previous = issued && IssuedCoordinates.Enabled ? digests.Keys.ToArray() : null;
-            var rows = previous is null ? null : FirstRows(previous, report);
-            var position = 0;
             foreach (var (source, row) in report.Files)
             {
-                var digest = origins.GetProperty(LeanImportClosure.ModuleName(source)).GetProperty("report_sha256").GetString()
-                    ?? throw new InvalidDataException("missing scoped report module digest");
-                if (rows is not null)
-                {
-                    var first = rows[position++];
-                    if (first < 0)
-                    {
-                        digests.Add(source, digest);
-                        files.Add(source.Value, row);
-                    }
-                    else
-                        repeated.Add([source.Value, digests[previous![first]], digest]);
-                    continue;
-                }
+                var digest = ReadDigest(origins, source);
                 if (digests.TryAdd(source, digest))
                     files.Add(source.Value, row);
                 else if (issued)
@@ -162,6 +182,110 @@ internal static class ScopedAdmissionReports
         else if (!seen.SetEquals(expected))
             throw new InvalidDataException("scoped Lean report is missing roots: " + string.Join(", ", expected.Except(seen).Order(StringComparer.Ordinal)));
         return LeanAxiomReport.CreateScoped(files);
+
+        void RequireWorkspace()
+        {
+            if (string.IsNullOrWhiteSpace(reportWorkspace) || !Path.IsPathFullyQualified(reportWorkspace))
+                throw new InvalidDataException("scoped reports require an absolute TRURETURING_ADMISSION_REPORT_WORKSPACE");
+        }
+
+        string[] ReadRoots(string path, JsonDocument provenance)
+        {
+            var inputRoots = provenance.RootElement.GetProperty("inputs").GetProperty("scope").GetProperty("roots");
+            var roots = inputRoots.EnumerateArray().Select(root => root.GetString()
+                ?? throw new InvalidDataException("null root in scoped Lean report")).ToArray();
+            var allowed = IssuedCoordinates.Enabled
+                ? CheckNames(ScopedInputs.Value, [.. expected, .. roots], expected.Count)
+                : roots.Length > 0 && roots.All(expected.Contains);
+            if (!allowed)
+                throw new InvalidDataException($"unexpected roots in scoped Lean report {path}");
+            return roots;
+        }
+
+        LeanAxiomReport Load(PrecomputedLeanReportSource.CapturedBundle bundle, string[] roots) =>
+            bundle.Load(LeanReportScope.Create(reportSnapshot,
+                roots.Select(root => RepoPath.CreateKnown(root.Replace('.', '/') + ".lean"))));
+
+        static string ReadDigest(JsonElement origins, RepoPath source) =>
+            origins.GetProperty(LeanImportClosure.ModuleName(source)).GetProperty("report_sha256").GetString()
+                ?? throw new InvalidDataException("missing scoped report module digest");
+
+        int ReadStep(Step step, int index)
+        {
+            switch (step)
+            {
+                case Step.Project:
+                    reportSnapshot = InstalledReportDependencySources.Read(repositoryRoot, snapshot, sourceChanges!);
+                    break;
+                case Step.Workspace:
+                    RequireWorkspace();
+                    break;
+                case Step.Capture:
+                    Capture(paths[index]);
+                    break;
+                case Step.Agreement:
+                    CheckAgreement(repositoryRoot, expected, seen, repeated);
+                    break;
+                default:
+                    return -2;
+            }
+            return 0;
+        }
+
+        void Capture(string path)
+        {
+            using var bundle = new PrecomputedLeanReportSource.CapturedBundle(repositoryRoot, path);
+            using var provenance = bundle.CaptureProvenance();
+            string[] roots = null!;
+            LeanAxiomReport report = null!;
+            JsonElement origins = default;
+            RepoPath[] previous = null!;
+            int[] rows = null!;
+            IEnumerator<KeyValuePair<RepoPath, LeanFileReport>>? cursor = null;
+            string digest = null!;
+            try { Drive(1, 0, 0, false, BundleStep); }
+            finally { cursor?.Dispose(); }
+
+            int BundleStep(Step step, int index)
+            {
+                switch (step)
+                {
+                    case Step.Roots:
+                        roots = ReadRoots(path, provenance);
+                        break;
+                    case Step.Load:
+                        report = Load(bundle, roots);
+                        break;
+                    case Step.Verify:
+                        bundle.ValidateForEmission(reportWorkspace!);
+                        break;
+                    case Step.Observe:
+                        seen.UnionWith(roots);
+                        break;
+                    case Step.Origins:
+                        origins = provenance.RootElement.GetProperty("module_origins");
+                        previous = digests.Keys.ToArray();
+                        rows = FirstRows(previous, report);
+                        cursor = report.Files.GetEnumerator();
+                        return rows.Length;
+                    case Step.Digest:
+                        if (!cursor!.MoveNext()) throw new InvalidDataException("invalid native scoped report rows");
+                        digest = ReadDigest(origins, cursor.Current.Key);
+                        return rows[index];
+                    case Step.Retain:
+                        var (source, row) = cursor!.Current;
+                        digests.Add(source, digest);
+                        files.Add(source.Value, row);
+                        break;
+                    case Step.Repeat:
+                        repeated.Add([cursor!.Current.Key.Value, digests[previous[index]], digest]);
+                        break;
+                    default:
+                        return -2;
+                }
+                return 0;
+            }
+        }
     }
 
     private static void CheckAgreement(string root, ImmutableHashSet<string> requested,

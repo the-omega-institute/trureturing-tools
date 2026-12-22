@@ -35,8 +35,18 @@ public sealed class CurrentDeltaCliContractTests
         File.WriteAllBytes(path, [0, 0xff]);
         Assert.Throws<DecoderFallbackException>(() =>
             ScopedAdmissionReports.ChangedPaths(fixture.Path, path, null));
+        Assert.Throws<DecoderFallbackException>(() =>
+            ScopedAdmissionReports.Read(fixture.Path, null!, [], path, null));
         File.WriteAllText(path, "");
-        Assert.Empty(ScopedAdmissionReports.Read(fixture.Path, null!, [], path, null).Files);
+        foreach (var manifest in new string?[] { null, path })
+        {
+            var empty = ScopedAdmissionReports.Read(fixture.Path, null!, [], manifest, null);
+            Assert.True(empty.IsScoped);
+            Assert.Empty(empty.Files);
+            Assert.Equal("scoped Lean report is missing roots: D5.A, D5.Z",
+                Assert.Throws<InvalidDataException>(() => ScopedAdmissionReports.Read(
+                    fixture.Path, null!, ["D5.Z", "D5.A", "D5.Z"], manifest, null)).Message);
+        }
         File.WriteAllText(path, "\U0001F680\0./\U0001F680\0");
         Assert.Equal("duplicate artifact in scoped report manifest", Assert.Throws<InvalidDataException>(() =>
             ScopedAdmissionReports.Read(fixture.Path, null!, [], path, null)).Message);
@@ -325,12 +335,18 @@ public sealed class CurrentDeltaCliContractTests
         if (OperatingSystem.IsWindows()) return;
         var verifier = Path.Combine(fixture.Path, "verify-report");
         ScriptHarnessScratch.WriteExecutableStub(verifier, """
+            printf '%s\n' "$4" >> captures
             test "$1" = --host-root && test "$2" -ef . && test "$3" = verify-scoped &&
                 test "$(cat "$4.input.attestation")" = verified
             """);
-        var union = ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest, verifier);
+        var captures = Path.Combine(fixture.Path, "captures");
+        var union = ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B", "D5.A"], manifest, verifier);
         Assert.True(union.IsScoped);
         Assert.Equal(3, union.Files.Count);
+        Assert.Equal("D5.A", Assert.Single(union.Files[RepoPath.CreateKnown(shared.Path)].InformationRegistrationErrors!.Value));
+        AssertCaptures("D5.A.json", "D5.B.json");
+        Assert.Equal("scoped Lean report is missing roots: D5.C", Assert.Throws<InvalidDataException>(() =>
+            ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.C", "D5.A", "D5.B"], manifest, verifier)).Message);
         Assert.False(File.Exists(Path.Combine(fixture.Path, "legacy-invoked")));
         Assert.Equal("unexpected roots in scoped Lean report " + second, Assert.Throws<InvalidDataException>(() =>
             ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A"], manifest, verifier)).Message);
@@ -343,7 +359,23 @@ public sealed class CurrentDeltaCliContractTests
             Assert.Equal(error, Assert.Throws<InvalidDataException>(() =>
                 ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest, verifier)).Message);
         }
+        File.WriteAllText(captures, "");
+        File.WriteAllText(provenance, """{"inputs":{"scope":{"roots":["D5.A"]}}}""");
+        Assert.Throws<KeyNotFoundException>(() =>
+            ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest, verifier));
+        AssertCaptures("D5.A.json");
+        File.WriteAllText(provenance, Encoding.UTF8.GetString(original)
+            .Replace("\"report_sha256\":\"shared-evidence\"", "\"report_sha256\":null", StringComparison.Ordinal));
+        Assert.Equal("missing scoped report module digest", Assert.Throws<InvalidDataException>(() =>
+            ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest, verifier)).Message);
+        AssertCaptures("D5.A.json");
         File.WriteAllBytes(provenance, original);
+        File.Delete(first + ".sha256");
+        Assert.Equal("raw Lean report bundle is incomplete at " + first + ".sha256",
+            Assert.Throws<InvalidOperationException>(() =>
+                ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest, verifier)).Message);
+        AssertCaptures();
+        File.WriteAllText(first + ".sha256", "fixture");
         File.WriteAllText(second + ".input.attestation", "stale");
         Assert.Throws<InvalidOperationException>(() => ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest, verifier));
         Bundle(b, "D5.B", "different-evidence");
@@ -372,14 +404,48 @@ public sealed class CurrentDeltaCliContractTests
         Assert.True(merged.IsScoped);
         Assert.Equal([a.Path, b.Path, c.Path, shared.Path],
             merged.Files.Keys.Select(path => path.Value).Order(StringComparer.Ordinal));
+        File.WriteAllText(manifest, third + "\0" + first + "\0" + second + "\0");
+        File.WriteAllText(captures, "");
+        var reverse = ReadThree();
+        Assert.Equal("D5.C", Assert.Single(reverse.Files[RepoPath.CreateKnown(shared.Path)].InformationRegistrationErrors!.Value));
+        AssertCaptures("D5.C.json", "D5.A.json", "D5.B.json");
+        File.WriteAllText(manifest, first + "\0" + second + "\0" + third + "\0");
+
+        var failure = new IOException("second report read");
+        var reads = 0;
+        var originalReader = RawLeanReportArtifact.Reading.Value;
+        try
+        {
+            RawLeanReportArtifact.Reading.Value = () =>
+            {
+                if (++reads != 2) return;
+                AssertCaptures("D5.A.json");
+                throw failure;
+            };
+            Assert.Same(failure, Record.Exception(() => ReadThree()));
+            Assert.Equal(2, reads);
+            AssertCaptures();
+        }
+        finally { RawLeanReportArtifact.Reading.Value = originalReader; }
+
         Bundle(c, "D5.C", "different-evidence");
-        Assert.Contains("disagree", Assert.Throws<InvalidDataException>(() => ReadThree()).Message);
+        Assert.Equal("scoped reports disagree on D5/Shared.lean", Assert.Throws<InvalidDataException>(() => ReadThree()).Message);
+
+        void AssertCaptures(params string[] expected)
+        {
+            var paths = File.ReadAllLines(captures);
+            Assert.Equal(expected, paths.Select(Path.GetFileName));
+            Assert.All(paths, path => Assert.False(Directory.Exists(Path.GetDirectoryName(path))));
+            File.WriteAllText(captures, "");
+        }
 
         string Bundle(RawRepositoryEntry owner, string module, string sharedDigest)
         {
             var path = Path.Combine(fixture.Path, module + ".json");
             var content = LeanAxiomReport.Create(new Dictionary<string, LeanFileReport> {
-                [owner.Path] = new(["D5.Shared"], []), [shared.Path] = new([], []) });
+                [owner.Path] = new(["D5.Shared"], []),
+                // A distinct marker behind the verifier stub exposes which managed row survived.
+                [shared.Path] = new([], []) { InformationRegistrationErrors = [module] } });
             RawLeanReportArtifact.WriteFile(path, Decode(owner, shared), content);
             File.WriteAllText(path, File.ReadAllText(path).Replace(RawLeanReportArtifact.Schema, RawLeanReportArtifact.ScopedSchema,
                 StringComparison.Ordinal));
