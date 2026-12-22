@@ -47,9 +47,10 @@ internal static partial class RepositoryRules
         || FrozenStatePath.IsUnderRoot(artifact.Path.Value);
 
     private static bool GeneralSource(RepositoryFile artifact, RuleApplicabilityContext context) =>
-        Formal(artifact, context)
-        && TryHeader(artifact.Text, out var header)
-        && header.Generality == "G";
+        IssuedCoordinates.Enabled ? IssuedGenerality.AppliesTo(artifact)
+            : Formal(artifact, context)
+                && TryHeader(artifact.Text, out var header)
+                && header.Generality == "G";
 
     private static bool DomainScoped(RepositoryFile artifact, RuleApplicabilityContext context)
     {
