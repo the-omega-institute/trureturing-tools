@@ -604,6 +604,77 @@ public sealed class JudgeSurfaceRevisionRuleTests
     }
 
     [Fact]
+    public void YamlWalkChecksReusableCommandBeforeRunAndPreservesScalarLines()
+    {
+        const string workflow = """
+            run: git show BASE:x
+            with:
+              command: |-
+                echo ready
+                git show BASE:x
+            uses: job
+            ref: github.base_ref
+            """;
+        var findings = Evaluate(WorkflowPath, workflow);
+        Assert.Collection(findings,
+            first => Assert.StartsWith("line 5: git show", first.Message, StringComparison.Ordinal),
+            second => Assert.StartsWith("line 1: git show", second.Message, StringComparison.Ordinal),
+            third => Assert.StartsWith("line 7: a `ref:`", third.Message, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void YamlWalkVisitsAliasedMappingsOnceButHandsOffEveryRunValue()
+    {
+        const string workflow = """
+            a: &a { self: *a, run: &script git show BASE:x }
+            b: *a
+            c: { run: *script }
+            d: { Run: *script }
+            """;
+        var findings = Evaluate(WorkflowPath, workflow);
+        Assert.Equal(2, findings.Length);
+        Assert.Equal(findings[0], findings[1]);
+        Assert.StartsWith("line 1: git show", findings[0].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void YamlWalkDescendsThroughComplexKeysAndNonScalarRefsButStopsAtNonScalarRun()
+    {
+        const string workflow = """
+            ? {run: git show BASE:x}
+            : {ref: github.base_ref}
+            ref: {run: git show BASE:x}
+            run: {ref: github.base_ref}
+            """;
+        Assert.Collection(Evaluate(WorkflowPath, workflow),
+            key => Assert.StartsWith("line 1: git show", key.Message, StringComparison.Ordinal),
+            value => Assert.StartsWith("line 2: a `ref:`", value.Message, StringComparison.Ordinal),
+            nested => Assert.StartsWith("line 3: git show", nested.Message, StringComparison.Ordinal),
+            run => Assert.StartsWith("line 4: a `run:` whose value is not a scalar", run.Message, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(63, 1)]
+    [InlineData(64, 2)]
+    public void YamlWalkChecksDepthBeforeAlreadyVisitedAliases(int levels, int count)
+    {
+        var workflow = "first: &x {ref: github.base_ref}\nagain: "
+            + new string('[', levels) + "*x" + new string(']', levels) + "\n";
+        var findings = Evaluate(WorkflowPath, workflow);
+        Assert.Equal(count, findings.Length);
+        Assert.StartsWith("line 1: a `ref:`", findings[0].Message, StringComparison.Ordinal);
+        if (count == 2)
+            Assert.StartsWith("line 1: YAML nesting deeper than 64 levels", findings[1].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void YamlWalkDoesNotVisitEarlierDocumentsWhenLoadingTheStreamFails()
+    {
+        var finding = Assert.Single(Evaluate(WorkflowPath, "run: git show BASE:x\n---\nrun: [\n"));
+        Assert.StartsWith("line 4: YAML on the judge surface does not parse", finding.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MergeKeyMappingIsWalked()
     {
         const string workflow = "base: &base\n  run: git show HEAD^1:tools/scripts/workflow/x.sh\nstep:\n  <<: *base\n  name: x\n";
