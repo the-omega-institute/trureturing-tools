@@ -7,6 +7,45 @@ namespace StrataLint.Tests;
 public sealed class SnapshotTests
 {
     [Theory]
+    [InlineData("git-sha1:", 40)]
+    [InlineData("git-sha256:", 64)]
+    public void SnapshotIdentityPreservesLowercaseAndEndAnchor(string prefix, int length)
+    {
+        var valid = prefix + new string('a', length);
+        foreach (var id in new string?[] { null, valid, valid + "\n" })
+        {
+            var entry = new RawRepositoryEntry("a.md", [], id, ContentWasRead: false);
+            var result = SnapshotDecoder.Decode(RawRepositorySnapshot.Create([entry]));
+            var snapshot = Assert.IsType<SnapshotDecodeOutcome.Decoded>(result).Snapshot;
+            var file = Assert.Single(snapshot.Files).Value;
+            Assert.Equal(id, file.GitBlobOid);
+            Assert.False(file.ContentWasRead);
+        }
+        foreach (var bad in new[] { "", valid + "\r\n", valid + "\n\n", valid + "\0", valid[..^1],
+            valid + "a", prefix + new string('A', length), valid[..^1] + '\ud800' })
+        {
+            var entry = new RawRepositoryEntry("a.md", [], bad);
+            var result = SnapshotDecoder.Decode(RawRepositorySnapshot.Create([entry]));
+            Assert.Equal("Repository file has an invalid trusted Git blob identity: a.md.",
+                Assert.IsType<SnapshotDecodeOutcome.InfrastructureFailure>(result).Message);
+        }
+    }
+
+    [Fact]
+    public void SnapshotRejectsTheFirstInvalidInputInOrder()
+    {
+        var bad = new RawRepositoryEntry("a.md", [0xff], "invalid");
+        static string Failure(params RawRepositoryEntry[] inputs) =>
+            Assert.IsType<SnapshotDecodeOutcome.InfrastructureFailure>(
+                SnapshotDecoder.Decode(RawRepositorySnapshot.Create(inputs))).Message;
+        Assert.Equal("Repository file must be strict UTF-8: a.md.", Failure(bad));
+        Assert.Equal("Repository file has an invalid trusted Git blob identity: docs/develop/theory/x.",
+            Failure(bad with { Path = "docs/develop/theory/x" }, bad));
+        Assert.Equal("Repository path is duplicated or case-colliding: a.md.",
+            Failure(RawRepositoryEntry.FromText("A.md", ""), bad));
+    }
+
+    [Theory]
     [InlineData("docs/develop/theory/x", true, true, true)]
     [InlineData("docs/develop/theory", false, false, false)]
     [InlineData("Docs/develop/theory/x", false, false, false)]
