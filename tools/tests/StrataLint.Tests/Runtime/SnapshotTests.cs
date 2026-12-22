@@ -258,6 +258,23 @@ public sealed class SnapshotTests
     }
 
     [Fact]
+    public void HistoricalAtomBytesAreOpaqueOnlyForMatchingDigests()
+    {
+        const string atoms = "Meta/Digestion/atoms/";
+        var atom = atoms + "sha256/" + new string('a', 64);
+        var bytes = ImmutableArray.Create<byte>(0xff);
+        SnapshotDecodeOutcome Decode(string path) =>
+            SnapshotDecoder.Decode(RawRepositorySnapshot.Create([new RawRepositoryEntry(path, bytes)]));
+
+        Assert.IsType<SnapshotDecodeOutcome.InfrastructureFailure>(Decode(atoms + "raw"));
+        Assert.IsType<SnapshotDecodeOutcome.InfrastructureFailure>(Decode(atom + "\r\n"));
+        var snapshot = Assert.IsType<SnapshotDecodeOutcome.Decoded>(Decode(atom + "\n")).Snapshot;
+        var file = Assert.Single(snapshot.Files).Value;
+        Assert.True(file.IsOpaque);
+        Assert.Equal(bytes.ToArray(), file.RawBytes.ToArray());
+    }
+
+    [Fact]
     public void TheoryBytesAreOpaqueAndPreserveInvalidUtf8Exactly()
     {
         var path = string.Concat("docs/develop/", "theory/non-utf8.bin");
