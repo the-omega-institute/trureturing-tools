@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -173,6 +175,11 @@ internal static partial class RepositoryRules
 
     private static ImmutableArray<RuleFinding> Literature(CurrentRuleContext context)
     {
+        if (IssuedCoordinates.Enabled && QueryPattern.MatchTimeout == Regex.InfiniteMatchTimeout
+            && CasePattern.MatchTimeout == Regex.InfiniteMatchTimeout
+            && ArxivPattern.MatchTimeout == Regex.InfiniteMatchTimeout)
+            return IssuedLiterature.Read(context.Current);
+
         const string path = "Library/queries.yaml";
         if (!context.Current.TryGetFile(path, out var file))
         {
@@ -257,6 +264,146 @@ internal static partial class RepositoryRules
         }
 
         return findings.ToImmutable();
+    }
+
+    private static class IssuedLiterature
+    {
+        // Keep the order of policy::literature::Step. The caller owns the parser
+        // objects and formats diagnostics only when the native rule requests one.
+        private enum Step
+        {
+            Document, Parse, Queries, Tasks, Next, Id, Target, Gid, Source, Path, SourceFile,
+            Pending, Known, TargetFile, Doi, Arxiv,
+            MissingDocument, ParseError, MissingList, MissingId, BadId, MissingGid, NeedsTag,
+            InvalidGid, InvalidPath, MissingSource, Unresolved, MissingTarget, NoIdentifier,
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Exchange(Step step, out nint value);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Evaluate(Exchange exchange);
+
+        private static readonly Lazy<Evaluate> Rule = new(() =>
+            Marshal.GetDelegateForFunctionPointer<Evaluate>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+                "trureturing_literature_v1")));
+
+        internal static ImmutableArray<RuleFinding> Read(RepositorySnapshot snapshot)
+        {
+            const string path = "Library/queries.yaml";
+            var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+            RepositoryFile? file = null;
+            Dictionary<string, object?>? root = null, query = null;
+            List<object?>? queries = null;
+            List<object?>.Enumerator rows = default;
+            HashSet<string>? tasks = null;
+            string? error = null, id = null, target = null, source = null, pending = null;
+            Gid? gid = null;
+            ExceptionDispatchInfo? failure = null;
+            GCHandle pin = default;
+            int status;
+            try
+            {
+                status = Rule.Value(Visit);
+            }
+            finally
+            {
+                if (pin.IsAllocated) pin.Free();
+                rows.Dispose();
+            }
+            failure?.Throw();
+            if (status != 0) throw new InvalidDataException("invalid native literature result");
+            return findings.ToImmutable();
+
+            int Visit(Step step, out nint value)
+            {
+                value = 0;
+                if (failure is not null) return -2;
+                try
+                {
+                    if (pin.IsAllocated) pin.Free();
+                    string? text;
+                    switch (step)
+                    {
+                        case Step.Document: return snapshot.TryGetFile(path, out file) ? 1 : 0;
+                        case Step.Parse:
+                            try
+                            {
+                                root = (Dictionary<string, object?>)YamlSubsetParser.Parse(file!.Text);
+                                return 1;
+                            }
+                            catch (FormatException exception)
+                            {
+                                error = exception.Message;
+                                return 0;
+                            }
+                        case Step.Queries:
+                            queries = root!.GetValueOrDefault("queries") as List<object?>;
+                            return queries is null ? 0 : 1;
+                        case Step.Tasks:
+                            tasks = CollectTaskCodes(snapshot);
+                            rows = queries!.GetEnumerator();
+                            return 1;
+                        case Step.Next: return rows.MoveNext() ? 1 : 0;
+                        case Step.Id:
+                            query = rows.Current as Dictionary<string, object?>;
+                            text = id = query?.GetValueOrDefault("id") as string;
+                            break;
+                        case Step.Target:
+                            target = query!.GetValueOrDefault("target_gid") as string;
+                            return target is null ? 0 : 1;
+                        case Step.Gid:
+                            text = Gid.TryParse(target, out gid) ? null : target;
+                            break;
+                        case Step.Source:
+                            if (!query!.TryGetValue("source_path", out var rawSource)) return 0;
+                            source = rawSource as string;
+                            return 1;
+                        case Step.Path: return source is not null && RepoPath.TryCreate(source, out _) ? 1 : 0;
+                        case Step.SourceFile: return snapshot.TryGetFile(source!, out _) ? 1 : 0;
+                        case Step.Pending:
+                            text = pending = query!.GetValueOrDefault("pending_case") as string;
+                            break;
+                        case Step.Known: return tasks!.Contains(pending!) ? 1 : 0;
+                        case Step.TargetFile: return snapshot.TryGetFile(gid!.Path.Value, out _) ? 1 : 0;
+                        case Step.Doi:
+                            return query!.GetValueOrDefault("doi") is string doi && Doi.TryCreate(doi, out _) ? 1 : 0;
+                        case Step.Arxiv:
+                            text = query!.GetValueOrDefault("arxiv") as string;
+                            break;
+                        default:
+                            findings.Add(new RuleFinding(path, step switch
+                            {
+                                Step.MissingDocument => "required governance document is missing",
+                                Step.ParseError => error!,
+                                Step.MissingList => "queries must be a list",
+                                Step.MissingId => "query entry needs an id",
+                                Step.BadId => $"invalid or duplicate query id {id}",
+                                Step.MissingGid => $"query {id} has noncanonical target: target_gid is missing",
+                                Step.NeedsTag => $"query {id} has noncanonical target: Evidence GID needs an explicit supported artifact kind tag",
+                                Step.InvalidGid => $"query {id} has noncanonical target: target inverse is not an identity",
+                                Step.InvalidPath => $"query {id} source path is not workspace-relative",
+                                Step.MissingSource => $"query {id} source path is missing: {source}",
+                                Step.Unresolved => $"query {id} has unresolved pending case {pending}",
+                                Step.MissingTarget => $"query {id} target GID is missing: {gid!.Value}",
+                                Step.NoIdentifier => $"query {id} needs DOI/arXiv or a pending case",
+                                _ => throw new InvalidDataException("invalid native literature step"),
+                            }));
+                            return 1;
+                    }
+                    if (text is null) return -1;
+                    pin = GCHandle.Alloc(text, GCHandleType.Pinned);
+                    value = pin.AddrOfPinnedObject();
+                    return text.Length;
+                }
+                catch (Exception exception)
+                {
+                    failure = ExceptionDispatchInfo.Capture(exception);
+                    return -2;
+                }
+            }
+        }
     }
 
     private static ImmutableArray<RuleFinding> ResolvableAnchors(DeltaRuleContext context) =>

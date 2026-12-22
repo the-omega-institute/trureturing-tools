@@ -157,6 +157,28 @@ internal static partial class RepositoryRules
         private static readonly Lazy<Select> Classify = new(() => Load<Select>("trureturing_ledger_route_v1"));
         private static readonly Lazy<Check> Validate = new(() => Load<Check>("trureturing_ledger_format_v1"));
 
+        private enum Edge { YamlRoot, Property, ArrayElement }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+        private delegate AddressSlot Transition(Edge edge, AddressSlot parent, string text, int length, JsonValueKind kind);
+
+        private static readonly Lazy<Transition> Advance = new(() => Load<Transition>("trureturing_ledger_slot_v1"));
+
+        private static AddressSlot Slot(Edge edge, AddressSlot parent, string text, JsonValueKind kind)
+        {
+            var slot = Advance.Value(edge, parent, text, text.Length, kind);
+            return Enum.IsDefined(slot) ? slot : throw new InvalidDataException("invalid native ledger slot");
+        }
+
+        internal static AddressSlot Root(string path) =>
+            Slot(Edge.YamlRoot, AddressSlot.None, path, JsonValueKind.Undefined);
+
+        internal static AddressSlot Property(AddressSlot parent, string name, JsonValueKind kind) =>
+            Slot(Edge.Property, parent, name, kind);
+
+        internal static AddressSlot Element(AddressSlot parent, JsonValueKind kind) =>
+            Slot(Edge.ArrayElement, parent, string.Empty, kind);
+
         private static T Load<T>(string symbol) where T : Delegate =>
             Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(
                 NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")), symbol));

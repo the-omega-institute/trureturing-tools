@@ -93,7 +93,9 @@ internal static partial class RepositoryRules
                     path,
                     property.Value,
                     $"{location}.{property.Name}",
-                    ChildSlot(slot, property.Name, property.Value.ValueKind),
+                    IssuedCoordinates.Enabled
+                        ? IssuedLedger.Property(slot, property.Name, property.Value.ValueKind)
+                        : ChildSlot(slot, property.Name, property.Value.ValueKind),
                     tasks,
                     findings,
                     scanAnomalies,
@@ -110,7 +112,9 @@ internal static partial class RepositoryRules
                     path,
                     child,
                     $"{location}[{index++}]",
-                    ArrayElementSlot(slot, child.ValueKind),
+                    IssuedCoordinates.Enabled
+                        ? IssuedLedger.Element(slot, child.ValueKind)
+                        : ArrayElementSlot(slot, child.ValueKind),
                     tasks,
                     findings,
                     scanAnomalies,
@@ -332,6 +336,16 @@ internal static partial class RepositoryRules
         }
     }
 
+    private static AddressSlot YamlRootSlot(string path)
+    {
+        if (IssuedCoordinates.Enabled) return IssuedLedger.Root(path);
+        var workflowPrefix = path.StartsWith("tools/ci/workflows/", StringComparison.Ordinal)
+            ? "tools/ci/workflows/" : ".github/workflows/";
+        return path.StartsWith(workflowPrefix, StringComparison.Ordinal)
+            && !path.AsSpan(workflowPrefix.Length).Contains('/')
+            ? AddressSlot.Workflow : AddressSlot.Entry;
+    }
+
     private static void ScanYaml(
         string path,
         string text,
@@ -345,16 +359,11 @@ internal static partial class RepositoryRules
         {
             var value = YamlSubsetParser.Parse(text);
             var element = JsonSerializer.SerializeToElement(value);
-            var workflowPrefix = path.StartsWith("tools/ci/workflows/", StringComparison.Ordinal)
-                ? "tools/ci/workflows/" : ".github/workflows/";
-            var rootSlot = path.StartsWith(workflowPrefix, StringComparison.Ordinal)
-                && !path.AsSpan(workflowPrefix.Length).Contains('/')
-                ? AddressSlot.Workflow : AddressSlot.Entry;
             ScanJson(
                 path,
                 element,
                 "$",
-                rootSlot,
+                YamlRootSlot(path),
                 tasks,
                 findings,
                 scanAnomalies,
