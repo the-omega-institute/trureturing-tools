@@ -22,6 +22,29 @@ public sealed class JudgeSurfaceRevisionRuleTests
     }
 
     [Theory]
+    [InlineData("if ! _9=x=y time -p -- coproc job /库/git -C '' -ck=v show BASE:p", "show operand 'BASE:p'")]
+    [InlineData("coproc $dir/git --no-pager --bad --later $verb", "(global options) option '--bad'")]
+    [InlineData("git --git-dir=a=b -C目录 $verb", "$verb verb of unknown provenance")]
+    [InlineData("$cmd --namespace ns -P show HEAD:p BASE:q", "show operand 'BASE:q'")]
+    [InlineData("git -C --bad checkout-index", "checkout-index materializes index contents")]
+    [InlineData("git --bare=x show BASE:p", "(global options) option '--bare=x'")]
+    [InlineData("$cmd --bad show BASE:p", null)]
+    [InlineData("$cmd $verb BASE:p", null)]
+    [InlineData("coproc -p git show BASE:p", null)]
+    [InlineData("9x=1 git show BASE:p", null)]
+    [InlineData("é=1 git show BASE:p", null)]
+    [InlineData("git -C", null)]
+    [InlineData("git '' show BASE:p", null)]
+    public void CommandSelectionPreservesFirstFaultAndVerbArguments(string script, string? expected)
+    {
+        var findings = Evaluate(ScriptPath, script + "\n");
+        if (expected is null)
+            Assert.Empty(findings);
+        else
+            Assert.StartsWith("line 1: git " + expected, Assert.Single(findings).Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("git -C candidate show \"HEAD^1:tools/scripts/workflow/floor.py\" > \"$RUNNER_TEMP/floor.py\"")]
     [InlineData("git -C candidate show \"HEAD^1:${CLASSIFIER_PATH}\" > \"$classifier\"")]
     [InlineData("workflow_address=\"$(git -C candidate show \"${workflow_ref}:.github/workflows/ci.yml\" | sha256sum)\"")]

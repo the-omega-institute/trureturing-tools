@@ -389,6 +389,15 @@ internal static partial class JudgeSurfaceRevisionScanner
     private static string? JudgeCommand(ImmutableArray<string> words, out string verb)
     {
         verb = string.Empty;
+        if (IssuedCoordinates.Enabled)
+        {
+            var action = IssuedCommand.Select(words, out var selected);
+            if (action == Dispatch.Ignore) return null;
+            if (action == Dispatch.UnknownOption) return UnknownOption(words[selected], out verb);
+            verb = words[selected];
+            return action == Dispatch.DynamicVerb ? DynamicVerbReason : JudgeVerb(verb, words[(selected + 1)..].ToArray());
+        }
+
         // `X=1 git …`, `! git …`: assignment prefixes and negation do not change what runs.
         var first = 0;
         while (first < words.Length)
@@ -483,8 +492,7 @@ internal static partial class JudgeSurfaceRevisionScanner
                 return null;
             }
 
-            verb = "(global options)";
-            return $"option '{option}' is not in the closed global option table (fail-closed)";
+            return UnknownOption(option, out verb);
         }
 
         if (index >= words.Length)
@@ -496,7 +504,7 @@ internal static partial class JudgeSurfaceRevisionScanner
         {
             // `git $(printf show) HEAD^1:p`: the verb itself is dynamic (review round 14).
             verb = words[index];
-            return "verb of unknown provenance (fail-closed)";
+            return DynamicVerbReason;
         }
 
         if (!Verbs.Contains(words[index]))
@@ -506,6 +514,86 @@ internal static partial class JudgeSurfaceRevisionScanner
 
         verb = words[index];
         return JudgeVerb(verb, words[(index + 1)..].ToArray());
+    }
+
+    private const string DynamicVerbReason = "verb of unknown provenance (fail-closed)";
+
+    private static string UnknownOption(string option, out string verb)
+    {
+        verb = "(global options)";
+        return $"option '{option}' is not in the closed global option table (fail-closed)";
+    }
+
+    // Ordinals match judge_inputs. Only the selected verb's arguments go to JudgeVerb.
+    private enum Dispatch { Ignore, UnknownOption, DynamicVerb, Managed }
+
+    private static class IssuedCommand
+    {
+        private enum Query { Word, Keyword, Flag, Value, Name, Glued, Verb }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Exchange(Query query, int index, int length, out nint data);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate Dispatch Evaluate(int count, Exchange exchange, out int selected);
+
+        private static readonly Lazy<Evaluate> Choose = new(() =>
+            Marshal.GetDelegateForFunctionPointer<Evaluate>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+                "trureturing_judge_command_v1")));
+
+        internal static Dispatch Select(ImmutableArray<string> words, out int selected)
+        {
+            GCHandle pin = default;
+            ExceptionDispatchInfo? failure = null;
+            try
+            {
+                var action = Choose.Value(words.Length, Respond, out selected);
+                failure?.Throw();
+                if (action == Dispatch.Ignore && (uint)selected <= (uint)words.Length) return action;
+                if (action is Dispatch.UnknownOption or Dispatch.DynamicVerb or Dispatch.Managed
+                    && (uint)selected < (uint)words.Length) return action;
+                throw new InvalidDataException("invalid native judge command result");
+            }
+            finally
+            {
+                if (pin.IsAllocated) pin.Free();
+            }
+
+            int Respond(Query query, int index, int length, out nint data)
+            {
+                data = 0;
+                if (failure is not null) return -1;
+                try
+                {
+                    if (pin.IsAllocated) pin.Free();
+                    var word = words[index];
+                    if (query == Query.Word)
+                    {
+                        var size = word.Length;
+                        pin = GCHandle.Alloc(word, GCHandleType.Pinned);
+                        data = pin.AddrOfPinnedObject();
+                        return size;
+                    }
+
+                    var hit = query switch
+                    {
+                        Query.Keyword => CommandPrefixKeywords.Contains(word),
+                        Query.Flag => GlobalFlags.Contains(word),
+                        Query.Value => GlobalOptionsWithValue.Contains(word),
+                        Query.Name or Query.Glued => GlobalOptionsWithValue.Contains(word[..length]),
+                        Query.Verb => Verbs.Contains(word),
+                        _ => throw new InvalidDataException("invalid native judge command query"),
+                    };
+                    return hit ? 1 : 0;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
     }
 
     // Shell control keywords that prefix a simple command without changing what runs
