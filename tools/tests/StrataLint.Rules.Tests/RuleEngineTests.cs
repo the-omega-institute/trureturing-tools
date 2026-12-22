@@ -656,6 +656,27 @@ public sealed class RuleEngineTests
     }
 
     [Fact]
+    public void Sl022RetainsRawChangeOrderAndHumanGateForAllChangeKinds()
+    {
+        var changes = RawChangeSet.CreateWithKinds([
+            ("tools/deleted", RawChangeKind.Deleted),
+            ("README.md", RawChangeKind.Modified),
+            ("Makefile", RawChangeKind.Copied),
+            ("Meta/GOLDEN/test", RawChangeKind.Added),
+            ("Library/Hearts.lean", RawChangeKind.Modified),
+        ]);
+        var context = new RuleFixture().BuildForRuleCompatibility(changes);
+        var result = RuleCatalog.Default.EvaluateDeltaSingle(RuleId.CreateKnown(22), context);
+        Assert.Equal(new[] { "tools/deleted", "Makefile", "Meta/GOLDEN/test", "Library/Hearts.lean" },
+            result.Diagnostics.Select(d => d.Path));
+        Assert.All(result.Diagnostics, d =>
+        {
+            Assert.Equal(AdmissionEffect.HumanGate, d.AdmissionEffect);
+            Assert.Equal("protected-surface change detected (SL-022)", d.Message);
+        });
+    }
+
+    [Fact]
     public void Sl025DeltaKeepsCandidateOrderAndOnlyExemptsChangedCandidateOnlyGrowth()
     {
         var fixture = new RuleFixture();
