@@ -36,7 +36,7 @@ internal static partial class RepositoryRules
         || LeanReportProducerAffected(context);
 
     private static bool BootstrapAffected(DeltaRuleContext context) =>
-        context.Changes.Paths.Any(BootstrapGate.IsProtected);
+        BootstrapGate.Affected(context.Changes);
 
     private static bool BlueprintSkeletonAffected(DeltaRuleContext context) =>
         IssuedCoordinates.Enabled ? IssuedBlueprintStems.Affected(context.Changes) :

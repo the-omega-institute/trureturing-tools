@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using Dunet;
 
 namespace StrataLint.Engine;
@@ -99,7 +101,7 @@ internal sealed class MetaEvaluationProfile
     internal static MetaEvaluationProfile ForProtectedSurface(MetaChangeSet changeSet)
     {
         ArgumentNullException.ThrowIfNull(changeSet);
-        if (changeSet.Paths.IsDefaultOrEmpty || changeSet.Paths.Any(static path => !BootstrapGate.IsProtected(path)))
+        if (!BootstrapGate.ValidProfile(changeSet.Paths))
         {
             throw new ArgumentException(
                 "Protected-surface evaluation requires a non-empty protected change set.",
@@ -133,6 +135,13 @@ public static class BootstrapGate
     public static BootstrapOutcome Evaluate(RawChangeSet changes)
     {
         ArgumentNullException.ThrowIfNull(changes);
+        if (IssuedCoordinates.Enabled)
+        {
+            var selected = ImmutableArray.CreateBuilder<RepoPath>();
+            return Select(Selection.Collect, changes.Paths, selected.Add)
+                ? new BootstrapOutcome.ProtectedSurfaceVerificationRequired(new MetaChangeSet(selected.ToImmutable()))
+                : new BootstrapOutcome.Clear(MetaClear.Create());
+        }
         var protectedPaths = changes.Paths.Where(IsProtected).ToImmutableArray();
         return protectedPaths.Length == 0
             ? new BootstrapOutcome.Clear(MetaClear.Create())
@@ -143,8 +152,7 @@ public static class BootstrapGate
     internal static ImmutableArray<Diagnostic> CreateSl022Diagnostics(MetaChangeSet changeSet)
     {
         ArgumentNullException.ThrowIfNull(changeSet);
-        if (changeSet.Paths.IsDefaultOrEmpty
-            || changeSet.Paths.Any(static path => !IsProtected(path)))
+        if (!ValidProfile(changeSet.Paths))
         {
             throw new ArgumentException(
                 "SL-022 diagnostics require a non-empty protected change set.",
@@ -168,4 +176,64 @@ public static class BootstrapGate
     }
 
     internal static bool IsProtected(RepoPath path) => BootstrapProtectionPolicy.IsProtected(path);
+
+    internal static bool ValidProfile(ImmutableArray<RepoPath> paths) =>
+        !paths.IsDefaultOrEmpty && (IssuedCoordinates.Enabled
+            ? Select(Selection.AllProtected, paths)
+            : !paths.Any(static path => !IsProtected(path)));
+
+    internal static bool Affected(RawChangeSet changes) => IssuedCoordinates.Enabled
+        ? Select(Selection.Any, changes.Paths)
+        : changes.Paths.Any(IsProtected);
+
+    internal static ImmutableArray<RuleFinding> Findings(RawChangeSet changes)
+    {
+        var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+        Select(Selection.Collect, changes.Paths, path =>
+            findings.Add(new RuleFinding(path.Value, ProtectedSurfaceMessage)));
+        return findings.ToImmutable();
+    }
+
+    private enum Selection { Any, AllProtected, Collect }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Visit(int step, int index);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Filter(Selection mode, int count, Visit visit);
+
+    private static readonly Lazy<Filter> IssuedFilter = new(() =>
+        Marshal.GetDelegateForFunctionPointer<Filter>(NativeLibrary.GetExport(
+            NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+            "trureturing_bootstrap_select_v1")));
+
+    private static bool Select(Selection mode, ImmutableArray<RepoPath> paths, Action<RepoPath>? emit = null)
+    {
+        ExceptionDispatchInfo? failure = null;
+        var result = IssuedFilter.Value(mode, paths.Length, Respond);
+        failure?.Throw();
+        return result switch
+        {
+            0 => false,
+            1 => true,
+            _ => throw new InvalidDataException("invalid native bootstrap selection"),
+        };
+
+        int Respond(int step, int index)
+        {
+            if (failure is not null) return -1;
+            try
+            {
+                if (step == 0) return IsProtected(paths[index]) ? 1 : 0;
+                if (step != 1 || emit is null) return -1;
+                emit(paths[index]);
+                return 1;
+            }
+            catch (Exception error)
+            {
+                failure = ExceptionDispatchInfo.Capture(error);
+                return -1;
+            }
+        }
+    }
 }
