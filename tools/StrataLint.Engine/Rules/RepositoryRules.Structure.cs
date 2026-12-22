@@ -103,7 +103,8 @@ internal static partial class RepositoryRules
         || module.StartsWith("LeanInformationAuditInterface.", StringComparison.Ordinal)
         || module.StartsWith("Reg.", StringComparison.Ordinal);
 
-    private static ImmutableArray<RuleFinding> Sorry(CurrentRuleContext context) => Sorry(context.Lean.Report);
+    private static ImmutableArray<RuleFinding> Sorry(CurrentRuleContext context) =>
+        IssuedCoordinates.Enabled ? IssuedProofFindings.Read(2, context) : Sorry(context.Lean.Report);
 
     internal static ImmutableArray<RuleFinding> Sorry(LeanAxiomReport lean)
     {

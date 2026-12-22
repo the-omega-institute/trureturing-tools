@@ -124,6 +124,110 @@ public sealed class RegReportMembershipTests
     }
 
     [Theory]
+    [InlineData("D5/X_Frontier/Proof.lean", false)]
+    [InlineData("Reg/X_Frontier/Proof.lean", true)]
+    [InlineData("D5/X_Frontier2/Proof.lean", true)]
+    public void SorryUsesOrdinalNamesOncePerDeclaration(string path, bool blocked)
+    {
+        var row = Assert.Single(FileReport(["sorryAx", "sorryAx"]).Declarations);
+        var report = LeanAxiomReport.Create(new Dictionary<string, LeanFileReport>
+        {
+            [path] = new([], [row with { Name = "\ue000" }, row with { Name = "\U00010000" },
+                row with { Name = "\ue000" }, row with { Axioms = ["SorryAx"] }]),
+        });
+        var diagnostics = RuleCatalog.Default.EvaluateCurrentSingle(
+            RuleId.CreateKnown(2), Current(Snapshot(path), report)).Diagnostics;
+        if (!blocked) Assert.Empty(diagnostics);
+        else Assert.Equal("sorryAx occurs in declaration closure: \U00010000, \ue000, \ue000",
+            Assert.Single(diagnostics).Message);
+    }
+
+    [Fact]
+    public void AxiomFindingsPreserveReportOrderAndTheIndependentReportOnlyResults()
+    {
+        const string owner = RepositoryRules.AxiomDebtPath;
+        const string failing = "D5/Example/Broken.lean";
+        var row = new LeanDeclaration("local", "axiom", Digest, Digest,
+            ["local", "known", "sorryAx", "propext", "Classical.choice", "Quot.sound", "extra", "extra", "Extra"],
+            () => throw new InvalidOperationException("unexpected material read"));
+        var files = new Dictionary<string, LeanFileReport>
+        {
+            [owner] = new([], [row with { Name = "known", Axioms = [] }]),
+            [PathName] = new([], [row, row, row with { Kind = "Axiom", Name = "extra" }]),
+            [failing] = new([], [row], "bad inspection"),
+        };
+        var report = LeanAxiomReport.CreateScoped(files);
+        var context = Current(Snapshot(owner, PathName, failing), report);
+        var findings = RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(20), context).Diagnostics;
+        Assert.Equal(RepositoryRules.Axioms(report).Select(x => (x.Path, x.Message)),
+            findings.Select(x => (x.Path, x.Message)));
+        Assert.Equal(["axiom declarations are confined to AxiomDebt.lean: local",
+                "unregistered transitive axiom closure: Extra, extra"],
+            findings.Where(x => x.Path == PathName).Select(x => x.Message).ToArray());
+        Assert.Equal("Lean environment inspection failed: bad inspection",
+            Assert.Single(findings, x => x.Path == failing).Message);
+        Assert.DoesNotContain(findings, x => x.Path == owner);
+        Assert.Equal(RepositoryRules.Sorry(report).Select(x => (x.Path, x.Message)),
+            RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(2), context)
+                .Diagnostics.Select(x => (x.Path, x.Message)));
+    }
+
+    [Fact]
+    public void InMemoryNonReportEntriesKeepNullAndEmptyNamesDistinct()
+    {
+        // Reg.lean itself is outside IsReportLean. The in-memory API accepts
+        // fields here that an authenticated module would already have rejected.
+        var declaration = Assert.Single(FileReport(["sorryAx", null!, ""]).Declarations);
+        var report = LeanAxiomReport.CreateScoped(new Dictionary<string, LeanFileReport>
+        {
+            ["Reg.lean"] = new([], [declaration with { Kind = null!, Name = null! },
+                declaration with { Kind = "axiom", Name = "" }]),
+        });
+        var context = Current(Snapshot("Reg.lean"), report);
+        var sorry = RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(2), context).Diagnostics;
+        var axioms = RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(20), context).Diagnostics;
+        Assert.Equal("sorryAx occurs in declaration closure: , ", Assert.Single(sorry).Message);
+        Assert.Equal(RepositoryRules.Axioms(report).Select(x => x.Message), axioms.Select(x => x.Message));
+        Assert.Equal(2, axioms.Length);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(20)]
+    public void DefaultAxiomArrayRetainsItsEnumerationFailure(int rule)
+    {
+        var declaration = Assert.Single(FileReport([]).Declarations);
+        var report = LeanAxiomReport.CreateScoped(new Dictionary<string, LeanFileReport>
+        {
+            ["Reg.lean"] = new([], [declaration with { Axioms = default }]),
+        });
+        var context = Current(Snapshot("Reg.lean"), report);
+        var expected = Assert.Throws<InvalidOperationException>(() =>
+            rule == 2 ? RepositoryRules.Sorry(report) : RepositoryRules.Axioms(report));
+        var actual = Assert.Throws<InvalidOperationException>(() =>
+            RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(rule), context));
+        Assert.Equal(expected.Message, actual.Message);
+    }
+
+    [Fact]
+    public void OnlyNonemptyScopedAxiomChecksRequireTheRegisteredOwner()
+    {
+        var files = new Dictionary<string, LeanFileReport> { [PathName] = FileReport([]) };
+        var report = LeanAxiomReport.CreateScoped(files);
+        var snapshot = Snapshot(PathName, RepositoryRules.AxiomDebtPath);
+        var context = Current(snapshot, report);
+        var id = RuleId.CreateKnown(20);
+        Assert.Equal("scoped Lean evidence is missing the registered axiom owner D5/X_Assumptions/AxiomDebt.lean",
+            Assert.Throws<InvalidDataException>(() => RuleCatalog.Default.EvaluateCurrentSingle(id, context)).Message);
+        Assert.Empty(RepositoryRules.Axioms(report));
+        Assert.Empty(RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(2), context).Diagnostics);
+        Assert.Empty(RuleCatalog.Default.EvaluateCurrentSingle(id, Current(Snapshot(PathName), report)).Diagnostics);
+        files.Clear();
+        Assert.Empty(RuleCatalog.Default.EvaluateCurrentSingle(
+            id, Current(snapshot, LeanAxiomReport.CreateScoped(files))).Diagnostics);
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(4)]
     [InlineData(12)]

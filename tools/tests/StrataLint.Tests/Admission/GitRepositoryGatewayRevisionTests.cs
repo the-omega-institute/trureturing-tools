@@ -777,6 +777,192 @@ public sealed class GitRepositoryGatewayRevisionTests
     private const string FirstOid = "1111111111111111111111111111111111111111";
     private const string SecondOid = "2222222222222222222222222222222222222222";
 
+    // Exercise both parsers with the same Git byte streams, including the
+    // projection without a checkout (the pin must be retained but not opened).
+    private sealed class ProjectionFixture(string tree, string batch)
+    {
+        internal List<string> Trace { get; } = [];
+        internal string? Fail { get; set; }
+
+        private StreamedProcessOutput<T> Read<T>(IReadOnlyList<string> args, int limit,
+            ReadOnlyMemory<byte> input, Func<Stream, CancellationToken, Task<T>> parse)
+        {
+            Assert.Equal(GitRepositoryGateway.DefaultGitOutputBytes, limit);
+            var list = args[0] == "ls-tree";
+            Assert.Equal(list ? new[] { "ls-tree", "-r", "-l", "-z", "base" } : ["cat-file", "--batch"], args);
+            if (list) Assert.True(input.IsEmpty);
+            Trace.Add(list ? "tree" : "batch " + Encoding.UTF8.GetString(input.Span));
+            if (Fail == args[0]) return new(128, default!, Encoding.UTF8.GetBytes($" {Fail} failed\n"));
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(list ? tree : batch));
+            return new(0, parse(stream, CancellationToken.None).GetAwaiter().GetResult(), []);
+        }
+
+        internal RawRepositorySnapshot Project(Func<string, bool> select,
+            Action<string, ReadOnlyMemory<byte>>? observe = null) =>
+            GitRepositorySnapshotReader.ReadRevisionProjection("base", Read, Read, path =>
+            {
+                Trace.Add("select " + path);
+                return select(path);
+            }, observe);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProtectedProjectionKeepsObjectAndPathOrdersIndependent(bool hashing)
+    {
+        var wide = new string('b', 64);
+        var probe = new ProjectionFixture(
+            $"100755 blob {wide} 1\t\uE000\0" +
+            $"100644 blob {SecondOid} 1\t\U00010000\0" +
+            $"100644 blob {FirstOid} 1\tMeta/tools-release.json\0" +
+            $"100644 blob {FirstOid} 1\tMeta/FILEMAP.docs.toml\0" +
+            $"100644 blob {wide} 1\tA\0",
+            $"{wide} blob 1\nb\n{FirstOid} blob 1\np\n" + (hashing ? $"{SecondOid} blob 1\nx\n" : ""));
+        var paths = new[] { "A", "Meta/FILEMAP.docs.toml", "Meta/tools-release.json", "\U00010000", "\uE000" };
+        var hashes = new List<byte[]>();
+        void Observe(string path, ReadOnlyMemory<byte> hash)
+        {
+            probe.Trace.Add("observe " + path);
+            hashes.Add(hash.ToArray());
+        }
+        var snapshot = probe.Project(path => path == "\uE000", hashing ? Observe : null);
+        var expected = new List<string> { "tree", "select A", "select Meta/FILEMAP.docs.toml",
+            "select \U00010000", "select \uE000", $"batch {wide}\n{FirstOid}\n" + (hashing ? $"{SecondOid}\n" : "") };
+        if (hashing) expected.AddRange(paths.Select(path => "observe " + path));
+        Assert.Equal(expected, probe.Trace);
+        Assert.Equal(paths, snapshot.Entries.Select(entry => entry.Path));
+        Assert.Equal(new[] { false, true, true, false, true }, snapshot.Entries.Select(entry => entry.ContentWasRead));
+        Assert.Equal(new[] { "", "p", "p", "", "b" }, snapshot.Entries.Select(entry => Encoding.UTF8.GetString(entry.Bytes.AsSpan())));
+        Assert.Equal(new[] { "git-sha256:" + wide, "git-sha1:" + FirstOid, "git-sha1:" + FirstOid,
+            "git-sha1:" + SecondOid, "git-sha256:" + wide }, snapshot.Entries.Select(entry => entry.GitBlobOid));
+        Assert.Equal(paths.Select(path =>
+        {
+            var mode = path == "\uE000" ? "100755" : "100644";
+            return new RepositoryPathInventoryEntry(path, mode, "regular", mode, null);
+        }), snapshot.PathInventory);
+        if (hashing)
+            for (var i = 0; i < paths.Length; i++)
+                Assert.Equal(SHA256.HashData([(byte)"bppxb"[i]]), hashes[i]);
+    }
+
+    [Fact]
+    public void ProtectedProjectionReadsOnlyFrozenScopeOrAdmissionBodies()
+    {
+        using var repository = new TemporaryDirectory();
+        var root = repository.Path;
+        InitializeRepository(root);
+        const string frozen = "Golden/Frozen/state/D5/Probe.lean.json";
+        const string auxiliary = "Meta/Digestion/backfill/sample/source.toml";
+        const string policy = "Meta/FILEMAP.toml";
+        const string source = "D5/Probe.lean";
+        foreach (var path in new[] { frozen, auxiliary, policy, source })
+        {
+            var file = Path.Combine(root, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, path);
+        }
+        TestGit.Run(root, "add", ".");
+        TestGit.Run(root, "commit", "-qm", "projection scopes");
+        var revision = TestGit.Run(root, "rev-parse", "HEAD").Trim();
+        var runner = new CountingBlobGitProcessRunner();
+        var gateway = new GitRepositoryGateway(root, runner, "git");
+        var changed = RawChangeSet.Create([frozen, source]);
+        var prepared = new PreparedRepository(revision, changed);
+        var scope = changed.Paths.Select(path => path.Value).Where(FrozenStatePath.IsUnderRoot)
+            .ToHashSet(StringComparer.Ordinal);
+
+        void Check(RawRepositorySnapshot snapshot, params string[] selected)
+        {
+            Assert.Equal([source, frozen, auxiliary, policy], snapshot.PathInventory.Select(entry => entry.Path));
+            Assert.Equal(selected, snapshot.Entries.Where(entry => entry.ContentWasRead).Select(entry => entry.Path));
+            Assert.Equal(selected.Select(path => TestGit.Run(root, "rev-parse", revision + ":" + path).Trim()), runner.BlobsRead);
+            runner.BlobsRead.Clear();
+        }
+
+        Check(gateway.ReadSourceBaseline(prepared), source, frozen, policy);
+        Check(gateway.ReadRevisionProjection(revision, scope.Contains), frozen, policy);
+        Check(AdmissionRepositoryInputs.ReadBaseline(gateway, revision), source, frozen, policy);
+    }
+
+    [Fact]
+    public void ProtectedProjectionUsesFirstAliasMetadataAndRejectsLateDamageBeforeObservation()
+    {
+        var tree = $"100644 blob {FirstOid} 1\ta\0" + $"100755 blob {FirstOid} 2\tb\0" +
+            $"100644 blob {SecondOid} 1\tc\0";
+        var probe = new ProjectionFixture(tree, $"{FirstOid} blob 1\nx\n{SecondOid} blob 1\nz");
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            probe.Project(path => path == "b", (_, _) => probe.Trace.Add("observe")));
+        Assert.Equal($"git cat-file --batch emitted invalid data for object {SecondOid}", error.Message);
+        Assert.Equal(["tree", "select a", "select b", "select c", $"batch {FirstOid}\n{SecondOid}\n"], probe.Trace);
+        var empty = new ProjectionFixture("", "");
+        Assert.Empty(empty.Project(_ => throw new IOException(), (_, _) => throw new IOException()).Entries);
+        Assert.Equal(["tree"], empty.Trace);
+    }
+
+    [Fact]
+    public void ProtectedProjectionPreservesPathMembershipForRepeatedRecords()
+    {
+        var probe = new ProjectionFixture(
+            $"100644 blob {FirstOid} 1\ta\0" + $"100755 blob {SecondOid} 1\ta\0",
+            $"{FirstOid} blob 1\nx\n{SecondOid} blob 1\ny\n");
+        var calls = 0;
+        var snapshot = probe.Project(_ => ++calls == 2, (_, _) => probe.Trace.Add("observe"));
+        Assert.Equal(["tree", "select a", "select a", $"batch {FirstOid}\n{SecondOid}\n", "observe", "observe"],
+            probe.Trace);
+        AssertEntry(snapshot.Entries[0], "a", "x");
+        AssertEntry(snapshot.Entries[1], "a", "y");
+    }
+
+    [Fact]
+    public void ProtectedProjectionStopsAtTheOriginalExceptionAndRecovers()
+    {
+        var probe = new ProjectionFixture(
+            $"100644 blob {FirstOid} 1\tb\0" + $"100644 blob {FirstOid} 1\ta\0",
+            $"{FirstOid} blob 1\nx\n");
+        var failure = new IOException("projection callback");
+        Assert.Same(failure, Assert.Throws<IOException>(() => probe.Project(_ => throw failure)));
+        Assert.Equal(["tree", "select a"], probe.Trace);
+        probe.Trace.Clear();
+        Assert.Same(failure, Assert.Throws<IOException>(() => probe.Project(_ => false, (path, _) =>
+        {
+            probe.Trace.Add("observe " + path);
+            throw failure;
+        })));
+        Assert.Equal(["tree", "select a", "select b", $"batch {FirstOid}\n", "observe a"], probe.Trace);
+        probe.Trace.Clear();
+        var empty = probe.Project(_ => false);
+        Assert.Equal(["tree", "select a", "select b"], probe.Trace);
+        Assert.All(empty.Entries, entry => Assert.False(entry.ContentWasRead));
+        Assert.Equal(2, empty.PathInventory.Length);
+        Assert.All(probe.Project(_ => true).Entries, entry => AssertEntry(entry, entry.Path, "x"));
+    }
+
+    [Fact]
+    public void ProtectedProjectionValidatesModesBeforeSelectionAndLinksBeforeObservation()
+    {
+        var invalid = new ProjectionFixture("160000 commit bad -\tz\0" +
+            "100644 blob id 0\ta\0" + "040000 tree bad -\tb\0", "");
+        Assert.Equal("protected base has non-regular entry b (040000 tree)",
+            Assert.Throws<InvalidOperationException>(() => invalid.Project(_ => false)).Message);
+        Assert.Equal(["tree"], invalid.Trace);
+        var link = new ProjectionFixture($"120000 blob {FirstOid} 1\tlink\0", $"{FirstOid} blob 1\nx\n");
+        Assert.Throws<InvalidOperationException>(() => link.Project(_ => false, (_, _) => link.Trace.Add("observe")));
+        Assert.Equal(["tree", "select link", $"batch {FirstOid}\n"], link.Trace);
+    }
+
+    [Theory]
+    [InlineData("ls-tree")]
+    [InlineData("cat-file")]
+    public void ProtectedProjectionProcessFailurePrecedesDelivery(string command)
+    {
+        var probe = new ProjectionFixture($"100644 blob {FirstOid} 0\ta\0", "") { Fail = command };
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            probe.Project(_ => true, (_, _) => probe.Trace.Add("observe")));
+        Assert.Equal(command + " failed", error.Message);
+        Assert.Equal(command == "ls-tree" ? new[] { "tree" } : ["tree", "select a", $"batch {FirstOid}\n"], probe.Trace);
+    }
+
     [Fact]
     public void ReadRevisionBatchesAllBlobReadsIntoOneGitProcess()
     {
