@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
@@ -159,6 +160,95 @@ internal static partial class RepositoryRules
         private static T Load<T>(string symbol) where T : Delegate =>
             Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(
                 NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")), symbol));
+
+        // Field ordinals and queries match the private ledger ABI.
+        private static readonly string[] Keys =
+        [
+            "kind", "type", "category", "record_type",
+            "anomalies", "exceptions", "failures", "tensions",
+            "anomaly", "exception", "failure", "tension", "unresolved",
+        ];
+
+        private enum Query { Lookup, Exists, Strict, Bearing, State, Text, ArrayLength, ObjectAny }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Exchange(int field, Query query, out nint data);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Evaluate(Exchange exchange);
+
+        private static readonly Lazy<Evaluate> ClassifyRecord = new(() =>
+            Load<Evaluate>("trureturing_ledger_anomaly_v1"));
+
+        internal static string? Anomaly(JsonElement record)
+        {
+            JsonElement value = default;
+            string? decoded = null;
+            ExceptionDispatchInfo? failure = null;
+            GCHandle pin = default;
+            try
+            {
+                var result = ClassifyRecord.Value(Respond);
+                failure?.Throw();
+                return result switch
+                {
+                    0 => null,
+                    1 => "open",
+                    2 => "closed",
+                    3 => "unknown",
+                    _ => throw new InvalidDataException("invalid native anomaly classification"),
+                };
+            }
+            finally
+            {
+                if (pin.IsAllocated) pin.Free();
+            }
+
+            int Respond(int field, Query query, out nint data)
+            {
+                data = 0;
+                if (failure is not null) return -1;
+                try
+                {
+                    if (pin.IsAllocated) pin.Free();
+                    switch (query)
+                    {
+                        case Query.Lookup:
+                            decoded = null;
+                            return record.TryGetProperty(Keys[field], out value)
+                                ? (int)value.ValueKind : (int)JsonValueKind.Undefined;
+                        case Query.Exists:
+                            return record.TryGetProperty(Keys[field], out _) ? 1 : 0;
+                        case Query.Strict:
+                        case Query.Bearing:
+                            // Reuse the same decoded kind and the original patterns, including finite timeouts.
+                            decoded ??= value.GetString() ?? string.Empty;
+                            var pattern = query == Query.Strict ? AnomalyKindPattern : AnomalyBearingPattern;
+                            return pattern.IsMatch(decoded) ? 1 : 0;
+                        case Query.State:
+                        case Query.Text:
+                            // Preserve GetString's exception for a present non-string state.
+                            var text = query == Query.Text ? value.GetString()
+                                : record.TryGetProperty("state", out var state) ? state.GetString() : null;
+                            text ??= string.Empty;
+                            pin = GCHandle.Alloc(text, GCHandleType.Pinned);
+                            data = pin.AddrOfPinnedObject();
+                            return text.Length;
+                        case Query.ArrayLength:
+                            return value.GetArrayLength();
+                        case Query.ObjectAny:
+                            return value.EnumerateObject().Any() ? 1 : 0;
+                        default:
+                            throw new InvalidDataException("invalid native anomaly query");
+                    }
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
 
         internal static LedgerRoute Route(string path, bool resolved)
         {

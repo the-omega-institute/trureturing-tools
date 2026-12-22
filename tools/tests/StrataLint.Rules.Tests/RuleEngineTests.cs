@@ -328,6 +328,78 @@ public sealed class RuleEngineTests
     }
 
     [Fact]
+    public void Sl019ClassifiesBeforeDescendingAndPreservesTheFirstMatchingField()
+    {
+        const string path = "Unknown/classification.json";
+        var fixture = new RuleFixture();
+        fixture.Files[path] = """
+            [
+              {"kind":"test-failure","state":"resolved","anomaly":true,"failures":null},
+              {"category":"failure","kind":"anomaly","state":"unresolved"},
+              {"tension":true,"type":"Failure","anomaly":"\uD800"},
+              {"failure":true,"anomalies":false},
+              {"failure":false,"anomaly":true,"exception":"\uD800"},
+              {"kind":"exception","kind":"extension","state":0,"failure":0},
+              {"kind":"anomaly","state":"resolved","child":{"unresolved":true}},
+              {"kind":"failure\n","state":"resolved"},
+              {"kind":"failure","state":null},
+              {"kind":false,"category":1,"record_type":"TENSION"}
+            ]
+            """;
+        var diagnostics = RuleCatalog.Default.EvaluateSingle(RuleId.CreateKnown(19),
+            fixture.BuildScopeProbe(RawChangeSet.Create([path]))).Diagnostics.Where(d => d.Path == path);
+        Assert.Equal(new[]
+        {
+            "unledgered anomaly at $[1]", "unknown anomaly-bearing schema at $[2]",
+            "unknown anomaly-bearing schema at $[3]", "unledgered anomaly at $[4]",
+            "unledgered anomaly at $[5]", "unledgered anomaly at $[6].child",
+            "unknown anomaly-bearing schema at $[8]", "unknown anomaly-bearing schema at $[9]",
+        }, diagnostics.Select(d => d.Message));
+    }
+
+    [Theory]
+    [InlineData("null", false)]
+    [InlineData("false", false)]
+    [InlineData("true", true)]
+    [InlineData("0", true)]
+    [InlineData("\"\"", false)]
+    [InlineData("\"none\"", false)]
+    [InlineData("\"resolved\"", false)]
+    [InlineData("\"None\"", true)]
+    [InlineData("\"resolved\\u0000\"", true)]
+    [InlineData("[]", false)]
+    [InlineData("[null]", true)]
+    [InlineData("{}", false)]
+    [InlineData("{\"k\":false}", true)]
+    public void Sl019OpennessUsesJsonShapeAndExactStrings(string value, bool open)
+    {
+        const string path = "Unknown/value.json";
+        var fixture = new RuleFixture();
+        fixture.Files[path] = "{\"unresolved\":" + value + "}";
+        var result = RuleCatalog.Default.EvaluateSingle(RuleId.CreateKnown(19),
+            fixture.BuildScopeProbe(RawChangeSet.Create([path])));
+        Assert.Equal(open ? new[] { "unledgered anomaly at $" } : Array.Empty<string>(),
+            result.Diagnostics.Where(d => d.Path == path).Select(d => d.Message));
+    }
+
+    [Theory]
+    [InlineData("{\"kind\":\"failure\",\"state\":false,\"type\":\"failure\"}")]
+    [InlineData("{\"category\":\"failure\",\"type\":\"\\uD800\"}")]
+    [InlineData("{\"unresolved\":true,\"anomaly\":\"\\uD800\"}")]
+    public void Sl019PropagatesFirstJsonErrorAndCanEvaluateTheNextRecord(string json)
+    {
+        const string path = "Unknown/error.json";
+        var fixture = new RuleFixture();
+        var changes = RawChangeSet.Create([path]);
+        SingleRuleEvaluation Check() =>
+            RuleCatalog.Default.EvaluateSingle(RuleId.CreateKnown(19), fixture.BuildScopeProbe(changes));
+        fixture.Files[path] = json;
+        Assert.Throws<InvalidOperationException>(() => Check());
+        fixture.Files[path] = "{\"kind\":\"failure\",\"state\":\"unresolved\"}";
+        Assert.Equal("unledgered anomaly at $", Assert.Single(Check().Diagnostics, d => d.Path == path).Message);
+    }
+
+    [Fact]
     public void Sl019AcceptsAFreeProseTaskAsAnAnomalyCaseAddress()
     {
         const string path = "D5/X_Frontier/FreeProseTask.lean";
