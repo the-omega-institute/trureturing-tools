@@ -307,9 +307,10 @@ public sealed class CurrentDeltaCliContractTests
         var shared = RawRepositoryEntry.FromText("D5/Shared.lean", "prelude\n");
         var a = RawRepositoryEntry.FromText("D5/A.lean", "prelude\nimport D5.Shared\n");
         var b = RawRepositoryEntry.FromText("D5/B.lean", "prelude\nimport D5.Shared\n");
+        var c = RawRepositoryEntry.FromText("D5/C.lean", "prelude\nimport D5.Shared\n");
         var snapshot = withPin
-            ? Decode(shared, a, b, RawRepositoryEntry.FromText(ToolsRelease.PinPath, "{}"))
-            : Decode(shared, a, b);
+            ? Decode(shared, a, b, c, RawRepositoryEntry.FromText(ToolsRelease.PinPath, "{}"))
+            : Decode(shared, a, b, c);
         var manifest = Path.Combine(fixture.Path, "reports");
         var first = Bundle(a, "D5.A", "shared-evidence");
         var second = Bundle(b, "D5.B", "shared-evidence");
@@ -348,6 +349,31 @@ public sealed class CurrentDeltaCliContractTests
         Bundle(b, "D5.B", "different-evidence");
         Assert.Contains("disagree", Assert.Throws<InvalidDataException>(() =>
             ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest, verifier)).Message);
+
+        var third = Bundle(c, "D5.C", "shared-evidence");
+        File.AppendAllText(manifest, third + "\0");
+        LeanAxiomReport ReadThree() => ScopedAdmissionReports.Read(
+            fixture.Path, snapshot, ["D5.A", "D5.B", "D5.C"], manifest, verifier);
+
+        // A matching third digest cannot erase the second report's conflict.
+        var conflict = Assert.Throws<InvalidDataException>(() => ReadThree());
+        Assert.Contains("disagree", conflict.Message);
+        File.WriteAllText(third + ".input.attestation", "stale");
+        var combined = Record.Exception(() => ReadThree());
+        Bundle(b, "D5.B", "shared-evidence");
+        var stale = Assert.Throws<InvalidOperationException>(() => ReadThree());
+        if (Environment.GetEnvironmentVariable("TRURETURING_NATIVE_REPORT_AGREEMENT") == "1")
+            Assert.Equal(stale.Message, Assert.IsType<InvalidOperationException>(combined).Message);
+        else
+            Assert.Equal(conflict.Message, Assert.IsType<InvalidDataException>(combined).Message);
+
+        File.WriteAllText(third + ".input.attestation", "verified");
+        var merged = ReadThree();
+        Assert.True(merged.IsScoped);
+        Assert.Equal([a.Path, b.Path, c.Path, shared.Path],
+            merged.Files.Keys.Select(path => path.Value).Order(StringComparer.Ordinal));
+        Bundle(c, "D5.C", "different-evidence");
+        Assert.Contains("disagree", Assert.Throws<InvalidDataException>(() => ReadThree()).Message);
 
         string Bundle(RawRepositoryEntry owner, string module, string sharedDigest)
         {
