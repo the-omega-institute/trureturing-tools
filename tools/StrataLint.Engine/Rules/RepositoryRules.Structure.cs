@@ -171,6 +171,7 @@ internal static partial class RepositoryRules
     // only structural capacity; it gives the projection no content or history authority. Single
     // source shared with RepositoryCapacityAudit.
     internal static bool IsCapacityExcluded(string path) =>
+        IssuedCoordinates.Enabled ? IssuedCapacity.Exclusions(path) == 3 :
         path.StartsWith("docs/develop/", StringComparison.Ordinal)
         || string.Equals(path, "lake-manifest.json", StringComparison.Ordinal)
         || string.Equals(path, "Meta/BACKFILL.yaml", StringComparison.Ordinal)
@@ -186,11 +187,13 @@ internal static partial class RepositoryRules
     // Spec line 83: "容量只约束骨骼". This exclusion applies to DIRECTORY occupancy only;
     // dossiers stay bounded by the artifact line limits.
     internal static bool IsDirectoryCapacityExcluded(string path) =>
+        IssuedCoordinates.Enabled ? (IssuedCapacity.Exclusions(path) & 1) != 0 :
         IsCapacityExcluded(path) || ProblemPoolPaths.IsCanonicalPath(path);
 
     // Data formats have no line budget: record count and serialization layout do not
     // measure source complexity. This exemption does not change directory occupancy.
     internal static bool IsArtifactLineCapacityExcluded(string path) =>
+        IssuedCoordinates.Enabled ? (IssuedCapacity.Exclusions(path) & 2) != 0 :
         IsCapacityExcluded(path)
         || IsLibraryDocument(path)
         || string.Equals(path, "CLAUDE.md", StringComparison.Ordinal)
@@ -201,6 +204,7 @@ internal static partial class RepositoryRules
     // The canonical artifact line count: newline-delimited lines, not counting a
     // trailing terminator. Shared with RepositoryCapacityAudit so both tiers agree exactly.
     internal static int CountArtifactLines(string text) =>
+        IssuedCoordinates.Enabled ? IssuedCapacity.Lines(text) :
         text.Split('\n').Length - (text.EndsWith('\n') ? 1 : 0);
 
     internal static Dictionary<string, HashSet<string>> CapacityPathsByDirectory(
@@ -233,9 +237,8 @@ internal static partial class RepositoryRules
     internal static ImmutableArray<RuleFinding> Capacity(
         RepositorySnapshot current, RepositorySnapshot baseline, RawChangeSet changes)
     {
-        var directories = CapacityPathsByDirectory(current.Files.Keys);
-        var baselineDirectories = CapacityPathsByDirectory(baseline.Files.Keys);
-        if (Environment.GetEnvironmentVariable("TRURETURING_CURRENT_CAPACITY") is { } evaluator)
+        var evaluator = Environment.GetEnvironmentVariable("TRURETURING_CURRENT_CAPACITY");
+        if (evaluator is not null)
             return InstalledCapacity(evaluator, "delta-capacity", new
             {
                 document = LibraryDocumentLineLimit,
@@ -248,13 +251,11 @@ internal static partial class RepositoryRules
                     lines = current.Files.TryGetValue(change.Path, out var file)
                         ? CountArtifactLines(file.Text) : (int?)null,
                 }),
-                directories = directories.Select(item =>
-                {
-                    var baselinePaths = baselineDirectories.GetValueOrDefault(item.Key);
-                    return new { path = item.Key, present = item.Value.Select(path => baselinePaths?.Contains(path) ?? false) };
-                }),
+                directories = DeltaDirectories(current, baseline),
             });
 
+        var directories = CapacityPathsByDirectory(current.Files.Keys);
+        var baselineDirectories = CapacityPathsByDirectory(baseline.Files.Keys);
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
         findings.AddRange(LibraryCapacity(current, changes));
         // Count the whole candidate but report only touched directories. An overfull

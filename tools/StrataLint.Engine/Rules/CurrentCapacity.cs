@@ -30,8 +30,11 @@ internal static partial class RepositoryRules
                 hard = ArtifactHardLineLimit,
                 tolerance = DirectoryToleranceLimit,
                 artifacts = selected.Select(file => new { path = file.Path.Value, count = CountArtifactLines(file.Text) }),
-                directories = CapacityPathsByDirectory(current.Files.Keys)
-                    .Select(item => new { path = item.Key, count = item.Value.Count }),
+                directories = IssuedCoordinates.Enabled
+                    ? IssuedCapacity.Directories(current.Files.Keys.Select(path => path.Value))
+                        .Select(row => new { path = row.Path, count = row.Count })
+                    : CapacityPathsByDirectory(current.Files.Keys)
+                        .Select(item => new { path = item.Key, count = item.Value.Count }),
             });
         foreach (var material in selected)
         {
@@ -46,6 +49,22 @@ internal static partial class RepositoryRules
             if (paths.Count > DirectoryToleranceLimit)
                 findings.Add(new(directory, $"directory contains {paths.Count} files (repository tolerance {DirectoryToleranceLimit})"));
         return findings.ToImmutable();
+    }
+
+    private static object DeltaDirectories(RepositorySnapshot current, RepositorySnapshot baseline)
+    {
+        if (IssuedCoordinates.Enabled)
+            return IssuedCapacity.Directories(current.Files.Keys.Select(path => path.Value),
+                baseline.Files.Keys.Select(path => path.Value))
+                .Select(row => new { path = row.Path, present = row.Present });
+
+        var directories = CapacityPathsByDirectory(current.Files.Keys);
+        var baselineDirectories = CapacityPathsByDirectory(baseline.Files.Keys);
+        return directories.Select(item =>
+        {
+            var baselinePaths = baselineDirectories.GetValueOrDefault(item.Key);
+            return new { path = item.Key, present = item.Value.Select(path => baselinePaths?.Contains(path) ?? false) };
+        });
     }
 
     private sealed record CapacityResult(

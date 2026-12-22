@@ -11,6 +11,7 @@ internal static class RepositoryCapacityAudit
         var evaluator = Environment.GetEnvironmentVariable("TRURETURING_CURRENT_CAPACITY");
         var artifacts = new List<Artifact>();
         var directories = new Dictionary<string, int>(StringComparer.Ordinal);
+        List<string>? issuedPaths = evaluator is not null && IssuedCoordinates.Enabled ? [] : null;
         foreach (var (path, text) in files)
         {
             if (RepositoryRules.IsCapacityExcluded(path))
@@ -32,6 +33,12 @@ internal static class RepositoryCapacityAudit
                 }
             }
 
+            if (issuedPaths is not null)
+            {
+                issuedPaths.Add(path);
+                continue;
+            }
+
             if (RepositoryRules.IsDirectoryCapacityExcluded(path))
             {
                 continue;
@@ -50,8 +57,11 @@ internal static class RepositoryCapacityAudit
                 limit = RepositoryRules.DirectoryFileLimit,
                 tolerance = RepositoryRules.DirectoryToleranceLimit,
                 artifacts = artifacts.Select(file => new { path = file.Path, count = file.Count }),
-                directories = directories.OrderBy(item => item.Key, StringComparer.Ordinal)
-                    .Select(item => new { path = item.Key, count = item.Value }),
+                directories = issuedPaths is not null
+                    ? IssuedCapacity.Directories(issuedPaths, audit: true)
+                        .Select(row => new { path = row.Path, count = row.Count })
+                    : directories.OrderBy(item => item.Key, StringComparer.Ordinal)
+                        .Select(item => new { path = item.Key, count = item.Value }),
             });
             return rows.Select(row => new RepositoryCapacityFinding(row.Path, row.Message)).ToArray();
         }
