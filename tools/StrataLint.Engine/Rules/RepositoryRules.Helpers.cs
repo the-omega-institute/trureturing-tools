@@ -491,6 +491,11 @@ internal static partial class RepositoryRules
         var result = new HashSet<string>(StringComparer.Ordinal);
         foreach (var file in files.OrderBy(static item => item.Path.Value, StringComparer.Ordinal))
         {
+            if (IssuedCoordinates.Enabled && TaskTokenPattern.MatchTimeout == Regex.InfiniteMatchTimeout)
+            {
+                IssuedTaskCodes.Collect(file.Text, result);
+                continue;
+            }
             foreach (Match match in TaskTokenPattern.Matches(file.Text))
             {
                 result.Add(match.Groups["code"].Value);
@@ -498,6 +503,43 @@ internal static partial class RepositoryRules
         }
 
         return result;
+    }
+
+    private static class IssuedTaskCodes
+    {
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Capture(int offset);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+        private delegate int Scan(string text, int length, Capture capture);
+
+        private static readonly Lazy<Scan> Tokens = new(() =>
+            Marshal.GetDelegateForFunctionPointer<Scan>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+                "trureturing_task_codes_v1")));
+
+        internal static void Collect(string text, HashSet<string> result)
+        {
+            ExceptionDispatchInfo? failure = null;
+            var status = Tokens.Value(text, text.Length, Add);
+            failure?.Throw();
+            if (status != 0) throw new InvalidDataException("invalid native TASK scan");
+
+            int Add(int offset)
+            {
+                if (failure is not null) return -1;
+                try
+                {
+                    result.Add(text.Substring(offset, 8));
+                    return 0;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
     }
 
     internal sealed record HeaderData(

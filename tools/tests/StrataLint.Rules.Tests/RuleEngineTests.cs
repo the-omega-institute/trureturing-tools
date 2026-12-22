@@ -371,6 +371,27 @@ public sealed class RuleEngineTests
         Assert.Empty(diagnostics);
     }
 
+    [Theory]
+    [InlineData("xTASK\t\u3000D5-T00979", true)]
+    [InlineData("TASK TASK D5-T0097TASK D5-T0097", true)]
+    [InlineData("TASK D5-T1234\0TASK\u0085D5-T0097", true)]
+    [InlineData("TASKD5-T0097", false)]
+    [InlineData("Task D5-T0097", false)]
+    [InlineData("TASK\u200bD5-T0097", false)]
+    [InlineData("TASK D5-T００９７", false)]
+    public void Sl019TaskTokensUseExactClrWhitespaceAndFourAsciiDigits(string text, bool known)
+    {
+        const string path = "Evidence/D5/S0/Carrier/Result.run.json";
+        var fixture = new RuleFixture();
+        const string source = "D5/X_Frontier/FreeProseTask.lean";
+        fixture.AddTask(source, "D5/X_Frontier/FreeProseTask", "D5-T0097");
+        fixture.Files[source] = fixture.Files[source].Replace("TASK D5-T0097", text, StringComparison.Ordinal);
+        fixture.Files[path] = "{\"anomaly\":\"fixture\",\"case_id\":\"D5-T0097\"}\n";
+        var diagnostics = RuleCatalog.Default.EvaluateSingle(RuleId.CreateKnown(19),
+            fixture.BuildScopeProbe(RawChangeSet.Create([path]))).Diagnostics;
+        Assert.Equal(!known, diagnostics.Any(d => d.Path == path && d.Message == "unledgered anomaly at $"));
+    }
+
     [Fact]
     public void Sl001AllowsContentToImportTheAssumptionFoundationButNotTheReverse()
     {
