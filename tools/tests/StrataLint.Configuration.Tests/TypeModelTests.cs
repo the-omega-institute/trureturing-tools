@@ -586,6 +586,45 @@ public sealed class TypeModelTests
         Assert.Equal(attributed, sources.Contains("domains"));
     }
 
+    [Theory]
+    [InlineData("Reg/Support/A.lean", true)]
+    [InlineData("Reg/Catalogs/Family/A2.lean", true)]
+    [InlineData("Reg/Support/A_B.lean", false)]
+    [InlineData("Reg/Catalogs/Family/raw.lean", false)]
+    [InlineData("Reg/D5/S0/Carrier/Ring.lean", true)]
+    [InlineData("Reg/D5/S0/Carrier/Ring.name.lean", false)]
+    [InlineData("Reg/D5/S1/Carrier/Ring.lean", false)]
+    [InlineData("Reg/D5/S0/Unknown/Ring.lean", false)]
+    [InlineData("Reg/D5/X_Assumptions/Ring.lean", true)]
+    [InlineData("Reg/D5/X_Assumptions/raw.lean", false)]
+    public void RegKeepsTheOuterDiagnosticAndHasNoIndependentIdentity(string value, bool admitted)
+    {
+        var path = RepoPath.CreateKnown(value);
+        var policy = Policy();
+        Assert.Single(policy.Manifest.Match(value));
+        var issue = RepositoryPathPolicy.Validate(path, policy);
+        if (admitted) Assert.Null(issue);
+        else
+        {
+            Assert.Equal("SL-000", issue?.RuleId.Value);
+            Assert.Equal("noncanonical Reg declaration artifact", issue?.Message);
+            Assert.Equal(value, issue?.Path);
+        }
+        Assert.False(RepositoryPathPolicy.TryResolve(path, out _));
+    }
+
+    [Fact]
+    public void RegSpecialOwnerStillRequiresFileMapCoverage()
+    {
+        var map = TestFileMap.Canonical.Replace("D5/**\"", "D5/S0/**\"", StringComparison.Ordinal);
+        var policy = PolicyLoadAssert.Accepted(RepositoryPolicyLoader.Load(
+            Encoding.UTF8.GetBytes(map), Encoding.UTF8.GetBytes(TestFileMap.Domains))).Policy;
+        var path = RepoPath.CreateKnown("Reg/D5/X_Assumptions/Ring.lean");
+        Assert.Single(policy.Manifest.Match(path.Value));
+        Assert.Empty(policy.Manifest.Match("D5/X_Assumptions/Ring.lean"));
+        Assert.Equal("noncanonical Reg declaration artifact", RepositoryPathPolicy.Validate(path, policy)?.Message);
+    }
+
     private static ValidatedPolicy Policy() =>
         PolicyLoadAssert.Accepted(
             RepositoryPolicyLoader.Load(
