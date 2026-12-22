@@ -142,10 +142,15 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
 
     private PreparedRepository Prepare(string? protectedBase, RawRepositorySnapshot? current, bool delta = false)
     {
-        if (protectedBase is null || protectedBase.Length != 40 || !protectedBase.All(char.IsAsciiHexDigit))
+        if (protectedBase is null || (IssuedGitInventory.Releases
+            ? !IssuedGitInventory.History<bool>(new { op = "hex", text = protectedBase, digest = false })
+            : protectedBase.Length != 40 || !protectedBase.All(char.IsAsciiHexDigit)))
             throw new InvalidOperationException("delta requires an explicit 40-hex base commit SHA");
         var revision = GitText("rev-parse", "--verify", $"{protectedBase}^{{commit}}").Trim();
-        if (!string.Equals(revision, protectedBase, StringComparison.OrdinalIgnoreCase))
+        var matches = IssuedGitInventory.Releases
+            ? IssuedGitInventory.History<bool>(new { op = "protected_commit", @base = protectedBase, resolved = revision })
+            : string.Equals(revision, protectedBase, StringComparison.OrdinalIgnoreCase);
+        if (!matches)
             throw new InvalidOperationException("base must name the commit itself");
 
         ImmutableArray<string> retired = default;
@@ -305,8 +310,11 @@ internal sealed partial class GitRepositoryGateway : IRepositoryGateway
         foreach (var arguments in probes)
         {
             var result = GitRaw(arguments, allowNonzero: true);
-            if (result.ExitCode == 1) return false;
-            if (result.ExitCode != 0)
+            var action = IssuedGitInventory.Releases
+                ? IssuedGitInventory.History<int>(new { op = "comparison_probe", exit = result.ExitCode })
+                : result.ExitCode;
+            if (action == 1) return false;
+            if (action != 0)
                 throw InfrastructureFailure(GitCommandFailureKind.NonzeroExit, arguments,
                     exitCode: result.ExitCode, standardError: DecodeFailureText(result.StandardError));
         }
