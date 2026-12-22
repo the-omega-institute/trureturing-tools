@@ -24,6 +24,40 @@ internal static class IssuedCoordinates
     internal static bool Enabled => Invoke is not null;
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    private delegate uint SemanticPath(uint operation, string value, int length);
+
+    private static readonly Lazy<SemanticPath> Semantic = new(() =>
+    {
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        return Marshal.GetDelegateForFunctionPointer<SemanticPath>(
+            NativeLibrary.GetExport(library, "trureturing_semantic_path_v1"));
+    });
+
+    internal static bool Exempt(string path) => Semantic.Value(0, path, path.Length) switch
+    {
+        0 => false,
+        1 => true,
+        _ => throw new InvalidDataException("invalid native semantic path result"),
+    };
+
+    internal static string InferredReason(string path) => Semantic.Value(1, path, path.Length) switch
+    {
+        1 => "formal module must be CamelCase",
+        2 => "formal address must be Sn/Domain[/SubDomain...]/Module or X_Zone/Module",
+        3 => "path is not a canonical semantic artifact",
+        _ => throw new InvalidDataException("invalid native parse failure"),
+    };
+
+    internal static string UnknownReason(string path) => Semantic.Value(2, path, path.Length) switch
+    {
+        4 => "unknown GitHub control artifact",
+        5 => "unknown Meta artifact",
+        6 => "unknown tools artifact",
+        7 => "unknown top-level artifact",
+        _ => throw new InvalidDataException("invalid native path failure"),
+    };
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
     private delegate uint BlueprintFile(string value, int length);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -277,7 +311,18 @@ internal static partial class RepositoryPathPolicy
                 ? null : Sl000(value, "noncanonical Reg declaration artifact");
         }
 
-        if (value is "Meta/domains.yaml" or "Meta/BACKFILL.yaml" or "Meta/FILEMAP.toml"
+        if (IssuedCoordinates.Enabled ? IssuedCoordinates.Exempt(value) : IsSemanticExemption(path))
+        {
+            return null;
+        }
+
+        return ValidateCoordinate(path, policy);
+    }
+
+    private static bool IsSemanticExemption(RepoPath path)
+    {
+        var value = path.Value;
+        return value is "Meta/domains.yaml" or "Meta/BACKFILL.yaml" or "Meta/FILEMAP.toml"
             or "Library/queries.yaml" or AssumptionRegistryPath
             or "D5/X_Frontier/HeartsAuthorizations.md"
             or "Golden/gate-authority-roots.toml"
@@ -303,11 +348,12 @@ internal static partial class RepositoryPathPolicy
             || value.StartsWith(SpecRootPath, StringComparison.Ordinal)
             || IsGoldenProjectionData(value)
             || IsCanonicalFutureCoordinate(value)
-            || CiWorkflowFamilyPath().IsMatch(value))
-        {
-            return null;
-        }
+            || CiWorkflowFamilyPath().IsMatch(value);
+    }
 
+    private static RepositoryPathIssue? ValidateCoordinate(RepoPath path, ValidatedPolicy policy)
+    {
+        var value = path.Value;
         if (IsCanonicalBlueprintDefinitionSource(value))
         {
             return null;
@@ -336,6 +382,9 @@ internal static partial class RepositoryPathPolicy
                     value,
                     "path is outside the FILEMAP Evidence policy or controlled domain vocabulary");
         }
+
+        if (IssuedCoordinates.Enabled)
+            return Sl000(value, IssuedCoordinates.UnknownReason(value));
 
         var top = value.Split('/', 2)[0];
         return top switch
