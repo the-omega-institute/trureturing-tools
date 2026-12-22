@@ -1,9 +1,68 @@
+using System.Text.Json;
 using StrataLint.Engine;
 
 namespace StrataLint.Tests;
 
 public sealed partial class ReviewRegressionTests
 {
+    [Fact]
+    public void Sl019EmbeddedVisitsAdjacentUtf8ContainersBeforeTheUnescapedSuffix()
+    {
+        var payload = " \uFEFF中😀{\"z\":0,\"a\":{\"fail\uFEFFure\":true}}"
+            + "[{\"type\":\"exception\"}]{\"b\":{\"failure\":true}}\\u0066ailure ";
+        Assert.Equal<string>([
+            "unledgered anomaly at $.payload.a",
+            "unknown anomaly-bearing schema at $.payload[0]",
+            "unledgered anomaly at $.payload.b",
+            "unknown anomaly-bearing schema at $.payload",
+        ], EmbeddedMessages(payload));
+    }
+
+    [Fact]
+    public void Sl019EmbeddedWorkflowProbeKeepsScanningAndResetsTheNestedAddress()
+    {
+        const string path = ".github/workflows/diagnostics.yml";
+        var fixture = new RuleFixture();
+        fixture.Files[path] = """
+            jobs:
+              verify:
+                steps:
+                  - name: 'failure() {"case":{"msg":"failure()"}[{"failure":true}]'
+                  - if: 'failure() "\u006bind":broken'
+            """ + "\n";
+        var result = RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(19), fixture.Build().CurrentFacts);
+        Assert.Equal<string>([
+            "unknown anomaly-bearing schema at $.jobs.verify.steps[0].name.msg",
+            "unledgered anomaly at $.jobs.verify.steps[0].name[0]",
+            "unknown anomaly-bearing schema at $.jobs.verify.steps[0].name",
+            "unknown anomaly-bearing schema at $.jobs.verify.steps[1].if",
+        ], result.Diagnostics.Where(d => d.Path == path).Select(d => d.Message));
+    }
+
+    [Theory]
+    [InlineData("fail{\"key\":\"中\"}ure")]
+    [InlineData("\\u00[1]66ailure")]
+    [InlineData("exten\uFEFFsion")]
+    public void Sl019EmbeddedKeepsOpaqueByteBoundaries(string payload) =>
+        Assert.Empty(EmbeddedMessages(payload));
+
+    [Fact]
+    public void Sl019EmbeddedPropagatesNestedReadFailureAndCanReenter()
+    {
+        Assert.Throws<InvalidOperationException>(() =>
+            EmbeddedMessages("""[{"case_id":false,"failure":true}]{"failure":true}"""));
+        Assert.Equal("unledgered anomaly at $.payload", Assert.Single(EmbeddedMessages("""{"failure":true}""")));
+    }
+
+    private static string[] EmbeddedMessages(string payload)
+    {
+        const string path = "Evidence/D5/S0/Carrier/Embedded.run.json";
+        var fixture = new RuleFixture();
+        fixture.Files[path] = JsonSerializer.Serialize(new { payload }) + "\n";
+        var result = RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(19), fixture.Build().CurrentFacts);
+        return result.Diagnostics.Where(d => d.Path == path).Select(d => d.Message).ToArray();
+    }
+
     [Theory]
     [InlineData("tools/ci/workflows/diagnostics.yml", "failure()", "Collect exception details")]
     [InlineData(".github/workflows/diagnostics.yml", "failure()", "Retain current failure diagnostics")]
