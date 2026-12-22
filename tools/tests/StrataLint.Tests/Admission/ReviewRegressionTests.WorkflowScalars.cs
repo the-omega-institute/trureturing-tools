@@ -5,6 +5,7 @@ namespace StrataLint.Tests;
 public sealed partial class ReviewRegressionTests
 {
     [Theory]
+    [InlineData("tools/ci/workflows/diagnostics.yml", "failure()", "Collect exception details")]
     [InlineData(".github/workflows/diagnostics.yml", "failure()", "Retain current failure diagnostics")]
     [InlineData(".github/workflows/alternate.yaml", "${{ failure() }}", "Collect exception details")]
     [InlineData(".github/workflows/diagnostics.yml", "${{ always() && steps.check.outcome == 'failure' }}", "Inspect anomalies")]
@@ -85,6 +86,9 @@ public sealed partial class ReviewRegressionTests
     }
 
     [Theory]
+    [InlineData("tools/ci/workflows/sub/diagnostics.yml", "jobs:\n  x:\n    steps:\n      - if: failure\n")]
+    [InlineData(".github/workflows/sub/diagnostics.yml", "jobs:\n  x:\n    steps:\n      - name: failure\n")]
+    [InlineData("tools/ci/workflows/diagnostics.yml", "jobs:\n  x:\n    steps:\n      - Name: failure\n")]
     [InlineData(".github/settings.yml", "jobs:\n  verify:\n    steps:\n      - name: failure\n")]
     [InlineData(".github/workflows/diagnostics.yml", "name: failure\n")]
     [InlineData(".github/workflows/diagnostics.yml", "outer:\n  jobs:\n    verify:\n      steps:\n        - name: failure\n")]

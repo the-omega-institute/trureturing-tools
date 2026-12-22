@@ -331,6 +331,115 @@ internal static partial class RepositoryRules
         }
     }
 
+    private static class IssuedHeaders
+    {
+        private enum Field { Path, Header, Gid, Parse }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Get(Field field, int index, out nint value);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Emit(int index, nint message, int length);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Evaluate(int count, Get get, Emit emit);
+
+        private static readonly Lazy<Evaluate> Rule = new(() =>
+            Marshal.GetDelegateForFunctionPointer<Evaluate>(NativeLibrary.GetExport(
+                NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering")),
+                "trureturing_canonical_headers_v1")));
+
+        internal static ImmutableArray<RuleFinding> Read(RepositorySnapshot snapshot)
+        {
+            var files = FormalFiles(snapshot).ToArray();
+            var headers = new HeaderData?[files.Length];
+            var findings = ImmutableArray.CreateBuilder<RuleFinding>();
+            ExceptionDispatchInfo? failure = null;
+            GCHandle pin = default;
+            int status;
+            try
+            {
+                status = Rule.Value(files.Length, GetField, Add);
+            }
+            finally
+            {
+                if (pin.IsAllocated) pin.Free();
+            }
+
+            failure?.Throw();
+            if (status != 0) throw new InvalidDataException("invalid native canonical header result");
+            return findings.ToImmutable();
+
+            int GetField(Field field, int index, out nint value)
+            {
+                value = 0;
+                if (failure is not null) return -2;
+                try
+                {
+                    if ((uint)index >= (uint)files.Length)
+                        throw new InvalidDataException("invalid native canonical header index");
+                    if (pin.IsAllocated) pin.Free();
+                    switch (field)
+                    {
+                        case Field.Path:
+                            return Pin(files[index].Path.Value, out value);
+                        case Field.Header:
+                            if (!TryHeader(files[index].File, out var parsedHeader))
+                            {
+                                headers[index] = null;
+                                return 0;
+                            }
+
+                            headers[index] = parsedHeader;
+                            return 1;
+                        case Field.Gid:
+                            return headers[index] is { } gidHeader
+                                ? Pin(gidHeader.Gid, out value)
+                                : -1;
+                        case Field.Parse:
+                            return headers[index] is { } parseHeader
+                                ? (Gid.TryParse(parseHeader.Gid, out _) ? 1 : 0)
+                                : -1;
+                        default:
+                            throw new InvalidDataException("invalid native canonical header field");
+                    }
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -2;
+                }
+            }
+
+            int Pin(string text, out nint value)
+            {
+                pin = GCHandle.Alloc(text, GCHandleType.Pinned);
+                value = pin.AddrOfPinnedObject();
+                return text.Length;
+            }
+
+            int Add(int index, nint message, int length)
+            {
+                if (failure is not null) return -1;
+                try
+                {
+                    if ((uint)index >= (uint)files.Length || length < 0)
+                        throw new InvalidDataException("invalid native canonical header finding");
+                    findings.Add(new RuleFinding(
+                        files[index].Path.Value,
+                        Marshal.PtrToStringUni(message, length)
+                            ?? throw new InvalidDataException("native canonical header message is null")));
+                    return 0;
+                }
+                catch (Exception error)
+                {
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    return -1;
+                }
+            }
+        }
+    }
+
     private static class IssuedGenerality
     {
         private enum Field { Path, Header, Report, Import }
