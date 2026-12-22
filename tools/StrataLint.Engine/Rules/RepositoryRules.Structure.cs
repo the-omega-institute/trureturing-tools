@@ -459,18 +459,15 @@ internal static partial class RepositoryRules
 
     private static ImmutableArray<RuleFinding> Hearts(DeltaRuleContext context)
     {
+        if (IssuedCoordinates.Enabled) return IssuedHeartsDelta.Findings(context);
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
         foreach (var change in context.Changes.Entries)
         {
             if (change.Path.Value == HeartsPath
                 && change.Kind is RawChangeKind.Modified or RawChangeKind.Deleted)
             {
-                findings.Add(new RuleFinding(
-                    change.Path.Value,
-                    "Hearts.lean is immutable; change SL-008 in the same changeset and pass the "
-                    + "SL-022 protected-surface gate"));
+                findings.Add(HeartsChange(change.Path.Value));
             }
-
         }
 
         foreach (var path in context.Changes.Paths.Where(path => FrozenStatePath.IsUnderRoot(path.Value)).OrderBy(path => path.Value, StringComparer.Ordinal))
@@ -485,6 +482,10 @@ internal static partial class RepositoryRules
 
         return findings.ToImmutable();
     }
+
+    private static RuleFinding HeartsChange(string path) => new(path,
+        "Hearts.lean is immutable; change SL-008 in the same changeset and pass the "
+        + "SL-022 protected-surface gate");
 
     private static ImmutableArray<RuleFinding> Generality(CurrentRuleContext context)
     {
