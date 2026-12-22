@@ -36,19 +36,27 @@ internal static class ScopedAdmissionReports
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int ComparePaths([In] nint[] paths, [In] int[] lengths, int count, int split);
 
-    private static readonly Lazy<ComparePaths> Compare = new(() =>
+    private static readonly Lazy<ComparePaths> Compare = Bind("trureturing_protected_paths_v1");
+    private static readonly Lazy<ComparePaths> ScopedInputs = Bind("trureturing_scoped_inputs_v1");
+
+    private static Lazy<ComparePaths> Bind(string entry) => new(() =>
     {
         var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
         return Marshal.GetDelegateForFunctionPointer<ComparePaths>(
-            NativeLibrary.GetExport(library, "trureturing_protected_paths_v1"));
+            NativeLibrary.GetExport(library, entry));
     });
 
     private static bool MatchesProtectedPaths(IEnumerable<RepoPath> expected, ImmutableArray<RepoPath> supplied)
     {
         var names = expected.Concat(supplied).Select(path => path.Value).ToArray();
+        return CheckNames(Compare.Value, names, names.Length - supplied.Length);
+    }
+
+    private static bool CheckNames(ComparePaths check, string[] names, int split)
+    {
         var lengths = names.Select(name => name.Length).ToArray();
         return IssuedPaths.WithPointers(names, pointers =>
-            Compare.Value(pointers, lengths, names.Length, names.Length - supplied.Length)) switch
+            check(pointers, lengths, names.Length, split)) switch
         {
             0 => false,
             1 => true,
@@ -62,7 +70,10 @@ internal static class ScopedAdmissionReports
     {
         var paths = manifest is null ? [] : ReadManifest(manifest)
             .Select(path => Path.GetFullPath(path, repositoryRoot)).ToArray();
-        if (paths.Length != paths.Distinct(StringComparer.Ordinal).Count())
+        var unique = IssuedCoordinates.Enabled
+            ? CheckNames(ScopedInputs.Value, paths, -1)
+            : paths.Length == paths.Distinct(StringComparer.Ordinal).Count();
+        if (!unique)
             throw new InvalidDataException("duplicate artifact in scoped report manifest");
 
         var expected = expectedTargets.ToImmutableHashSet(StringComparer.Ordinal);
@@ -82,7 +93,10 @@ internal static class ScopedAdmissionReports
             var inputRoots = provenance.RootElement.GetProperty("inputs").GetProperty("scope").GetProperty("roots");
             var roots = inputRoots.EnumerateArray().Select(root => root.GetString()
                 ?? throw new InvalidDataException("null root in scoped Lean report")).ToArray();
-            if (roots.Length == 0 || roots.Any(root => !expected.Contains(root)))
+            var allowed = IssuedCoordinates.Enabled
+                ? CheckNames(ScopedInputs.Value, [.. expected, .. roots], expected.Count)
+                : roots.Length > 0 && roots.All(expected.Contains);
+            if (!allowed)
                 throw new InvalidDataException($"unexpected roots in scoped Lean report {path}");
 
             var scope = LeanReportScope.Create(reportSnapshot, roots.Select(root => RepoPath.CreateKnown(root.Replace('.', '/') + ".lean")));

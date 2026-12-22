@@ -40,6 +40,9 @@ public sealed class CurrentDeltaCliContractTests
         File.WriteAllText(path, "\U0001F680\0./\U0001F680\0");
         Assert.Equal("duplicate artifact in scoped report manifest", Assert.Throws<InvalidDataException>(() =>
             ScopedAdmissionReports.Read(fixture.Path, null!, [], path, null)).Message);
+        File.WriteAllText(path, "A\0a\0");
+        Assert.Contains("TRURETURING_ADMISSION_REPORT_WORKSPACE", Assert.Throws<InvalidDataException>(() =>
+            ScopedAdmissionReports.Read(fixture.Path, null!, [], path, null)).Message);
     }
 
     [Theory]
@@ -328,7 +331,18 @@ public sealed class CurrentDeltaCliContractTests
         Assert.True(union.IsScoped);
         Assert.Equal(3, union.Files.Count);
         Assert.False(File.Exists(Path.Combine(fixture.Path, "legacy-invoked")));
-        Assert.Throws<InvalidDataException>(() => ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A"], manifest, verifier));
+        Assert.Equal("unexpected roots in scoped Lean report " + second, Assert.Throws<InvalidDataException>(() =>
+            ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A"], manifest, verifier)).Message);
+        var provenance = first + ".provenance.json";
+        var original = File.ReadAllBytes(provenance);
+        foreach (var roots in new string?[][] { [], ["D5.a"], ["D5.A", ""], ["D5.X", null] })
+        {
+            File.WriteAllText(provenance, JsonSerializer.Serialize(new { inputs = new { scope = new { roots } } }));
+            var error = roots.Contains(null) ? "null root in scoped Lean report" : "unexpected roots in scoped Lean report " + first;
+            Assert.Equal(error, Assert.Throws<InvalidDataException>(() =>
+                ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest, verifier)).Message);
+        }
+        File.WriteAllBytes(provenance, original);
         File.WriteAllText(second + ".input.attestation", "stale");
         Assert.Throws<InvalidOperationException>(() => ScopedAdmissionReports.Read(fixture.Path, snapshot, ["D5.A", "D5.B"], manifest, verifier));
         Bundle(b, "D5.B", "different-evidence");
