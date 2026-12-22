@@ -419,6 +419,8 @@ internal static partial class RepositoryRules
     }
 
     private static ImmutableArray<RuleFinding> Badges(CurrentRuleContext context) =>
+        IssuedCoordinates.Enabled && BadgePattern.MatchTimeout == Regex.InfiniteMatchTimeout
+            ? IssuedBadges.Findings(context) :
         context.Current.Files
             .Where(item => IsStatusScope(item.Key.Value)
                 && BadgePattern.IsMatch(item.Value.Text))
