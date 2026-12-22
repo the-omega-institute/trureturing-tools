@@ -12,6 +12,7 @@ internal static partial class RepositoryRules
 
     private static ImmutableArray<RuleFinding> Axioms(CurrentRuleContext context)
     {
+        if (IssuedCoordinates.Enabled) return IssuedProofFindings.Read(20, context);
         var report = context.Lean.Report;
         if (report.IsScoped && report.Files.Count > 0 && context.Current.TryGetFile(AxiomDebtPath, out var debt)
             && !report.Files.ContainsKey(debt.Path))
