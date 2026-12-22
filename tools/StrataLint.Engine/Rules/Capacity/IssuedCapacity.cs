@@ -8,7 +8,7 @@ internal static class IssuedCapacity
     private delegate int Fact(uint operation, string value, int length);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
-    private delegate int Group(uint mode, string value, int length, [In] int[] sizes,
+    private delegate int Group(uint mode, [In] nint[] paths, [In] int[] sizes,
         int total, int current, [Out] int[] output, int capacity);
 
     private static readonly Lazy<(Fact Scalar, Group Directories)> Library = new(() =>
@@ -17,7 +17,7 @@ internal static class IssuedCapacity
         return (Marshal.GetDelegateForFunctionPointer<Fact>(
             NativeLibrary.GetExport(library, "trureturing_capacity_fact_v1")),
             Marshal.GetDelegateForFunctionPointer<Group>(
-                NativeLibrary.GetExport(library, "trureturing_capacity_directories_v1")));
+                NativeLibrary.GetExport(library, "trureturing_capacity_directories_v2")));
     });
 
     internal static int Exclusions(string path)
@@ -41,12 +41,28 @@ internal static class IssuedCapacity
         var current = names.Count;
         if (current == 0) yield break;
         if (baseline is not null) names.AddRange(baseline);
-        var input = string.Concat(names);
         var sizes = names.Select(path => path.Length).ToArray();
         // One three-integer header per group plus at most one flag per current path.
         var output = new int[checked(4 * current)];
-        var used = Library.Value.Directories(audit ? 2u : baseline is null ? 0u : 1u,
-            input, input.Length, sizes, sizes.Length, current, output, output.Length);
+        // The total UTF-16 length of a streamed Git inventory can exceed a single string.
+        var pins = new GCHandle[names.Count];
+        var pointers = new nint[names.Count];
+        int used;
+        try
+        {
+            for (var i = 0; i < names.Count; i++)
+            {
+                pins[i] = GCHandle.Alloc(names[i], GCHandleType.Pinned);
+                pointers[i] = pins[i].AddrOfPinnedObject();
+            }
+            used = Library.Value.Directories(audit ? 2u : baseline is null ? 0u : 1u,
+                pointers, sizes, sizes.Length, current, output, output.Length);
+        }
+        finally
+        {
+            foreach (var pin in pins)
+                if (pin.IsAllocated) pin.Free();
+        }
         if (used < 0 || used > output.Length) throw Invalid();
         var remaining = current;
         for (var i = 0; i < used;)
