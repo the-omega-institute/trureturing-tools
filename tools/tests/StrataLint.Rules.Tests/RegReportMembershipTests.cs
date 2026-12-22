@@ -194,6 +194,23 @@ public sealed class RegReportMembershipTests
     [Theory]
     [InlineData(2)]
     [InlineData(20)]
+    public void DefaultDeclarationArrayRetainsItsEnumerationFailure(int rule)
+    {
+        var report = LeanAxiomReport.CreateScoped(new Dictionary<string, LeanFileReport>
+        {
+            ["Reg.lean"] = new([], default),
+        });
+        var context = Current(Snapshot("Reg.lean"), report);
+        var expected = Assert.Throws<NullReferenceException>(() =>
+            rule == 2 ? RepositoryRules.Sorry(report) : RepositoryRules.Axioms(report));
+        var actual = Assert.Throws<NullReferenceException>(() =>
+            RuleCatalog.Default.EvaluateCurrentSingle(RuleId.CreateKnown(rule), context));
+        Assert.Equal(expected.Message, actual.Message);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(20)]
     public void DefaultAxiomArrayRetainsItsEnumerationFailure(int rule)
     {
         var declaration = Assert.Single(FileReport([]).Declarations);
