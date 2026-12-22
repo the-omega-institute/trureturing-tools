@@ -17,6 +17,10 @@ with archive.open("rb") as stream:
 pin = {"version": f"v0.0.0-ci.g{source}", "sha256": digest}
 lock = fixture / "Meta/tools-release.json"
 lock.write_text(json.dumps(pin, indent=2) + "\n")
+# The tools archive carries project locks. The consumer owns the central
+# versions outside tools/, so install the matching table in this test checkout.
+versions = fixture / "Directory.Packages.props"
+versions.write_bytes((candidate / versions.name).read_bytes())
 # Register the paired release's new source paths with the pinned consumer's
 # Inspector program and test policies before running FILEMAP conformance.
 filemap = fixture / "Meta/FILEMAP.toml"
@@ -31,7 +35,7 @@ for owner, added in (
                      if line.startswith('  { pattern = "') and line.split('"', 2)[1] > added)
         lines.insert(index, required)
 filemap.write_text("".join(lines))
-subprocess.run(["git", "add", "--", lock, filemap], cwd=fixture, check=True)
+subprocess.run(["git", "add", "--", lock, filemap, versions], cwd=fixture, check=True)
 subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
                 "commit", "--allow-empty", "-qm", "Test the candidate release"], cwd=fixture, check=True)
 subprocess.run([sys.executable, "-I", "-B", ".github/scripts/install-tools.py", "--archive",
