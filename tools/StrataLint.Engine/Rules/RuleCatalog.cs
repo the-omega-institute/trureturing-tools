@@ -196,38 +196,38 @@ public sealed partial class RuleCatalog
                 .Select(RuleId.CreateKnown)
                 .ToImmutableArray();
             var registeredIds = Descriptors.Select(static item => item.Id).ToImmutableArray();
-            var registeredIdSet = registeredIds.ToImmutableHashSet();
-            var expectedIdSet = expected.ToImmutableHashSet();
-            var missing = expected.Where(id => !registeredIdSet.Contains(id)).ToImmutableArray();
-            var duplicated = registeredIds
-                .GroupBy(static id => id)
-                .Where(static group => group.Count() > 1)
-                .Select(static group => group.Key)
-                .ToImmutableArray();
-            var unexpected = registeredIds
-                .Where(id => !expectedIdSet.Contains(id))
-                .Distinct()
-                .ToImmutableArray();
-            if (!missing.IsEmpty || !duplicated.IsEmpty || !unexpected.IsEmpty)
+            var issued = IssuedCoordinates.Enabled;
+            if (!issued || !ExactCatalog(expected, registeredIds))
             {
-                throw new InvalidOperationException(
-                    "Rule catalog is incomplete or duplicated:"
-                    + $" missing=[{string.Join(',', missing.Select(static id => id.Value))}]"
-                    + $" duplicated=[{string.Join(',', duplicated.Select(static id => id.Value))}]"
-                    + $" unexpected=[{string.Join(',', unexpected.Select(static id => id.Value))}].");
+                var registeredIdSet = registeredIds.ToImmutableHashSet();
+                var expectedIdSet = expected.ToImmutableHashSet();
+                var missing = expected.Where(id => !registeredIdSet.Contains(id)).ToImmutableArray();
+                var duplicated = registeredIds.GroupBy(static id => id)
+                    .Where(static group => group.Count() > 1).Select(static group => group.Key).ToImmutableArray();
+                var unexpected = registeredIds.Where(id => !expectedIdSet.Contains(id)).Distinct().ToImmutableArray();
+                if (issued || !missing.IsEmpty || !duplicated.IsEmpty || !unexpected.IsEmpty)
+                    throw new InvalidOperationException(
+                        "Rule catalog is incomplete or duplicated:"
+                        + $" missing=[{string.Join(',', missing.Select(static id => id.Value))}]"
+                        + $" duplicated=[{string.Join(',', duplicated.Select(static id => id.Value))}]"
+                        + $" unexpected=[{string.Join(',', unexpected.Select(static id => id.Value))}].");
             }
 
             var activeIds = registrations
                 .Where(static registration => registration.Descriptor.Lifecycle is RuleLifecycle.Active)
                 .Select(static registration => registration.Descriptor.Id)
                 .ToImmutableArray();
-            var executionOrderSet = executionOrder.ToImmutableHashSet();
-            if (executionOrder.Length != executionOrderSet.Count
-                || activeIds.Any(id => !executionOrderSet.Contains(id))
-                || executionOrder.Any(id => !activeIds.Contains(id)))
+            if (issued ? !ExactCatalog(activeIds, executionOrder) : !ValidOrder())
             {
                 throw new InvalidOperationException(
                     "Rule execution order is not an exact, non-duplicated permutation of active rules.");
+            }
+
+            bool ValidOrder()
+            {
+                var executionOrderSet = executionOrder.ToImmutableHashSet();
+                return executionOrder.Length == executionOrderSet.Count
+                    && activeIds.All(executionOrderSet.Contains) && executionOrder.All(activeIds.Contains);
             }
 
             var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
@@ -250,17 +250,21 @@ public sealed partial class RuleCatalog
             {
                 var registration = RegistrationFor(ruleId);
                 var descriptor = registration.Descriptor;
-                if (includeCurrent && current.Selection is { } selection
-                    && !selection.Selected.Contains(descriptor.Id))
+                var selected = !includeCurrent || current.Selection is not { } selection
+                    || selection.Selected.Contains(descriptor.Id);
+                bool runCurrent, runDelta;
+                if (issued)
                 {
-                    skipped.Add(descriptor.Id);
-                    continue;
+                    (runCurrent, runDelta) = IssuedPhases(registration, includeCurrent, selected, delta, measureApplicability);
                 }
-                var runCurrent = includeCurrent && registration.Rule.HasCurrentPredicate;
-                var runDelta = delta is not null && registration.Rule.HasDeltaPredicate
-                    && (registration.RecheckOnImplementationChange && delta.RuleImplementationChanged || (measureApplicability is null
-                        ? registration.Rule.IsAffectedBy(delta)
-                        : measureApplicability(() => registration.Rule.IsAffectedBy(delta))));
+                else
+                {
+                    runCurrent = selected && includeCurrent && registration.Rule.HasCurrentPredicate;
+                    runDelta = selected && delta is not null && registration.Rule.HasDeltaPredicate
+                        && (registration.RecheckOnImplementationChange && delta.RuleImplementationChanged || (measureApplicability is null
+                            ? registration.Rule.IsAffectedBy(delta)
+                            : measureApplicability(() => registration.Rule.IsAffectedBy(delta))));
+                }
                 if (!runCurrent && !runDelta)
                 {
                     skipped.Add(descriptor.Id);
