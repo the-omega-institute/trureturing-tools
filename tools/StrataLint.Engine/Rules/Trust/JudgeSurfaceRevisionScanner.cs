@@ -52,7 +52,12 @@ internal static partial class JudgeSurfaceRevisionScanner
         || path.StartsWith("tools/ci/workflows/", StringComparison.Ordinal)
         || path.StartsWith("tools/ci/actions/", StringComparison.Ordinal);
 
-    internal static ImmutableArray<string> Scan(string path, string text)
+    internal static ImmutableArray<string> Scan(string path, string text) =>
+        ScanContent(IsActionsPath(path)
+            && (path.EndsWith(".yml", StringComparison.Ordinal) || path.EndsWith(".yaml", StringComparison.Ordinal)),
+            text);
+
+    internal static ImmutableArray<string> ScanContent(bool yaml, string text)
     {
         var messages = ImmutableArray.CreateBuilder<string>();
         // Any YAML under `.github/**` (workflows and composite actions alike) is read by the same
@@ -60,8 +65,7 @@ internal static partial class JudgeSurfaceRevisionScanner
         // scalar is a checkout input, wherever the YAML structure puts them (review rounds 5–11:
         // a line-oriented reading of YAML missed folding, tags, flow mappings and multi-line
         // scalars one form per round). Everything else on the judge surface is shell, line by line.
-        if (IsActionsPath(path)
-            && (path.EndsWith(".yml", StringComparison.Ordinal) || path.EndsWith(".yaml", StringComparison.Ordinal)))
+        if (yaml)
         {
             ScanYaml(text, messages);
             return messages.ToImmutable();
