@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using StrataLint.Cli;
@@ -14,6 +16,93 @@ public sealed class SourcePrerequisiteCliTests
     private const string EngineeringManifest = "Meta/engineering-projects.json";
     private const string LegacyPin = "Meta/tools-release.json";
     private const string EngineLock = "tools/StrataLint.Engine/packages.lock.json";
+
+    private static T StageMethod<T>(string name) where T : Delegate =>
+        typeof(ProductionCliEnvironment).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)!
+            .CreateDelegate<T>();
+
+    private static ExplicitCommandResult Render(RuleExecutionOutcome outcome,
+        ImmutableArray<Diagnostic> plane = default, bool report = false) =>
+        StageMethod<Func<RuleExecutionOutcome, ImmutableArray<Diagnostic>, bool, ExplicitCommandResult>>(
+            "RenderStage")(outcome, plane, report);
+
+    private static bool Blocked(RuleExecutionOutcome outcome) =>
+        StageMethod<Func<RuleExecutionOutcome, bool>>("Blocked")(outcome);
+
+    private static Diagnostic Finding(int id, AdmissionEffect effect, string path, string message) =>
+        new(RuleId.CreateKnown(id), "fixture", DisplaySeverity.Warning, effect, path, message);
+
+    [Theory]
+    [InlineData(3, AdmissionEffect.Observe, 0, false, "")]
+    [InlineData(22, AdmissionEffect.Observe, 0, false, "")]
+    [InlineData(22, AdmissionEffect.HumanGate, 3, false, "")]
+    [InlineData(15, AdmissionEffect.HumanGate, 1, false, "SL-015 path: message\n")]
+    [InlineData(22, AdmissionEffect.Block, 1, true, "SL-022 path: message\n")]
+    public void StageExitAndTimingBlockedHaveDistinctHumanGateSemantics(
+        int id, AdmissionEffect effect, int exit, bool blocked, string error)
+    {
+        var diagnostic = Finding(id, effect, "path", "message");
+        var outcome = new RuleExecutionOutcome.Completed(CompletedRuleSet.Create(
+            [diagnostic], [], [diagnostic.RuleId], []));
+        Assert.Equal(blocked, Blocked(outcome));
+        var result = Render(outcome, report: true);
+        Assert.Equal(exit, result.ExitCode);
+        Assert.Equal(error, result.Error);
+        Assert.Equal(result with { Error = "" }, Render(outcome, []));
+    }
+
+    [Fact]
+    public void StagePreservesOrderAndDuplicatesAndEscapesOnlyReportedBlockingLines()
+    {
+        var gate = Finding(22, AdmissionEffect.HumanGate, "annotation", "review");
+        var other = Finding(15, AdmissionEffect.HumanGate, "z\r\n##[warning]", "one\r##[two]\nend");
+        var note = Finding(3, AdmissionEffect.Observe, "note", "observe");
+        var block = Finding(3, AdmissionEffect.Block, "a", "x\u0085y\u2028z\u2029##[error]");
+        var plane = Finding(29, AdmissionEffect.Observe, "plane", "last");
+        var deferred = new DeferredRule(RuleId.CreateKnown(13), CaseId.CreateKnown("D5-T0001"), "later");
+        var outcome = new RuleExecutionOutcome.Completed(CompletedRuleSet.Create(
+            [gate, other, note, block, other], [deferred], [gate.RuleId, other.RuleId, block.RuleId],
+            [RuleId.CreateKnown(21), RuleId.CreateKnown(1)]));
+        var output = """{"executed":["SL-022","SL-015","SL-003"],"skipped":["SL-021","SL-001"],"deferred":"""
+            + JsonSerializer.Serialize(new[] { deferred }) + ",\"diagnostics\":"
+            + JsonSerializer.Serialize(new[] { gate, other, note, block, other, plane }) + "}\n";
+        const string gateLine = "SL-015 z ##\\u005Bwarning]: one ##\\u005Btwo] end\n";
+        const string error = gateLine + "SL-003 a: x y z ##\\u005Berror]\n" + gateLine;
+        Assert.True(Blocked(outcome));
+        Assert.Equal(new ExplicitCommandResult(1, output, error), Render(outcome, [plane], report: true));
+        Assert.Equal(new ExplicitCommandResult(1, output, ""), Render(outcome, [plane]));
+    }
+
+    [Fact]
+    public void BlockingLinePreservesUtf16AndOnlyNormalizesRecognizedBreaks()
+    {
+        var finding = Finding(3, AdmissionEffect.Block, "p\U00010000",
+            "a\r\nb\fc\vd\u0085e\u2028f\u2029g###[x##[y");
+        var completed = new RuleExecutionOutcome.Completed(
+            CompletedRuleSet.Create([finding], [], [finding.RuleId], []));
+        Assert.Equal("SL-003 p\U00010000: a b c\vd e f g###\\u005Bx##\\u005By\n",
+            Render(completed, report: true).Error);
+    }
+
+    [Fact]
+    public void PlaneDiagnosticsAreOutputOnlyAndFailuresKeepTheirOriginalMessage()
+    {
+        var completed = new RuleExecutionOutcome.Completed(CompletedRuleSet.Create([], [], [], []));
+        var plane = Finding(29, AdmissionEffect.Block, "plane", "##[warning]\r\nnext");
+        var rows = JsonSerializer.Serialize(new[] { plane });
+        const string prefix = """{"executed":[],"skipped":[],"deferred":[],"diagnostics":""";
+        Assert.False(Blocked(completed));
+        Assert.Equal(new ExplicitCommandResult(0, prefix + "[]}\n", ""), Render(completed));
+        Assert.Equal(new ExplicitCommandResult(0, prefix + rows + "}\n", ""),
+            Render(completed, [plane], report: true));
+
+        const string message = "failed\r\n##[error]\n";
+        var failure = new RuleExecutionOutcome.InfrastructureFailure(message);
+        Assert.True(Blocked(failure));
+        Assert.Equal(new ExplicitCommandResult(2, "", message + "\n"), Render(failure));
+        Assert.Equal(new ExplicitCommandResult(2, "{\"diagnostics\":" + rows + "}\n", message + "\n"),
+            Render(failure, [plane], report: true));
+    }
 
     [Theory]
     [InlineData(null, true, false)]

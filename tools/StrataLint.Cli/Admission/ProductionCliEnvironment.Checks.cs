@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using StrataLint.Engine;
 using StrataLint.Scribe;
@@ -126,13 +127,10 @@ internal sealed partial class ProductionCliEnvironment
         if (result is RuleExecutionOutcome.InfrastructureFailure failure)
             return new(2, RenderPlaneObservations(planeObservations), failure.Message + "\n");
         var rules = ((RuleExecutionOutcome.Completed)result).Capability;
-        var blocking = rules.Diagnostics.Where(d => d.AdmissionEffect is AdmissionEffect.Block
-            || d.AdmissionEffect is AdmissionEffect.HumanGate && d.RuleId != RuleId.CreateKnown(22));
-        var annotated = rules.Diagnostics.Any(d => d.RuleId == RuleId.CreateKnown(22) && d.AdmissionEffect is AdmissionEffect.HumanGate);
-        // GitHub Actions can also recognize legacy commands in the middle of a line.
-        var error = reportBlockingFindings ? string.Concat(blocking.Select(d => d.Render()
-            .ReplaceLineEndings(" ").Replace("##[", @"##\u005B", StringComparison.Ordinal) + "\n")) : "";
-        return new(blocking.Any() ? 1 : annotated ? 3 : 0, JsonSerializer.Serialize(new
+        var (exit, error) = IssuedCoordinates.Enabled
+            ? IssuedStage.Render(rules.Diagnostics, reportBlockingFindings)
+            : RenderFindings(rules.Diagnostics, reportBlockingFindings);
+        return new(exit, JsonSerializer.Serialize(new
         {
             executed = rules.ExecutedRules.Select(id => id.Value),
             skipped = rules.SkippedRules.Select(id => id.Value),
@@ -141,7 +139,77 @@ internal sealed partial class ProductionCliEnvironment
         }) + "\n", error);
     }
 
+    private static (int Exit, string Error) RenderFindings(
+        ImmutableArray<Diagnostic> diagnostics, bool reportBlockingFindings)
+    {
+        var blocking = diagnostics.Where(d => d.AdmissionEffect is AdmissionEffect.Block
+            || d.AdmissionEffect is AdmissionEffect.HumanGate && d.RuleId != RuleId.CreateKnown(22));
+        var annotated = diagnostics.Any(d => d.RuleId == RuleId.CreateKnown(22) && d.AdmissionEffect is AdmissionEffect.HumanGate);
+        // GitHub Actions can also recognize legacy commands in the middle of a line.
+        var error = reportBlockingFindings ? string.Concat(blocking.Select(d => d.Render()
+            .ReplaceLineEndings(" ").Replace("##[", @"##\u005B", StringComparison.Ordinal) + "\n")) : "";
+        return (blocking.Any() ? 1 : annotated ? 3 : 0, error);
+    }
+
     private static bool Blocked(RuleExecutionOutcome outcome) =>
         outcome is not RuleExecutionOutcome.Completed completed
-        || completed.Capability.Diagnostics.Any(diagnostic => diagnostic.AdmissionEffect is AdmissionEffect.Block);
+        || (IssuedCoordinates.Enabled
+            ? IssuedStage.Decide(completed.Capability.Diagnostics).Blocked
+            : completed.Capability.Diagnostics.Any(diagnostic => diagnostic.AdmissionEffect is AdmissionEffect.Block));
+
+    private static class IssuedStage
+    {
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Decision([In] byte[] facts, int count, [Out] int[] selected, int capacity);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+        private delegate int Line(string input, int length, [Out] char[]? output, int capacity);
+
+        private static readonly Lazy<(Decision Select, Line Format)> Library = new(() =>
+        {
+            var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+            return (Marshal.GetDelegateForFunctionPointer<Decision>(
+                NativeLibrary.GetExport(library, "trureturing_stage_decision_v1")),
+                Marshal.GetDelegateForFunctionPointer<Line>(
+                NativeLibrary.GetExport(library, "trureturing_stage_line_v1")));
+        });
+
+        internal static (int Exit, bool Blocked, int[] Indices) Decide(ImmutableArray<Diagnostic> diagnostics)
+        {
+            var facts = diagnostics.Select(static d => d.AdmissionEffect switch
+            {
+                AdmissionEffect.Block => (byte)1,
+                AdmissionEffect.HumanGate => d.RuleId == RuleId.CreateKnown(22) ? (byte)3 : (byte)2,
+                _ => (byte)0,
+            }).ToArray();
+            var indices = new int[facts.Length];
+            var code = Library.Value.Select(facts, facts.Length, indices, indices.Length);
+            if (code is not (0 or 1 or 3 or 5)) throw new InvalidDataException("invalid native stage decision");
+            return (code & 3, (code & 4) != 0, indices);
+        }
+
+        internal static (int Exit, string Error) Render(ImmutableArray<Diagnostic> diagnostics, bool report)
+        {
+            var (exit, _, indices) = Decide(diagnostics);
+            if (!report) return (exit, "");
+            var error = new System.Text.StringBuilder();
+            var previous = -1;
+            foreach (var index in indices)
+            {
+                if (index == -1) break;
+                if (index <= previous || index >= diagnostics.Length)
+                    throw new InvalidDataException("invalid native stage diagnostic index");
+                previous = index;
+                var line = diagnostics[index].Render();
+                var format = Library.Value.Format;
+                var size = format(line, line.Length, null, 0);
+                if (size <= 0) throw new InvalidDataException("invalid native stage line length");
+                var buffer = new char[size];
+                if (format(line, line.Length, buffer, size) != size)
+                    throw new InvalidDataException("invalid native stage line");
+                error.Append(buffer);
+            }
+            return (exit, error.ToString());
+        }
+    }
 }
