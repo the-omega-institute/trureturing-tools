@@ -181,6 +181,100 @@ public sealed class RuleCatalogAssociationTests
     }
 
     [Fact]
+    public void CatalogRejectsInvalidRegistrationsBeforeOrderAndCallbacks()
+    {
+        var context = new RuleFixture().Build();
+        var registrations = RepositoryRules.CreateRegistrations();
+        var first = registrations.Single(r => r.Descriptor.Id == RuleId.CreateKnown(1));
+        var extra = first with { Descriptor = first.Descriptor with { Id = RuleId.CreateKnown(29) } };
+
+        void Reject(ImmutableArray<RuleRegistration> entries, string details) =>
+            AssertRejectedBeforeCallbacks(context, entries, RuleCatalog.ExecutionOrder,
+                "Rule catalog is incomplete or duplicated: " + details);
+
+        Reject(registrations.Remove(first), "missing=[SL-001] duplicated=[] unexpected=[].");
+        Reject(registrations.Add(first), "missing=[] duplicated=[SL-001] unexpected=[].");
+        Reject(registrations.Add(extra), "missing=[] duplicated=[] unexpected=[SL-029].");
+        var other = first with { Descriptor = first.Descriptor with { Id = RuleId.CreateKnown(0) } };
+        Reject([extra, other, .. registrations.Where(r => r.Descriptor.Id != RuleId.CreateKnown(2)), first, extra],
+            "missing=[SL-002] duplicated=[SL-029,SL-001] unexpected=[SL-029,SL-000].");
+    }
+
+    [Fact]
+    public void InvalidExecutionOrderAndMissingDeferredCaseFailBeforeCallbacks()
+    {
+        var context = new RuleFixture().Build();
+        var registrations = RepositoryRules.CreateRegistrations();
+        var order = RuleCatalog.ExecutionOrder;
+        var deferred = registrations.Single(r => r.Descriptor.Id == RuleId.CreateKnown(7));
+        var invalid = deferred with { Descriptor = deferred.Descriptor with { DeferredCase = null } };
+        var broken = registrations.Replace(deferred, invalid);
+        const string error = "Rule execution order is not an exact, non-duplicated permutation of active rules.";
+
+        AssertRejectedBeforeCallbacks(context, registrations, order.RemoveAt(0), error);
+        AssertRejectedBeforeCallbacks(context, registrations, order.Add(order[0]), error);
+        AssertRejectedBeforeCallbacks(context, registrations, order.Add(deferred.Descriptor.Id), error);
+        AssertRejectedBeforeCallbacks(context, broken, order.SetItem(0, order[1]), error);
+        AssertRejectedBeforeCallbacks(context, broken, order, "Deferred rule SL-007 has no case id.");
+    }
+
+    private static void AssertRejectedBeforeCallbacks(DeltaRuleContext context,
+        ImmutableArray<RuleRegistration> registrations, ImmutableArray<RuleId> order, string message)
+    {
+        var result = RuleCatalog.CreateForTesting(registrations).ExecuteInOrderForTesting(context, order,
+            (_, _, _) => throw new InvalidOperationException("unexpected rule callback"),
+            _ => throw new InvalidOperationException("unexpected applicability callback"));
+        Assert.Equal("Rule catalog execution failed closed: " + message,
+            Assert.IsType<RuleExecutionOutcome.InfrastructureFailure>(result).Message);
+    }
+
+    [Fact]
+    public void ImplementationRecheckShortCircuitsOnlyEligibleDeltaCallbacks()
+    {
+        var context = new RuleFixture().Build(RawChangeSet.Create(
+            ["tools/StrataLint.Engine/Rules/RepositoryRules.cs"]));
+        var rule = new CountingUnaffectedRule();
+        var scoped = RuleId.CreateKnown(34);
+        var catalog = RuleCatalog.CreateForTesting(RepositoryRules.CreateRegistrations()
+            .Select(r => r with { Rule = rule })
+            .ToImmutableArray());
+        var calls = new List<string>();
+        var result = catalog.Execute(context,
+            (id, _, evaluate) =>
+            {
+                calls.Add(id.Value);
+                return evaluate();
+            },
+            affected =>
+            {
+                calls.Add("applicability");
+                return affected();
+            });
+
+        Assert.Equal(RuleCatalog.ExecutionOrder.Select(id => id == scoped ? "applicability" : id.Value), calls);
+        Assert.Equal(scoped, Assert.Single(Completed(result).SkippedRules));
+        Assert.Equal(RuleCatalog.ExecutionOrder.Length - 1, rule.EvaluationCount);
+    }
+
+    [Fact]
+    public void ApplicabilityFailureStopsBeforeRuleAndLaterCallbacks()
+    {
+        var context = new RuleFixture().Build(RawChangeSet.Create([]));
+        var calls = 0;
+        var result = RuleCatalog.Default.Execute(context,
+            (_, _, _) => throw new InvalidOperationException("unexpected rule callback"),
+            _ =>
+            {
+                calls++;
+                throw new InvalidOperationException("applicability failed");
+            });
+
+        Assert.Equal(1, calls);
+        Assert.Equal("Rule catalog execution failed closed: applicability failed",
+            Assert.IsType<RuleExecutionOutcome.InfrastructureFailure>(result).Message);
+    }
+
+    [Fact]
     public void CanonicalAndPriorityExecutionProduceEquivalentCompletedRuleSets()
     {
         var canonicalOrder = RepositoryRules.CreateRegistrations()
