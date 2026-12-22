@@ -182,8 +182,12 @@ internal static class IssuedGitInventory
     internal static bool Valid(string mode, bool blob, bool sized) =>
         Mode!(mode, mode.Length, blob ? 1 : 0, sized ? 1 : 0) == 1;
 
-    internal static (HashSet<string> Paths, GitRepositoryTreeEntry[] Objects) Project(
-        GitRepositoryTreeEntry[] tree, Func<string, bool> readContents, bool hashing)
+    // All references are indices into the same ordered tree. No managed
+    // object, callback or content buffer crosses the native boundary.
+    internal readonly record struct Delivery(int? Body, bool Sha1, int? Digest, int? Target);
+    internal sealed record Projection(int[] Objects, int[] Retain, string Request, Delivery[] Rows);
+
+    internal static Projection Project(GitRepositoryTreeEntry[] tree, Func<string, bool> readContents, bool hashing)
     {
         var rows = tree.Select(entry => new
         {
@@ -192,9 +196,38 @@ internal static class IssuedGitInventory
             requested = entry.Path != ToolsRelease.PinPath && readContents(entry.Path),
             link = entry.Mode == "120000",
         });
-        var plan = Read<int[][]>(4, JsonSerializer.SerializeToUtf8Bytes(new { rows, hashing }));
-        return (plan[0].Select(i => tree[i].Path).ToHashSet(StringComparer.Ordinal),
-            plan[1].Select(i => tree[i]).ToArray());
+        var plan = Read<Projection>(11, JsonSerializer.SerializeToUtf8Bytes(new { rows, hashing }));
+        if (plan is not { Objects: not null, Retain: not null, Request: not null, Rows: not null }
+            || plan.Rows.Length != tree.Length || (plan.Objects.Length == 0) != (plan.Request.Length == 0))
+            throw new InvalidDataException("invalid native Git projection");
+
+        var request = plan.Request.AsSpan();
+        var previous = -1;
+        var retained = 0;
+        foreach (var index in plan.Objects)
+        {
+            if ((uint)index >= (uint)tree.Length || index <= previous)
+                throw new InvalidDataException("invalid native Git object order");
+            var oid = tree[index].ObjectId;
+            if (request.Length <= oid.Length || request[oid.Length] != '\n'
+                || !request.StartsWith(oid, StringComparison.Ordinal))
+                throw new InvalidDataException("invalid native Git projection request");
+            request = request[(oid.Length + 1)..];
+            if (retained < plan.Retain.Length && plan.Retain[retained] == index) retained++;
+            previous = index;
+        }
+        if (!request.IsEmpty || retained != plan.Retain.Length)
+            throw new InvalidDataException("invalid native Git projection");
+        for (var i = 0; i < tree.Length; i++)
+        {
+            var row = plan.Rows[i];
+            bool Matches(int? index) => index is null || (uint)index.Value <= (uint)i
+                && tree[index.Value].ObjectId == tree[i].ObjectId;
+            if (!Matches(row.Body) || !Matches(row.Digest) || !Matches(row.Target)
+                || row.Digest.HasValue != hashing || row.Target.HasValue != (tree[i].Mode == "120000"))
+                throw new InvalidDataException("invalid native Git projection row");
+        }
+        return plan;
     }
 
     private static int[] Selection(IEnumerable<string> paths, IReadOnlyList<string> specs, IEnumerable<int>? links)
