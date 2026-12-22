@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Dunet;
 
@@ -145,47 +146,82 @@ public partial record LeanValidationOutcome
 
 public static class LeanClosureValidator
 {
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    private delegate int FieldCheck(int mode, string? value, int length);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int CheckInputs(byte source, byte report, byte bytes);
+
+    private static readonly Lazy<(FieldCheck Field, CheckInputs Inputs)> Library = new(() =>
+    {
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        return (Marshal.GetDelegateForFunctionPointer<FieldCheck>(
+            NativeLibrary.GetExport(library, "trureturing_lean_field_v1")),
+            Marshal.GetDelegateForFunctionPointer<CheckInputs>(
+            NativeLibrary.GetExport(library, "trureturing_lean_prerequisites_v1")));
+    });
+
+    private static bool Field(int mode, string? value) =>
+        Library.Value.Field(mode, value, value?.Length ?? 0) switch
+        {
+            0 => false,
+            1 => true,
+            _ => throw new InvalidDataException("invalid native Lean field result"),
+        };
+
     public static LeanValidationOutcome Validate(RepositorySnapshot snapshot, LeanAxiomReport report)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(report);
+        var issued = IssuedCoordinates.Enabled;
+        bool Blank(string? value) => issued ? !Field(1, value) : string.IsNullOrWhiteSpace(value);
+        bool Address(string value) => issued ? Field(2, value) : FrozenHashSyntax.IsSha256(value);
+        static byte Flag(bool value) => value ? (byte)1 : (byte)0;
         var paths = report.IsScoped
             ? report.Files.Keys.Select(path => (Path: path, File: snapshot.Files.TryGetValue(path, out var source) ? source : null))
             : snapshot.Files.Select(static item => (Path: item.Key, File: (RepositoryFile?)item.Value));
         foreach (var (path, file) in paths)
         {
-            if (!IsReportLean(path.Value))
+            if (!(issued ? Field(0, path.Value) : IsReportLean(path.Value)))
             {
                 continue;
             }
 
-            if (file is null)
+            var present = report.Files.TryGetValue(path, out var fileReport);
+            var available = file is not null && !file.RawBytes.IsDefault;
+            var status = issued
+                ? Library.Value.Inputs(Flag(file is not null), Flag(present), Flag(available))
+                : file is null ? 1 : !present ? 2 : !available ? 3 : 0;
+            if (status == 1)
             {
                 return new LeanValidationOutcome.InfrastructureFailure(
                     $"Lean environment report source is missing for {path.Value}.");
             }
 
-            if (!report.Files.TryGetValue(path, out var fileReport))
+            if (status == 2)
             {
                 return new LeanValidationOutcome.InfrastructureFailure(
                     $"Lean environment report is missing for {path.Value}.");
             }
 
-            if (file.RawBytes.IsDefault)
+            if (status == 3)
             {
                 return new LeanValidationOutcome.InfrastructureFailure(
                     $"Lean source bytes are unavailable for {path.Value}.");
             }
 
-            if (fileReport.Imports.Any(string.IsNullOrWhiteSpace)
-                || fileReport.Declarations.Any(static declaration =>
-                    string.IsNullOrWhiteSpace(declaration.Name)
-                    || string.IsNullOrWhiteSpace(declaration.NameKey)
-                    || string.IsNullOrWhiteSpace(declaration.Kind)
-                    || !FrozenHashSyntax.IsSha256(declaration.StatementTypeAddress)
+            if (status != 0)
+                throw new InvalidDataException("invalid native Lean prerequisite result");
+
+            if (fileReport!.Imports.Any(Blank)
+                || fileReport.Declarations.Any(declaration =>
+                    Blank(declaration.Name)
+                    || Blank(declaration.NameKey)
+                    || Blank(declaration.Kind)
+                    || !Address(declaration.StatementTypeAddress)
                     || declaration.PrecomputedStatementId is not null
-                        && !FrozenHashSyntax.IsSha256(declaration.PrecomputedStatementId)
-                    || declaration.Axioms.Any(string.IsNullOrWhiteSpace)))
+                        && !Address(declaration.PrecomputedStatementId)
+                    || declaration.Axioms.Any(Blank)))
             {
                 return new LeanValidationOutcome.InfrastructureFailure(
                     $"Lean environment report is malformed for {path.Value}.");
