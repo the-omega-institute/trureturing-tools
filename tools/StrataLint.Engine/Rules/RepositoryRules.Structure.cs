@@ -468,6 +468,7 @@ internal static partial class RepositoryRules
 
     private static ImmutableArray<RuleFinding> Headers(CurrentRuleContext context)
     {
+        if (IssuedCoordinates.Enabled) return IssuedHeaders.Read(context.Current);
         var findings = ImmutableArray.CreateBuilder<RuleFinding>();
         var headers = new List<(RepoPath Path, HeaderData Header)>();
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
