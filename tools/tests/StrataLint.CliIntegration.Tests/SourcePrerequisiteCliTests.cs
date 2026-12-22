@@ -33,6 +33,77 @@ public sealed class SourcePrerequisiteCliTests
         new(RuleId.CreateKnown(id), "fixture", DisplaySeverity.Warning, effect, path, message);
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SourceCatalogPreservesExecutionSkipAndFindingOrder(bool delta)
+    {
+        const string current = "tools/fixtures/Capacity.cs";
+        const string changed = "Library/notes/Note.md";
+        const string invalid = "unexpected/path.txt";
+        var fixture = new RuleFixture();
+        fixture.Files[current] = new string('\n', 801);
+        fixture.Files[changed] = new string('\n', 3001);
+        fixture.Files[invalid] = "invalid path\n";
+        var context = fixture.Build(RawChangeSet.CreateWithKinds([(changed, RawChangeKind.Added)]));
+        var outcome = RuleCatalog.Default.ExecuteSourcePrerequisite(context.Current, context.Policy,
+            delta ? context.Baseline : null, delta ? context.Changes : null);
+
+        var rules = Assert.IsType<RuleExecutionOutcome.Completed>(outcome).Capability;
+        Assert.Equal(["SL-003", "SL-015"], rules.ExecutedRules.Select(id => id.Value));
+        int[] skipped = [22, 23, 2, 12, 31, 26, 6, 25, 4, 10, 11, 21, 28, 19, 8, 20, 1, 17, 30, 32, 34];
+        Assert.Equal(skipped.Select(RuleId.CreateKnown), rules.SkippedRules);
+        Assert.Empty(rules.DeferredRules);
+        string[] paths = delta ? [current, changed, invalid] : [current, invalid];
+        Assert.Equal(paths, rules.Diagnostics.Select(d => d.Path));
+    }
+
+    [Fact]
+    public void SourceMeasuresCurrentCapacityBeforeMissingBaselineAndPropagatesCallbackFailure()
+    {
+        var context = new RuleFixture().Build(RawChangeSet.Create(["Library/notes/Note.md"]));
+        var visited = new List<RuleId>();
+        var missing = Assert.Throws<InvalidOperationException>(() =>
+            RuleCatalog.Default.ExecuteSourcePrerequisite(context.Current, context.Policy, null, context.Changes,
+                (id, _, evaluate) =>
+                {
+                    visited.Add(id);
+                    return evaluate();
+                }));
+        Assert.Equal("source delta requires a protected snapshot", missing.Message);
+        Assert.Equal(RuleId.CreateKnown(3), Assert.Single(visited));
+
+        var failure = new InvalidOperationException("measurement");
+        var thrown = Assert.Throws<InvalidOperationException>(() =>
+            RuleCatalog.Default.ExecuteSourcePrerequisite(context.Current, context.Policy, null, context.Changes,
+                (_, _, _) => throw failure));
+        Assert.Same(failure, thrown);
+    }
+
+    [Theory]
+    [InlineData(AdmissionEffect.Block)]
+    [InlineData(AdmissionEffect.Observe)]
+    [InlineData(AdmissionEffect.HumanGate)]
+    public void StampKeepsDescriptorSeverityOnlyWhenEffectIsOmitted(AdmissionEffect defaultEffect)
+    {
+        var stamp = typeof(RuleCatalog).GetMethod("Stamp", BindingFlags.NonPublic | BindingFlags.Static)!
+            .CreateDelegate<Func<RuleDescriptor, ImmutableArray<RuleFinding>, ImmutableArray<Diagnostic>>>();
+        var id = RuleId.CreateKnown(3);
+        var descriptor = new RuleDescriptor(id, "fixture", DisplaySeverity.Info, "test",
+            defaultEffect, RuleLifecycle.Active, null);
+        var diagnostics = stamp(descriptor, [
+            new("z", "observe", AdmissionEffect.Observe), new("a", "block", AdmissionEffect.Block),
+            new("a", "gate", AdmissionEffect.HumanGate), new("z", "default")]);
+
+        Assert.Equal(new[]
+        {
+            new Diagnostic(id, "fixture", DisplaySeverity.Warning, AdmissionEffect.Observe, "z", "observe"),
+            new Diagnostic(id, "fixture", DisplaySeverity.Error, AdmissionEffect.Block, "a", "block"),
+            new Diagnostic(id, "fixture", DisplaySeverity.Warning, AdmissionEffect.HumanGate, "a", "gate"),
+            new Diagnostic(id, "fixture", DisplaySeverity.Info, defaultEffect, "z", "default"),
+        }, diagnostics);
+    }
+
+    [Theory]
     [InlineData(3, AdmissionEffect.Observe, 0, false, "")]
     [InlineData(22, AdmissionEffect.Observe, 0, false, "")]
     [InlineData(22, AdmissionEffect.HumanGate, 3, false, "")]

@@ -316,6 +316,7 @@ public sealed partial class RuleCatalog
         ImmutableArray<RuleFinding> findings) =>
         findings.Select(finding =>
             {
+                if (IssuedCoordinates.Enabled) return IssuedDiagnostic(descriptor, finding);
                 // A finding may soften its own admission effect (e.g. a soft-limit
                 // warning under a rule whose default effect blocks); severity tracks
                 // the effect that actually applies.
