@@ -90,6 +90,36 @@ public sealed class TypeModelTests
     }
 
     [Fact]
+    public void BlueprintScopeStopsAtTheFirstHitAndReportsAllAdditionalProjects()
+    {
+        const string first = "Blueprint/A.csproj";
+        const string second = "Blueprint/\U00010000.csproj";
+        const string third = "Blueprint/\uE000.csproj";
+        var snapshot = Assert.IsType<SnapshotDecodeOutcome.Decoded>(SnapshotDecoder.Decode(
+            RawRepositorySnapshot.Create(new[] { third, first, second, "Blueprint/sub/Other.csproj",
+                "Blueprint/.csproj", "Blueprint/Program.cs", "Blueprint/packages.lock.json",
+                "Blueprint/D5/S1/Graph/Ring.scribe.cs" }
+                .Select(path => RawRepositoryEntry.FromText(path, "\n")).ToArray()))).Snapshot;
+        var descriptor = new RuleDescriptor(RuleId.CreateKnown(15), "test", DisplaySeverity.Error,
+            "test", AdmissionEffect.Observe, RuleLifecycle.Active, null);
+        var visited = new List<string>();
+        var findings = RepositoryPathPolicy.EvaluateCompositionFindings(snapshot, descriptor, path =>
+        {
+            visited.Add(path);
+            return path == second;
+        });
+        Assert.Equal(new[] { first, second }, visited);
+        Assert.Equal(new[] { second, third }, findings.Select(finding => finding.Path));
+        visited.Clear();
+        Assert.Empty(RepositoryPathPolicy.EvaluateCompositionFindings(snapshot, descriptor, path =>
+        {
+            visited.Add(path);
+            return false;
+        }));
+        Assert.Equal(new[] { first, second, third }, visited);
+    }
+
+    [Fact]
     public void BlueprintCompositionRootUsesOrdinalExtensionAndRejectsDirectoryShape()
     {
         Assert.True(RepositoryPathPolicy.IsBlueprintContentCompositionBuildFile(

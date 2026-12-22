@@ -152,6 +152,9 @@ internal static partial class RepositoryPathPolicy
 
     private static bool IsCanonicalBlueprintDefinitionSource(string path)
     {
+        if (IssuedCoordinates.Enabled)
+            return IssuedCoordinates.BlueprintKind(path) == 3;
+
         const string suffix = ".scribe.cs";
         if (!path.StartsWith("Blueprint/D5/", StringComparison.Ordinal)
             || !path.EndsWith(suffix, StringComparison.Ordinal))
@@ -168,6 +171,9 @@ internal static partial class RepositoryPathPolicy
 
     internal static bool IsBlueprintContentCompositionBuildFile(string path)
     {
+        if (IssuedCoordinates.Enabled)
+            return IssuedCoordinates.BlueprintKind(path) is 1 or 2;
+
         const string prefix = "Blueprint/";
         if (!path.StartsWith(prefix, StringComparison.Ordinal))
         {

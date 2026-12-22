@@ -23,6 +23,47 @@ internal static class IssuedCoordinates
 
     internal static bool Enabled => Invoke is not null;
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    private delegate uint BlueprintFile(string value, int length);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate uint CompositionStep(int count, int inspected, uint hit);
+
+    private static readonly Lazy<(BlueprintFile Classify, CompositionStep Next)> Blueprint = new(() =>
+    {
+        var library = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "trureturing-engineering"));
+        return (Marshal.GetDelegateForFunctionPointer<BlueprintFile>(
+            NativeLibrary.GetExport(library, "trureturing_blueprint_file_v1")),
+            Marshal.GetDelegateForFunctionPointer<CompositionStep>(
+                NativeLibrary.GetExport(library, "trureturing_blueprint_composition_v1")));
+    });
+
+    internal static uint BlueprintKind(string path)
+    {
+        var kind = Blueprint.Value.Classify(path, path.Length);
+        return kind <= 3 ? kind : throw new InvalidDataException("invalid native Blueprint file classification");
+    }
+
+    internal static bool ReportComposition(RepoPath[] projects, Func<string, bool>? scope)
+    {
+        var next = Blueprint.Value.Next;
+        var inspected = 0;
+        var hit = false;
+        while (true)
+        {
+            switch (next(projects.Length, inspected, hit ? 1u : 0u))
+            {
+                case 0: return false;
+                case 1 when inspected < projects.Length:
+                    hit = scope is null || scope(projects[inspected].Value);
+                    inspected++;
+                    break;
+                case 2: return true;
+                default: throw new InvalidDataException("invalid native Blueprint composition step");
+            }
+        }
+    }
+
     internal static uint Entry(string path, ImmutableArray<FileMapEntry> matches)
     {
         var flags = matches is [var entry]
@@ -149,12 +190,15 @@ internal static partial class RepositoryPathPolicy
         Func<string, bool>? shouldEvaluatePath = null)
     {
         var compositionProjects = snapshot.Files.Keys
-            .Where(static path => IsBlueprintContentCompositionBuildFile(path.Value)
-                && path.Value.EndsWith(".csproj", StringComparison.Ordinal))
+            .Where(static path => IssuedCoordinates.Enabled
+                ? IssuedCoordinates.BlueprintKind(path.Value) == 2
+                : IsBlueprintContentCompositionBuildFile(path.Value)
+                    && path.Value.EndsWith(".csproj", StringComparison.Ordinal))
             .OrderBy(static path => path.Value, StringComparer.Ordinal)
             .ToArray();
-        if (compositionProjects.Length > 1
-            && compositionProjects.Any(path =>
+        if (IssuedCoordinates.Enabled
+            ? IssuedCoordinates.ReportComposition(compositionProjects, shouldEvaluatePath)
+            : compositionProjects.Length > 1 && compositionProjects.Any(path =>
                 shouldEvaluatePath is null || shouldEvaluatePath(path.Value)))
         {
             return compositionProjects.Skip(1).Select(path => new Diagnostic(
