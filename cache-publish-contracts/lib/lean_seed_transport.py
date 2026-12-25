@@ -64,7 +64,7 @@ exec {shlex.quote(shutil.which("git"))} "$@"
         write(self.root / ".gitignore", "*\n!untracked-input.lean\n")
         subprocess.run(["git", "init", "-q", str(self.root)], check=True, capture_output=True)
         self.commit_fixture()
-        subprocess.run(["python3", "-B", str(ROOT / "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_support.py"),
+        subprocess.run(["python3", "-B", str(pathlib.Path(__file__).with_name("lean_seed_support.py")),
             "write-release-report", str(self.root)], check=True, capture_output=True)
         self.publisher = helper_dir / "lean-cache-publish.sh"
         self.publisher.chmod(0o755)

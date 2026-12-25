@@ -40,6 +40,15 @@ def transport_cases(command, root, *, original=False):
     return dict(rows)
 
 
+def report_fixture(command, target):
+    (target / "D5").mkdir(parents=True)
+    (target / "D5/Child.lean").touch()
+    (target / "Trureturing.lean").touch()
+    (target / "lean-toolchain").touch()
+    subprocess.run([*command, target], check=True, cwd=target.parent)
+    return {path.relative_to(target): path.read_bytes() for path in target.rglob("*") if path.is_file()}
+
+
 def compare(program, root):
     fixtures = root / "tools/tests/StrataLint.ScriptTests/Fixtures"
     workflow_fixtures = root / "tools/tests/StrataLint.WorkflowScript.Tests/Fixtures"
@@ -84,15 +93,23 @@ def compare(program, root):
     moved.extend(driver for driver, _ in inline_suites.values())
     moved.extend(fixtures / path for path in (
         "lean_seed_contract.py", "lean_seed_transport.py", "lean_seed_transport_fake.py",
-        "lean_release_legacy.py", "lean_release_verification.py",
+        "lean_release_legacy.py", "lean_release_verification.py", "lean_seed_support.py",
     ))
     with tempfile.TemporaryDirectory(dir=root) as directory:
+        legacy = fixtures / "lean_seed_support.py"
+        expected_inputs = report_fixture(
+            [sys.executable, "-B", legacy, "prepare-release-report"], Path(directory) / "prior-inputs")
         parked = []
         try:
             for installed in moved:
                 copy = Path(directory) / installed.name
                 installed.rename(copy)
                 parked.append((copy, installed))
+            actual_inputs = report_fixture(
+                [sys.executable, "-I", "-B", program, "prepare-release-report", "--repository", root, "--fixture"],
+                Path(directory) / "packaged-inputs")
+            if actual_inputs != expected_inputs:
+                raise ValueError("multipart fixture report inputs differ from the original driver's files")
             for name in inline_suites:
                 actual = run_inline([sys.executable, "-I", "-B", program, name, "--repository", root], os.environ.copy())
                 if actual != before_inline[name]:

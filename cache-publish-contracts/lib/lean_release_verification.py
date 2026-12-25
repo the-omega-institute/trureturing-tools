@@ -1002,7 +1002,7 @@ if sys.argv[0].endswith("lean_cache_release.py"):
         # Regenerate the synthetic complete receipt under the producer platform.
         producer = self.host_platform("Darwin", "arm64")
         factory = subprocess.run(["python3", "-B",
-            str(ROOT / "tools/tests/StrataLint.ScriptTests/Fixtures/lean_seed_support.py"),
+            str(pathlib.Path(__file__).with_name("lean_seed_support.py")),
             "write-release-report", str(self.root)], text=True, capture_output=True,
             env={**self.transport_environment(), **producer})
         self.assertEqual(0, factory.returncode, factory.stdout + factory.stderr)
