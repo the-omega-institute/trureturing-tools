@@ -421,13 +421,28 @@ def parseArguments : List String → Except String
   | _ => .error
       "usage: Inspector.lean --output FILE --material-spool DIR [--utility-input FILE] MODULE SOURCE_PATH SOURCE_SHA256 [...]"
 
+-- The shard reader sets both paths from its own release. A historical
+-- package or standalone invocation still uses its original adapter.
+private def inspectorPublication? : IO (Option System.FilePath) := do
+  let some dll ← IO.getEnv "TRURETURING_SHARD_READER_DLL" | return none
+  unless (← IO.getEnv "STRATALINT_LEAN_PRODUCER_DLL") == some dll do return none
+  let path := System.FilePath.mk dll
+  unless path.isAbsolute do return none
+  let some pkg := path.parent.bind (·.parent) | return none
+  let binary := pkg / "trureturing-compiler-publication"
+  return if ← binary.pathExists then some binary else none
+
 private def withReportWriter (reportOutput materialSpool : System.FilePath)
     (statementOnly : Bool) (action : MaterialWriter → IO.FS.Handle → IO Unit) : IO Unit := do
   let localWriter := System.FilePath.mk "tools/lean-inspector/materials.py"
   let writerProgram := if (← localWriter.pathExists) || !statementOnly then
     localWriter.toString else informationMaterialWriterProgram
+  let (cmd, args) ← match ← inspectorPublication? with
+    | some binary =>
+      pure (binary.toString, #["inspector-materials-stream", materialSpool.toString])
+    | none => pure ("python3", #["-I", writerProgram, "stream", materialSpool.toString])
   let writer ← IO.Process.spawn {
-    cmd := "python3", args := #["-I", writerProgram, "stream", materialSpool.toString],
+    cmd, args,
     stdin := .piped, stdout := .piped, stderr := .inherit }
   try
     IO.FS.withFile reportOutput .write fun out => do
