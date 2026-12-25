@@ -18,7 +18,7 @@ internal static class DagLedgerAlignWriter
                 ? DagLedgerCommandPreparation.BuildTruthScoped(repository,
                     new DagLedgerCommandPreparation.FileLeanReportSource(options.ReportPath!), selected,
                     requireAllSources: !options.Retirements.IsEmpty,
-                    frozenRoot: options.RefreshAnnotations || !options.Adds.IsEmpty ? root : null)
+                    frozenRoot: options.RefreshAnnotations || options.PrepareRepin || !options.Adds.IsEmpty ? root : null)
                 : null;
             var snapshot = truth?.Snapshot ?? DagLedgerCommandPreparation.ReadRetirementSources(repository);
             var states = truth is null ? null : LeanTruthStates.Resolve(snapshot, truth.Lean);
@@ -99,6 +99,17 @@ internal static class DagLedgerAlignWriter
                         pairs.Contains(declaration.Identity) && declaration.StrictOmega is null))
                     throw new FormatException($"selector {path.Value} update would discard strict_omega measurement");
             }
+            if (options.PrepareRepin)
+            {
+                var plans = selected.Select(path => new
+                {
+                    module = path.Value,
+                    previous = Encoding.UTF8.GetString(backups[path]!.Value.AsSpan()),
+                    candidate = Encoding.UTF8.GetString(FrozenStateRecord.Encode(
+                        planned[path].StatementId, planned[path].Declarations).AsSpan()),
+                });
+                return new(true, JsonSerializer.Serialize(plans) + "\n", string.Empty);
+            }
             using var writeGuard = FrozenStateWriter.AcquireWriteGuard(root);
             foreach (var (path, previous) in backups)
             {
@@ -170,6 +181,7 @@ internal static class DagLedgerAlignWriter
     {
         string? report = null;
         var refresh = false;
+        var prepareRepin = false;
         var selectors = ImmutableArray.CreateBuilder<RepoPath>();
         var adds = ImmutableArray.CreateBuilder<RepoPath>();
         var retirements = ImmutableArray.CreateBuilder<RepoPath>();
@@ -178,6 +190,7 @@ internal static class DagLedgerAlignWriter
             {
                 case "--candidate-lean-report" when ++index < arguments.Count && report is null: report = arguments[index]; break;
                 case "--refresh-annotations" when !refresh: refresh = true; break;
+                case "--prepare-repin" when !prepareRepin: prepareRepin = true; break;
                 case "--selector" when ++index < arguments.Count: selectors.Add(Module(arguments[index])); break;
                 case "--add" when ++index < arguments.Count: adds.Add(Module(arguments[index])); break;
                 case "--retire-registration" when ++index < arguments.Count: retirements.Add(Module(arguments[index])); break;
@@ -186,9 +199,10 @@ internal static class DagLedgerAlignWriter
         var selectionCount = selectors.Count + adds.Count + retirements.Count;
         if (selectionCount == 0 || (selectors.Count + adds.Count > 0 && string.IsNullOrWhiteSpace(report))) throw Usage();
         if (refresh && (adds.Count > 0 || retirements.Count > 0)) throw Usage();
+        if (prepareRepin && (refresh || selectors.Count != selectionCount)) throw Usage();
         if (selectors.Concat(adds).Concat(retirements).GroupBy(static path => path).Any(static group => group.Count() != 1))
             throw new InvalidOperationException("duplicate or conflicting module selector");
-        return new(report, selectors.ToImmutable(), adds.ToImmutable(), retirements.ToImmutable(), refresh);
+        return new(report, selectors.ToImmutable(), adds.ToImmutable(), retirements.ToImmutable(), refresh, prepareRepin);
     }
 
     private static RepoPath Module(string value)
@@ -203,5 +217,5 @@ internal static class DagLedgerAlignWriter
     private static string Summary(int considered, int changed, int added, int unchanged, int conflicts = 0) =>
         $"LEDGER_ALIGN selectors_considered={considered} changed={changed} added={added} unchanged={unchanged} conflicts={conflicts}\n";
     private sealed record AlignOptions(string? ReportPath, ImmutableArray<RepoPath> Selectors,
-        ImmutableArray<RepoPath> Adds, ImmutableArray<RepoPath> Retirements, bool RefreshAnnotations);
+        ImmutableArray<RepoPath> Adds, ImmutableArray<RepoPath> Retirements, bool RefreshAnnotations, bool PrepareRepin);
 }
