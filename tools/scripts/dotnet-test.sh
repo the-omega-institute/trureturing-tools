@@ -12,10 +12,16 @@ fi
 restore_args=()
 [[ "${CI_DOTNET_PREPARED:-0}" != 1 ]] || restore_args=(--no-restore)
 evidence_prepared="${CI_DOTNET_EVIDENCE_PREPARED:-0}"
+published_evidence="${TRURETURING_TEST_EVIDENCE_DLL:-}"
+if [[ -n "$published_evidence" && ( "$published_evidence" != /* || ! -f "$published_evidence" ) ]]; then
+  echo "TRURETURING_TEST_EVIDENCE_DLL must name an existing absolute file" >&2
+  exit 2
+fi
 # Only this CI entry's projects were restored. Test-created projects retain
 # their own restore behavior and execution/hang budgets.
 unset CI_DOTNET_PREPARED
 unset CI_DOTNET_EVIDENCE_PREPARED
+unset TRURETURING_TEST_EVIDENCE_DLL
 if [[ -n "${TEST_RESULTS_DIRECTORY:-}" ]]; then
   mkdir -p "$TEST_RESULTS_DIRECTORY"
   RESULTS_DIRECTORY="$(mktemp -d "$TEST_RESULTS_DIRECTORY/invocation.XXXXXXXX")"
@@ -52,9 +58,15 @@ done
 
 # The selected test project may not build the evidence validator. A caller that
 # already built the complete solution can carry that fact across project runs.
-if [[ "$evidence_prepared" != 1 ]]; then
-  dotnet build "$ROOT/tools/StrataLint.TestEvidence/StrataLint.TestEvidence.csproj" --configuration Release \
-    ${restore_args[@]+"${restore_args[@]}"} -p:RestoreLockedMode=true -nr:false -nologo --verbosity quiet
+if [[ -n "$published_evidence" ]]; then
+  evidence_command=(dotnet "$published_evidence")
+else
+  if [[ "$evidence_prepared" != 1 ]]; then
+    dotnet build "$ROOT/tools/StrataLint.TestEvidence/StrataLint.TestEvidence.csproj" --configuration Release \
+      ${restore_args[@]+"${restore_args[@]}"} -p:RestoreLockedMode=true -nr:false -nologo --verbosity quiet
+  fi
+  evidence_command=(dotnet run --project "$ROOT/tools/StrataLint.TestEvidence/StrataLint.TestEvidence.csproj" \
+    --configuration Release --no-build --no-launch-profile --)
 fi
 
 if [[ "$project_identity" == true ]]; then
@@ -63,9 +75,7 @@ if [[ "$project_identity" == true ]]; then
   [[ -n "$owner_assembly" ]] || { echo "test project has no assembly identity" >&2; exit 2; }
   OWNER_ASSEMBLY_ARGS=(--required-assembly "$owner_assembly")
 else
-  owner_assemblies="$(dotnet run \
-    --project "$ROOT/tools/StrataLint.TestEvidence/StrataLint.TestEvidence.csproj" \
-    --configuration Release --no-build --no-launch-profile -- \
+  owner_assemblies="$("${evidence_command[@]}" \
     list-test-owner-assemblies --repository "$ROOT" --target "$test_target" --filtered "$filtered")"
   while IFS= read -r owner_assembly; do
     [[ -n "$owner_assembly" ]] || continue
@@ -73,9 +83,7 @@ else
   done <<< "$owner_assemblies"
 fi
 
-dotnet run \
-  --project "$ROOT/tools/StrataLint.TestEvidence/StrataLint.TestEvidence.csproj" \
-  --configuration Release --no-build --no-launch-profile -- \
+"${evidence_command[@]}" \
   verify-trx --results-directory "$RESULTS_DIRECTORY" \
   ${OWNER_ASSEMBLY_ARGS[@]+"${OWNER_ASSEMBLY_ARGS[@]}"}
 
